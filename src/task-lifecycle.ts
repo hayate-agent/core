@@ -183,8 +183,16 @@ export function laterOperatorInput(book: TaskBook, sessionKey: string, ref: Task
     kept.unshift(s); total += size;
   }
   const omitted = kept.length < all.length;
-  return kept.map((s, index) => ({ at: s.at, text: s.text.slice(0, maxChars),
-    ...(omitted && index === 0 || s.text.length > maxChars ? { truncated: true as const } : {}) }));
+  return kept.map((s, index) => {
+    let text = s.text.slice(0, maxChars);
+    const end = text.length;
+    if (end > 0 && end < s.text.length && s.text.charCodeAt(end - 1) >= 0xd800 &&
+        s.text.charCodeAt(end - 1) <= 0xdbff && s.text.charCodeAt(end) >= 0xdc00 && s.text.charCodeAt(end) <= 0xdfff) {
+      text = text.slice(0, -1);
+    }
+    return { at: s.at, text,
+      ...(omitted && index === 0 || s.text.length > maxChars ? { truncated: true as const } : {}) };
+  });
 }
 export function commitTaskOutcome(book: TaskBook, update: TaskOutcome, now: number): void {
   const task = book.tasks.find(t => t.id === update.ref.id); if (!task) throw Error("Unknown outcome task");
