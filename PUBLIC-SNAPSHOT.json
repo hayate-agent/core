@@ -1,5 +1,5 @@
 {
-  "contentDigest": "e217077ee09804c2b530271873709ee9695b5d3eebbc96a77dbba67957bd6ee2",
+  "contentDigest": "2b3c465e0405f880e5c7bcf184449f603803199f6b89d3d5a0aa32091095a48a",
   "files": [
     {
       "mode": "100644",
@@ -619,7 +619,7 @@
     {
       "mode": "100644",
       "path": "src/api/server.ts",
-      "sha256": "c13a241068b626a5751ddcbe670212f1b4717966f20bb1985fbeedf8afe3c865"
+      "sha256": "f7c1668918cd81ebc11a16b3f61f777f38882363ead953d5e7a2dffc8dae291a"
     },
     {
       "mode": "100644",
@@ -1044,7 +1044,7 @@
     {
       "mode": "100644",
       "path": "src/local-sessions.ts",
-      "sha256": "417cee11dc242d8c0bda15a240323f081899526cc05afd7cb23ff91ab1140c7d"
+      "sha256": "30d7ba47bbf0d49461607bebaceda4a278d14c264aacff30611478ac4b120389"
     },
     {
       "mode": "100644",
@@ -1665,6 +1665,11 @@
       "mode": "100644",
       "path": "test/api-large-replay.test.ts",
       "sha256": "dc1bd74a71977dbc72bbe0a15ef3ab4fb386892e623dec7ab6423620cb864062"
+    },
+    {
+      "mode": "100644",
+      "path": "test/api-message-text.test.ts",
+      "sha256": "7e33be99b8eb19d377037f31f8c767752ced66a6f4255866ee891b8e0e9f31e3"
     },
     {
       "mode": "100644",
@@ -2920,6 +2925,11 @@
       "mode": "100644",
       "path": "test/local-partition-fsgroup.test.ts",
       "sha256": "fc83556e63457f8ff4bcebe07a7eae6d738d214203df40f0a723cf6f0d9675a0"
+    },
+    {
+      "mode": "100644",
+      "path": "test/local-sessions-corrupt.test.ts",
+      "sha256": "6ec2355b447991d971684566ab67a7fcd81749728cdcc0bf2766ef65db05e214"
     },
     {
       "mode": "100644",
@@ -4825,5 +4835,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "69a860ab414de6112da02647017c60fab57de755",
   "schema": 1,
-  "sourceSHA": "58b3cd08e5e85a89a5bed98f8dff999ba201f719"
+  "sourceSHA": "42afc1ef145f41eeace9719fdc2d32923044f8d2"
 }

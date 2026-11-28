@@ -488,7 +488,7 @@ function lastUserText(messages: unknown[]): string {
     if (m?.role !== "user") continue;
     if (typeof m.content === "string") return m.content;
     if (Array.isArray(m.content)) {
-      return m.content.map((c) => (typeof c === "object" && c && "text" in c ? String((c as { text: unknown }).text) : "")).join("");
+      return m.content.map((c) => (typeof c === "object" && c && "text" in c && typeof c.text === "string" ? c.text : "")).join("");
     }
   }
   return "";
