@@ -32,7 +32,7 @@ export function readSoftwareVersions(core: { version: string; revision?: string 
   try {
     const source = read("dist/source-build-info.json") as { revision?: unknown; webPackage?: ComponentVersion };
     const web = source.webPackage;
-    if (source.revision === core.revision && web && version(web.version) && sha(web.revision))
+    if (sha(core.revision) && source.revision === core.revision && web && version(web.version) && sha(web.revision))
       result.components!.webPackage = { version: web.version, revision: web.revision };
   } catch { /* Docker/legacy installations may not contain a separate Web package. */ }
   return result;
