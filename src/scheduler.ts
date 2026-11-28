@@ -45,7 +45,8 @@ export interface CronJob {
 
 export function parseJobs(text: string): CronJob[] {
   const doc = (parse(text) ?? {}) as { jobs?: CronJob[] };
-  const jobs = Array.isArray(doc.jobs) ? doc.jobs : [];
+  if (doc.jobs !== undefined && !Array.isArray(doc.jobs)) throw Error("Invalid cron jobs: expected array");
+  const jobs = doc.jobs ?? [];
   for (const j of jobs) {
     if (!j || typeof j.name !== "string") throw new Error("cron job without name");
     // /cron trims its argument; blank or padded names could never be addressed exactly.
