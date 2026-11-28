@@ -73,7 +73,11 @@ export class FilesystemSessionProvider implements SessionProvider {
     try { files = await readdir(this.root); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return []; throw e; }
     const records: SessionSummary[] = [];
     for (const file of files.filter((f) => /^[a-f0-9-]{36}\.json$/.test(f))) {
-      const { entries: _, ...record } = await this.load(file.slice(0, -5));
+      let loaded: SessionRecord;
+      // One unreadable foreign/damaged file must not hide every other conversation's sessions.
+      try { loaded = await this.load(file.slice(0, -5)); }
+      catch (e) { if (e instanceof SyntaxError) continue; throw e; }
+      const { entries: _, ...record } = loaded;
       if (record.key === key) records.push(record);
     }
     return records.sort((a, b) => b.updated.localeCompare(a.updated)).slice(offset, offset + Math.min(100, Math.max(1, limit)));
