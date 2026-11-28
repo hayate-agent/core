@@ -27,8 +27,16 @@ export function sourceVersion(revision: string, tags: string, history: string, p
     const candidates = versions.get(commit);
     if (!candidates?.length) continue;
     const version = candidates.sort((a, b) => {
-      const x = a.split(".").map(Number), y = b.split(".").map(Number);
-      return y[0]! - x[0]! || y[1]! - x[1]! || y[2]! - x[2]!;
+      // Release components are decimal integers, not floating-point values.
+      // Compare normalized decimal strings to retain precision at any length.
+      const x = a.split("."), y = b.split(".");
+      for (let i = 0; i < 3; i++) {
+        const left = x[i]!.replace(/^0+(?=\d)/, "");
+        const right = y[i]!.replace(/^0+(?=\d)/, "");
+        if (left.length !== right.length) return right.length - left.length;
+        if (left !== right) return left < right ? 1 : -1;
+      }
+      return 0;
     })[0]!;
     return commit === revision ? version : `${version}+dev.${revision.slice(0, 12)}`;
   }

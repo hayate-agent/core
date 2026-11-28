@@ -1,11 +1,11 @@
-/** One wall-clock budget for all shutdown owners, snapshot retries and cleanup.
+/** One monotonic elapsed-time budget for all shutdown owners, snapshot retries and cleanup.
  * It never grants a fresh timeout to a later phase. The final callback belongs
  * to the process owner; releasing a Home lock before that process exits is unsafe.
  */
 export class ShutdownDeadline {
   private readonly end: number;
   private readonly timer: ReturnType<typeof setTimeout>;
-  constructor(milliseconds: number, expire: () => void, private readonly now = Date.now) {
+  constructor(milliseconds: number, expire: () => void, private readonly now = () => performance.now()) {
     if (!Number.isSafeInteger(milliseconds) || milliseconds < 1 || milliseconds > 3_600_000) throw Error("Invalid shutdown deadline");
     this.end = now() + milliseconds;
     this.timer = setTimeout(expire, milliseconds);
