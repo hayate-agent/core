@@ -92,7 +92,8 @@ export function parseBenchmarkSuite(value: unknown): BenchmarkSuite {
       return { path: relativePath(record.path, id), contents: typeof record.contents === "string" ? record.contents : "" };
     });
     const paths = fixtures.map(file => file.path);
-    if (new Set(paths).size !== paths.length) throw Error(`Duplicate benchmark fixture in ${id}`);
+    const pathSet = new Set(paths);
+    if (pathSet.size !== paths.length) throw Error(`Duplicate benchmark fixture in ${id}`);
     const caseRepeats = entry.repeats;
     if (caseRepeats !== undefined && (!Number.isInteger(caseRepeats) || (caseRepeats as number) < 1 || (caseRepeats as number) > LIMITS.repeats)) throw Error(`Invalid benchmark repeats of ${id}`);
     // A deliverable has to be a declared fixture: otherwise a run could "fix" a file nobody owns.
@@ -101,7 +102,7 @@ export function parseBenchmarkSuite(value: unknown): BenchmarkSuite {
       if (!Array.isArray(entry.deliverables) || !entry.deliverables.length) throw Error(`Invalid benchmark deliverables of ${id}`);
       deliverables = entry.deliverables.map(value => relativePath(value, id));
       if (new Set(deliverables).size !== deliverables.length) throw Error(`Duplicate benchmark deliverable of ${id}`);
-      for (const file of deliverables) if (!paths.includes(file)) throw Error(`Benchmark deliverable ${file} of ${id} is not a fixture`);
+      for (const file of deliverables) if (!pathSet.has(file)) throw Error(`Benchmark deliverable ${file} of ${id} is not a fixture`);
     }
     // The reference fix may only touch declared fixtures, and has to be a real solution.
     let referenceSolution: BenchmarkFixtureFile[] | undefined;
@@ -115,7 +116,7 @@ export function parseBenchmarkSuite(value: unknown): BenchmarkSuite {
       });
       const refPaths = referenceSolution.map(file => file.path);
       if (new Set(refPaths).size !== refPaths.length) throw Error(`Duplicate benchmark reference solution file of ${id}`);
-      for (const file of refPaths) if (!paths.includes(file)) throw Error(`Benchmark reference solution file ${file} of ${id} is not a fixture`);
+      for (const file of refPaths) if (!pathSet.has(file)) throw Error(`Benchmark reference solution file ${file} of ${id} is not a fixture`);
     }
     return {
       id,
