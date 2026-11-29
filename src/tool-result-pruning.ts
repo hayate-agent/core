@@ -46,7 +46,9 @@ export function projectToolResultPrefixes<T extends ProjectionMessage>(messages:
     const result = project(messages.slice(0, i + 1), { ...policy, keepRecent: 0 })[i];
     if (!result || result === message || !Array.isArray(result.content) || result.content.some(part =>
       !part || part.type !== "text" || typeof part.text !== "string")) continue;
-    if (JSON.stringify(result.content) === JSON.stringify(message.content)) continue;
+    // An advisory pruning strategy must actually reduce the model-visible text budget.
+    const resultText = result.content.map(part => part.text).join("\n");
+    if (Buffer.byteLength(resultText, "utf8") >= Buffer.byteLength(text, "utf8")) continue;
     if (projected === messages) projected = [...messages];
     projected[i] = { ...message, content: result.content };
   }
