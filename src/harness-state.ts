@@ -68,6 +68,8 @@ export interface DurableTask {
   priorCronComparison?: { taskId: string; result: string };
   /** Settled answer for this task, never a neighbouring conversation turn. */
   lastReply?: string;
+  /** Consecutive provider content-filter refusals; bounded host explanation only. */
+  refusal?: { count: number; explanation: string };
   /** Closed host receipt only: no provider output, prompt, or tool payloads. */
   supervisorDecision?: { proposal?: "continue" | "waiting" | "blocked" | "completed";
     verdict: "continue" | "waiting" | "blocked" | "completed" | "unresolved";
