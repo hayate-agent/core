@@ -5,6 +5,7 @@
   "task.cancelled": "⏹️ Abgebrochen.",
   "task.failed": "❌ Fehlgeschlagen.",
   "task.budget": "Bei dieser Aufgabe komme ich gerade nicht weiter: {original}. Antworte mit „Weiter“, um es erneut zu versuchen. Falls mehrere Aufgaben pausiert sind, frage ich nach.",
+  "task.refusal": "Der Inhaltsfilter des Modellanbieters hat diese Aufgabe zweimal abgelehnt: {original}. Ich versuche es nicht weiter automatisch. Antworte mit „Weiter“, um es erneut zu versuchen – am besten mit einer kurzen Klarstellung des Zwecks.",
   "task.noNext": "Kein sicherer nächster Schritt gespeichert; erneute Prüfung erforderlich.",
   "lifecycle.ready": "✅ {agent}: Gestartet und bereit.",
   "lifecycle.restarted": "✅ {agent}: Neustart abgeschlossen – wieder bereit.",
