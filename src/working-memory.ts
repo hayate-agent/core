@@ -36,7 +36,7 @@ export class WorkingMemory implements MemoryOrchestrator {
   // Independent paths: a corrupt/full local capsule must not suppress the
   // existing long-term provider and its durable retry queue.
   const local=this.serial(turn.sessionKey,async()=>{
-   const record=await this.read(turn.sessionKey).catch((error:unknown)=>{if(error instanceof SyntaxError||(error as Error).message==='Invalid working memory'){this.log('working memory file corrupt; starting a fresh handover record');return{version:1 as const,sessionKey:turn.sessionKey,entries:[]};}throw error;}),id=hash(JSON.stringify([turn.text,turn.reply,turn.outcome]));
+   const record=await this.read(turn.sessionKey).catch((error:unknown)=>{if(error instanceof SyntaxError||(error as Error).message==='Invalid working memory'){this.log('working memory file corrupt; starting a fresh handover record');return{version:1,sessionKey:turn.sessionKey,entries:[]} as Record;}throw error;}),id=hash(JSON.stringify([turn.text,turn.reply,turn.outcome]));
    const previous=record.entries.find(e=>e.id===id);if(previous)return previous.at;
    const excerpt=turn.reply.length>1000?turn.reply.slice(0,480)+'\n[omitted middle]\n'+turn.reply.slice(-480):turn.reply;
    record.entries.push({id,at:turn.recordedAt??Date.now(),request:turn.text.slice(0,480),reported:excerpt,outcome:turn.outcome,tools:turn.tools??0});record.entries=record.entries.slice(-8);
