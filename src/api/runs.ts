@@ -366,14 +366,18 @@ export class RunRegistry {
     const event: RunEvent = { seq: r.seq++, data: { event: name, run_id: r.run_id, timestamp: this.now() / 1000, ...fields } };
     live.events.push(event);
     if (live.events.length > this.maxEvents) live.events.splice(0, live.events.length - this.maxEvents);
-    for (const l of [...live.listeners]) l(event);
+    for (const l of [...live.listeners]) {
+      try { l(event); } catch { live.listeners.delete(l); } // A failed consumer cannot block run delivery.
+    }
   }
 
   /** Terminal: notify subscribers once; the replay buffer stays until the record expires. */
   private close(runId: string): void {
     const live = this.live.get(runId);
     if (!live) return;
-    for (const l of [...live.listeners]) l(null);
+    for (const l of [...live.listeners]) {
+      try { l(null); } catch { /* Consumer closure must not reject durable completion. */ }
+    }
     live.listeners.clear();
   }
 
