@@ -471,8 +471,13 @@ function header(req: IncomingMessage, name: string): string | undefined {
 }
 
 function reasoning(body: Record<string, unknown>): string | undefined {
-  const opts = body.model_options as { reasoning?: { enabled?: boolean; effort?: string } } | undefined;
+  const options = body.model_options;
+  if (options !== undefined && (!options || typeof options !== "object" || Array.isArray(options)))
+    throw new HttpError(400, "model_options must be an object", "invalid_request");
+  const opts = options as { reasoning?: { enabled?: boolean; effort?: string } } | undefined;
   const r = opts?.reasoning;
+  if (r !== undefined && (!r || typeof r !== "object" || Array.isArray(r)))
+    throw new HttpError(400, "model_options.reasoning must be an object", "invalid_request");
   if (!r) return undefined;
   if (r.enabled === false) return "off";
   if (!r.effort) return undefined;
