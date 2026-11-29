@@ -156,15 +156,21 @@ export function summarizeMetrics(runs: WorkerMetrics[]): {
   outputTokensMedian: number;
 } {
   const durations = runs.map(run => run.durationMs);
-  const sum = (key: "assistantTurns" | "inputTokens" | "outputTokens" | "reasoningChars" | "toolCalls") =>
-    runs.reduce((acc, run) => acc + run[key], 0);
+  let assistantTurns = 0, inputTokens = 0, outputTokens = 0, reasoningChars = 0, toolCalls = 0;
+  for (const run of runs) {
+    assistantTurns += run.assistantTurns;
+    inputTokens += run.inputTokens;
+    outputTokens += run.outputTokens;
+    reasoningChars += run.reasoningChars;
+    toolCalls += run.toolCalls;
+  }
   return {
     runs: runs.length,
-    assistantTurns: sum("assistantTurns"),
-    inputTokens: sum("inputTokens"),
-    outputTokens: sum("outputTokens"),
-    reasoningChars: sum("reasoningChars"),
-    toolCalls: sum("toolCalls"),
+    assistantTurns,
+    inputTokens,
+    outputTokens,
+    reasoningChars,
+    toolCalls,
     durationMs: {
       min: durations.length ? Math.min(...durations) : 0,
       median: median(durations),
