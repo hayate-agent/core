@@ -387,14 +387,14 @@ export class ApiChannel implements Channel {
     // "drain". Replayed history is bounded by the registry's buffer and always sent; a client
     // whose backlog of *live* frames exceeds the limit is not keeping up and is disconnected
     // (it reconnects with Last-Event-ID). A single large frame never counts as slowness.
-    let pending: Array<{ frame: string; live: boolean } | null> = [];
+    let pending: Array<{ frame: string; bytes: number; live: boolean } | null> = [];
     let liveBytes = 0;
     let waiting = false;
     const pump = () => {
       while (pending.length && !res.writableEnded && !waiting) {
         const next = pending.shift()!;
         if (next === null) return end();
-        if (next.live) liveBytes -= next.frame.length;
+        if (next.live) liveBytes -= next.bytes;
         if (!res.write(next.frame)) {
           waiting = true;
           res.once("drain", () => {
@@ -410,14 +410,15 @@ export class ApiChannel implements Channel {
       if (e === null) pending.push(null);
       else {
         const f = frame(e);
-        if (live && waiting && liveBytes + f.length > (this.opts.maxSseBufferBytes ?? MAX_SSE_BUFFER)) {
+        const bytes = Buffer.byteLength(f, "utf8");
+        if (live && waiting && liveBytes + bytes > (this.opts.maxSseBufferBytes ?? MAX_SSE_BUFFER)) {
           this.log(`SSE client for ${runId} too slow, disconnecting`);
           end();
           res.destroy();
           return;
         }
-        if (live) liveBytes += f.length;
-        pending.push({ frame: f, live });
+        if (live) liveBytes += bytes;
+        pending.push({ frame: f, bytes, live });
       }
       pump();
     };
@@ -428,7 +429,7 @@ export class ApiChannel implements Channel {
       res.write(`data: ${JSON.stringify({ event: "replay.truncated", run_id: runId, oldest_retained_seq: s.truncated, requested_seq: lastSeq })}\n\n`);
     }
     // Replay goes ahead of anything published meanwhile (subscribe delivers only newer events).
-    pending = [...s.replay.map((e) => ({ frame: frame(e), live: false })), ...pending];
+    pending = [...s.replay.map((e) => ({ frame: frame(e), bytes: 0, live: false })), ...pending];
     if (s.closed) pending.push(null);
     pump();
     if (s.closed) return;
