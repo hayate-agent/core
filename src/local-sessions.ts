@@ -125,7 +125,11 @@ export class LocalSessions {
       seen.add(entry.id);
       const msg = entry.message;
       if (msg && ["user", "assistant"].includes(msg.role)) {
-        const text = typeof msg.content === "string" ? msg.content : (msg.content ?? []).filter((c: { type: string }) => c.type === "text").map((c: { text: string }) => c.text).join("\n");
+        const text = typeof msg.content === "string" ? msg.content : Array.isArray(msg.content)
+          ? msg.content.filter((c: unknown): c is { type: "text"; text: string } =>
+            !!c && typeof c === "object" && (c as { type?: unknown }).type === "text" &&
+            typeof (c as { text?: unknown }).text === "string").map((c: { text: string }) => c.text).join("\n")
+          : "";
         if (text) lines.push(`${msg.role === "user" ? "You" : "Agent"}: ${text}`);
       }
       entry = entry.parentId ? byId.get(entry.parentId) : undefined;
