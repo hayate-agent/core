@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { ModelRefusalError } from "../src/model-refusal.js";
 import { test } from "node:test";
 import { AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import { PiSession, toTurnEvent, boundedMaintenance } from "../src/runtime/pi.js";
@@ -339,7 +340,15 @@ test("PiSession: provider error stop surfaces as a failure", async () => {
     agent.prompts.push(text);
     agent.messages.push({ role: "assistant", stopReason: "error", errorMessage: "429 upstream", content: [] });
   };
-  await assert.rejects(session.prompt("x"), /429 upstream/);
+  await assert.rejects(session.prompt("x"), (error: unknown) => /429 upstream/.test(String(error)) && !(error instanceof ModelRefusalError));
+});
+
+test("PiSession: provider content-filter refusal surfaces as a typed refusal", async () => {
+  const { agent, session } = make();
+  agent.prompt = async () => {
+    agent.messages.push({ role: "assistant", stopReason: "error", rawStopReason: "refusal", errorMessage: "claude refusal (cyber)", content: [] });
+  };
+  await assert.rejects(session.prompt("x"), (error: unknown) => error instanceof ModelRefusalError && error.explanation === "claude refusal (cyber)");
 });
 
 test("tool details are lazy, bounded and do not invoke payload getters", () => {

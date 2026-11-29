@@ -5,6 +5,7 @@
   "task.cancelled": "⏹️ Cancelado.",
   "task.failed": "❌ Falló.",
   "task.budget": "No he podido avanzar en: {original}. Responde «continuar» para intentarlo de nuevo. Si hay varias tareas pausadas, preguntaré cuál.",
+  "task.refusal": "El filtro de contenido del proveedor del modelo rechazó esta tarea dos veces: {original}. He dejado de reintentarlo automáticamente. Responde «continuar» para intentarlo de nuevo, idealmente con una breve aclaración del propósito.",
   "task.noNext": "No hay un siguiente paso seguro registrado; es necesario revisar.",
   "lifecycle.ready": "✅ {agent}: Iniciado y listo.",
   "lifecycle.restarted": "✅ {agent}: Reinicio completado; listo de nuevo.",
