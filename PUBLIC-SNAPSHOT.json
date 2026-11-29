@@ -1,5 +1,5 @@
 {
-  "contentDigest": "2b3c465e0405f880e5c7bcf184449f603803199f6b89d3d5a0aa32091095a48a",
+  "contentDigest": "b8f33aa5a292109bb4387c3523a6f2ba1d99c648271e11eb4c1ac3f4f1224c08",
   "files": [
     {
       "mode": "100644",
@@ -664,7 +664,7 @@
     {
       "mode": "100644",
       "path": "src/benchmark/metrics.ts",
-      "sha256": "b6907b812fdf6b45017c5c6cfa544dda33470d36029a7da017627ed04788a847"
+      "sha256": "7bb3396b59fb5c525288db257db71060dca450f4e7da4633c9dfc31400d329cb"
     },
     {
       "mode": "100644",
@@ -679,7 +679,7 @@
     {
       "mode": "100644",
       "path": "src/benchmark/suite.ts",
-      "sha256": "d0152f31966deeca0af72372eb404b357a75a9a337da8c98dd2931a7088946bf"
+      "sha256": "53bac627cfd8089c4a881930a735aeb178405a7a7ac8e16feefc8bc363179068"
     },
     {
       "mode": "100644",
@@ -964,12 +964,12 @@
     {
       "mode": "100644",
       "path": "src/harness-state.ts",
-      "sha256": "45ebbf4a9c872c6bdde2fdcd166242cfb69702d2be7b75a9311025b9cbad738a"
+      "sha256": "b25ccd59f46077cb993742cc61a5f3998de784f8be7de1ec2b171d6f6837ce76"
     },
     {
       "mode": "100644",
       "path": "src/harness.ts",
-      "sha256": "474de329b7e00de1dc76892498279a29fc50a8dea9c611c27da7d4051c7d907c"
+      "sha256": "ee1fbaf5f879de82f2d27c1eb1be282d86ac986ccf3efae53258b371e4657e0e"
     },
     {
       "mode": "100644",
@@ -1049,22 +1049,22 @@
     {
       "mode": "100644",
       "path": "src/locales/de.json",
-      "sha256": "d318acd891d3ff2495cbebd3c10bf4a940704dbb5bb6a3dca52aea766c40731b"
+      "sha256": "f55de19b00285fa9e7739d52a8077c2db85fa2f008a44e37b99e2a282dfd8b5f"
     },
     {
       "mode": "100644",
       "path": "src/locales/en.json",
-      "sha256": "766b68852984ecc16f6af5b73be8b9ea3589417eed18f9f2d99041e01b62c947"
+      "sha256": "23c629eb475326467e9c9216a4b9cbe60a0c23f09795035fe44495f6bb6f06bf"
     },
     {
       "mode": "100644",
       "path": "src/locales/es.json",
-      "sha256": "7d5b0f7557c26da150db1c4574714feb70a65d6a1c14de0fd5f55c701a783c51"
+      "sha256": "84af722aa79caac463e9e4c2374d1b0517e345135bd95cbbc3481fc463ab4ec1"
     },
     {
       "mode": "100644",
       "path": "src/locales/ru.json",
-      "sha256": "047a5339da47cbe6392ccd4144fab0a4bf6f2657588a9ee2cc08d3f72dcb371a"
+      "sha256": "b5de723102d05f166a57ae58bf641cfc6113d336477b3569e34e6d6da688cbf9"
     },
     {
       "mode": "100644",
@@ -1120,6 +1120,11 @@
       "mode": "100644",
       "path": "src/model-input-budget.ts",
       "sha256": "e348c556d736599a993e99e09d6ff13c889e7973693c13a5a5d0ab4b66bb20fc"
+    },
+    {
+      "mode": "100644",
+      "path": "src/model-refusal.ts",
+      "sha256": "a41f377fb419ec6fc056ecb504664ecc54f59dc8e859170638ff506407cce7fb"
     },
     {
       "mode": "100644",
@@ -1349,7 +1354,7 @@
     {
       "mode": "100644",
       "path": "src/runtime/pi.ts",
-      "sha256": "e54bbf2bb0b3f01f6079127f73766f1b73ccab572c8d547d0fd5575dd25b66ff"
+      "sha256": "8409cd7d47dc2850f8a4ff27731f0218ea027fdf2ff67dd084afd19746f1bc0a"
     },
     {
       "mode": "100644",
@@ -1758,6 +1763,11 @@
     },
     {
       "mode": "100644",
+      "path": "test/benchmark-metric-sums.test.ts",
+      "sha256": "d87513d940a6fbe5bf3f4e6e937410109e1bc512416040448a234f381a94c475"
+    },
+    {
+      "mode": "100644",
       "path": "test/benchmark-metrics.test.ts",
       "sha256": "bc209ee79424c5bb2f074cace755b6362ddb306e966be6f0c0a0ced5a13be3fc"
     },
@@ -1775,6 +1785,11 @@
       "mode": "100644",
       "path": "test/benchmark-service.test.ts",
       "sha256": "cef44669707ec4f7139a72d03b1f8c0101106b4bf21112b6a170419a7b991e1b"
+    },
+    {
+      "mode": "100644",
+      "path": "test/benchmark-suite-membership.test.ts",
+      "sha256": "de08811fe9cb8e5deffd68c83dabe419c0ebea4148a2fafe38557b371838ca20"
     },
     {
       "mode": "100644",
@@ -3203,6 +3218,11 @@
     },
     {
       "mode": "100644",
+      "path": "test/model-refusal.test.ts",
+      "sha256": "a82af8da89e53f4f047c46590502aa3f45bacc5c0a656aa7e372de6ee5d391f9"
+    },
+    {
+      "mode": "100644",
       "path": "test/model-roles.test.ts",
       "sha256": "4115422fde10692ce309aafc6fe1bc02276ae35579577fda15762846d0bad0a6"
     },
@@ -3504,7 +3524,7 @@
     {
       "mode": "100644",
       "path": "test/pi-session.test.ts",
-      "sha256": "d9c26248bd63664755172afa0673f24f258d0d4e76c6bba8ed7d4d6b6cfa452e"
+      "sha256": "ca8e4eb77a5446a1f2a317edce32e2727ff747863ca1db60e14b2506fd035697"
     },
     {
       "mode": "100644",
@@ -4835,5 +4855,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "69a860ab414de6112da02647017c60fab57de755",
   "schema": 1,
-  "sourceSHA": "42afc1ef145f41eeace9719fdc2d32923044f8d2"
+  "sourceSHA": "ddae7f657c67daf262fb15e1cca16d2e4d09ecf7"
 }

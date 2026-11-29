@@ -1,5 +1,6 @@
 import { mcpLanguageInstructions, type LanguagePolicy } from "../language.js";
 import { retainedSessionFile } from "./retained-session-file.js";
+import { isModelRefusal, ModelRefusalError } from "../model-refusal.js";
 import { createBoundedReadTool } from "./bounded-read.js";
 import { boundedReadDetails, isBoundedReadResult } from "../bounded-read-result.js";
 import { checkpointNativeSession } from "./native-session-checkpoint.js";
@@ -445,6 +446,7 @@ export class PiSession implements RuntimeSession {
     // Keep cancellation live through idle, restoration and checkpoint barriers.
     if (turn.aborted) return "";
     if (last?.stopReason === "error") {
+      if (isModelRefusal(last)) throw new ModelRefusalError(last.errorMessage || "The model refused to complete the request");
       throw new Error(last.errorMessage || "model request failed");
     }
     // An SDK/provider interruption is not an explicit host cancellation and
