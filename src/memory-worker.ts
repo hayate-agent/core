@@ -214,8 +214,12 @@ export class FileMemoryStore implements MemoryProvider {
     finally { await reader.cancel(); }
     const vector = JSON.parse(Buffer.concat(chunks).toString()).data?.[0]?.embedding;
     if (!Array.isArray(vector) || !vector.length || vector.length > 8192 || vector.some((n: unknown) => typeof n !== "number" || !Number.isFinite(n)) || (e.dimensions && vector.length !== e.dimensions)) throw Error("Invalid embedding vector");
-    const norm = Math.hypot(...vector); if (!norm) throw Error("Empty embedding vector");
-    return vector.map((v: number) => v / norm);
+    // Scale first: even finite components can have an overflowing or rounded subnormal norm.
+    const scale = Math.max(...vector.map((v: number) => Math.abs(v)));
+    if (!scale) throw Error("Empty embedding vector");
+    const scaled = vector.map((v: number) => v / scale);
+    const norm = Math.hypot(...scaled);
+    return scaled.map((v: number) => v / norm);
   }
   private modelKey(): string { return hash(JSON.stringify(this.config.embedding)); }
   async search(ctx: MemoryContext, query: string, options: { limit?: number; historical?: boolean } | null = {}): Promise<MemoryHit[]> {
