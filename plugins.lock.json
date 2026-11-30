@@ -23,7 +23,7 @@
     "loop-plugin.ts": "ab7e0ea59919503cd4d9c36b01eb08f7687c00ef88679de2dcc33067b56ae6cd",
     "maintenance-client.ts": "ed8a8178f38ed8c3dc7b58e339ca3f358baf48e6feee298c9f83ce2ac6c755c5",
     "maintenance-control-plugin.ts": "6c8033b24190672a7200e6c60ed99c6a14b89de54e535c5ce33b2b07cea27cf4",
-    "matrix-channel.ts": "bcf87d86316e1b3676e2201ff1206bd395564f412f9f6cd0ba3569a064d6452b",
+    "matrix-channel.ts": "04ad47397bd0d783c0a8ba5cd05ee38d6b8d86684d77fa14eef27a6cc24a3cf1",
     "matrix-crypto.ts": "a89018c1cf22afc221df6ca6d621332dc9cae9a2dc222452f44b5444f249ded4",
     "matrix-gateway.ts": "cab666ab5d2675d9b459102f119598b4444dcbbdecb3a5d16d473a676a131be3",
     "matrix-sync.ts": "32a217a65dc5f05f0c0940e2f52426c1ab2044688513befb282af7376943b5c1",
@@ -56,6 +56,6 @@
     "wasm-tools-plugin.ts": "438c6ac8899e283e4268f51ef451275bf16a37b584db84ee8302a26200cc70de"
   },
   "repository": "https://git.vanillacore.net/harness/plugins",
-  "revision": "cbfecd2b1d478e617a08e38a404170177966be78",
+  "revision": "569b82731b99dd4f071211a14c169feaa94408e9",
   "schema": 1
 }
