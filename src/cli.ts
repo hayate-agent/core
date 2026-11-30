@@ -596,8 +596,9 @@ async function main(argv: string[]): Promise<void> {
     topicLabeler: hashtag.topicLabeler,
     assessmentPolicy: () => assessmentPolicyStamp(plugins.validators, validatorSettings(), completionTimeout(config.completionCheck?.timeoutMs)),
     completionCheck: async (input, reply, signal, diagnostic) => {
-      const grant = config.completionCheck?.authorizations?.[input.sessionKey] ??
+      const configured = config.completionCheck?.authorizations?.[input.sessionKey] ??
         (input.completionAnchor ? { task: input.completionAnchor.task } : undefined);
+      const grant = configured && { ...configured, timezone: config.timezone };
       return assessCompletion(supervisorReviewer(), input, reply, grant, signal, effectiveModels().reviewModel, Date.now, completion.current, diagnostic, completionTimeout(config.completionCheck?.timeoutMs), plugins.validators,
         async () => { const judge = await crossCheckRole(runtime, validatorSettings()); return judge ? { backend: supervisorReviewer(), model: judge.model } : undefined; });
     },

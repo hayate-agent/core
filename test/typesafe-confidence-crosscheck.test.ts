@@ -107,3 +107,16 @@ test("cross-check reuses the classifier's exact frozen prompt, not a second rend
   assert.equal(verdict?.state, "completed");
   assert.equal(renders, 1); assert.equal(modelPrompt, classifierPrompt);
 });
+
+test("an uncertain cross-check reports the judge's own question, never the classifier's rationale", async t => {
+  const env = await fixture(t, "done", 0.56);
+  const diagnostics: unknown[] = [];
+  await run(env.registry, async () => ({ model: "p/validator", backend: { review: async () =>
+    '{"state":"uncertain","reason":"Welcher Tag ist mit heute gemeint?"}' } }), diagnostics);
+  const detail = (diagnostics[0] as unknown[])[1] as { reason?: string; generated?: true };
+  assert.equal(detail?.reason, "Welcher Tag ist mit heute gemeint?");
+  assert.equal(detail?.generated, undefined);
+  diagnostics.length = 0;
+  await run(env.registry, async () => ({ model: "p/validator", backend: { review: async () => '{"state":"uncertain"}' } }), diagnostics);
+  assert.equal(((diagnostics[0] as unknown[])[1] as { generated?: true }).generated, true, "no judge rationale: marked placeholder, never shown as a question");
+});

@@ -34,6 +34,8 @@ export interface PluginMessage {
   thread?: string;
   /** Opaque attachment references; the host still validates session scope and bytes. */
   attachments?: import('./types.js').InboundAttachment[];
+  /** Trusted adapter-supplied original send time (epoch ms) of the operator message. */
+  sentAt?: number;
   /** Trusted adapter-selected overrides; routing/authority remain host-owned. */
   turn?: import("./types.js").TurnOptions;
 }
@@ -77,6 +79,7 @@ function wrapChannel(channel: PluginChannel): Channel {
         sender: message.sender,
         id: message.id === undefined ? undefined : `plugin:${name}:${message.id}`,
         replyTo: { channel: name, target: message.target, thread: message.thread },
+        ...(typeof message.sentAt === "number" && Number.isSafeInteger(message.sentAt) && message.sentAt > 0 ? { sentAt: message.sentAt } : {}),
       };
       await deliver(input);
     }),
