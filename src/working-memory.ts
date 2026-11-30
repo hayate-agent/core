@@ -24,7 +24,7 @@ export class WorkingMemory implements MemoryOrchestrator {
  private async read(key:string):Promise<Record>{
   try{const file=this.file(key),stat=await lstat(file);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>32768)throw Error('Unsafe working memory');
    const record=JSON.parse(await readFile(file,'utf8')) as Record;
-   if(record.version!==1||record.sessionKey!==key||!Array.isArray(record.entries)||record.entries.length>8||record.entries.some(e=>typeof e.id!=='string'||!Number.isFinite(e.at)||typeof e.request!=='string'||e.request.length>480||typeof e.reported!=='string'||e.reported.length>1000||typeof e.outcome!=='string'||!Number.isFinite(e.tools)))throw Error('Invalid working memory');return record;
+   if(!record||record.version!==1||record.sessionKey!==key||!Array.isArray(record.entries)||record.entries.length>8||record.entries.some(e=>!e||typeof e.id!=='string'||!Number.isFinite(e.at)||typeof e.request!=='string'||e.request.length>480||typeof e.reported!=='string'||e.reported.length>1000||typeof e.outcome!=='string'||!Number.isFinite(e.tools)))throw Error('Invalid working memory');return record;
   }catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return{version:1,sessionKey:key,entries:[]};throw error;}
  }
  async captureWorking(turn:MemoryTurn):Promise<void>{return this.capture(turn,true);}
