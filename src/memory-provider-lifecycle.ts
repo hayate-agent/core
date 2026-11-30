@@ -24,8 +24,9 @@ export class MemoryProviderLifecycle implements MemoryProvider {
     return sessionKey === context?.sessionKey ? undefined : { ...context, sessionKey };
   }
   private async target(p: MemoryProvider, context: MemoryContext, id: string): Promise<MemoryContext> {
-    const owner = this.owner(context);
-    return owner && !(await p.get(context, id)) ? owner : context;
+    const submitted = { ...context };
+    const owner = this.owner(submitted);
+    return owner && !(await p.get(submitted, id)) ? owner : submitted;
   }
 
   get capabilities(): MemoryProvider["capabilities"] {
