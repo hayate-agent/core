@@ -4,7 +4,9 @@ import type { LoadedMcpConfig, McpServerConfig, McpServerEntry } from "@earendil
 
 export interface McpConnection {
   state: string;
-  tools: Array<{ name: string; description?: string; inputSchema?: unknown }>;
+  tools: Array<{ name: string; description?: string; inputSchema?: unknown; annotations?: { readOnlyHint?: boolean } }>;
+  /** Present on the real PI connection; used by dashboard tool calls. */
+  callTool?(name: string, args: Record<string, unknown>, options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<{ content?: Array<{ type: string; text?: string }>; structuredContent?: unknown; isError?: boolean }>;
   oauthUrl?: string;
   challenge?: unknown;
   oauthSettings(): Record<string, unknown>;

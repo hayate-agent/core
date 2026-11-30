@@ -1,5 +1,5 @@
 {
-  "contentDigest": "d08e236743ccd4d5a31a3ffe63fc4feda7ffa28e92e153c093d9d06beb2a438d",
+  "contentDigest": "448aa9d341b119b35285ae7ce8ad741e5c1b6bbebe453b71dd31acb08f9d8dfb",
   "files": [
     {
       "mode": "100644",
@@ -539,7 +539,7 @@
     {
       "mode": "100644",
       "path": "plugins.lock.json",
-      "sha256": "0b1d35af890f85df8478d77e1f397a3da8ddc56dfbdcd4b085201ca63085b6d9"
+      "sha256": "d0d7bc579f0de4873f61d82a4512a944eaf7d941b218c535c67d4d857e99ac28"
     },
     {
       "mode": "100644",
@@ -739,7 +739,7 @@
     {
       "mode": "100644",
       "path": "src/cli.ts",
-      "sha256": "78005f89392c35659fce0b0c027377d67ab1ed8ec26d0eee4deb56cf8f662b6d"
+      "sha256": "55196d3443d3ac964245e6021548f5791e64edc182a7a645c39e3413c6fe1f20"
     },
     {
       "mode": "100644",
@@ -1074,7 +1074,7 @@
     {
       "mode": "100644",
       "path": "src/mcp-management.ts",
-      "sha256": "20807fd95ccf3703991b8380c0c0702303f9b3c4d903ec1a9884ebc363b6231f"
+      "sha256": "aa25ed57edc1fbc0ad0bc04f0cf4f6a6a9e81203168b7ef789bca7d1170a19d0"
     },
     {
       "mode": "100644",
@@ -1229,7 +1229,7 @@
     {
       "mode": "100644",
       "path": "src/plugins.ts",
-      "sha256": "fdbd1671cba0e12b45b38da2b0f8ea4c870fa082e7d4eab95d71e11ba951a31d"
+      "sha256": "957436cc0fbb96ccc24c9424466e14cb246bdc48c347d9beb657e16e4c017b30"
     },
     {
       "mode": "100644",
@@ -1349,7 +1349,7 @@
     {
       "mode": "100644",
       "path": "src/runtime/pi-mcp-management.ts",
-      "sha256": "155be9e2ecaa83c8eb08e13f79c91d41632466f8444ef37e4794f0325d832064"
+      "sha256": "ddebb0eccb40155a73db6a1e6ecd4adfd36234df2ea0dd66e561a3300bb5b90c"
     },
     {
       "mode": "100644",
@@ -1589,7 +1589,7 @@
     {
       "mode": "100644",
       "path": "src/working-memory.ts",
-      "sha256": "269f74d4e65c1b7370c26a6c19aefb022659cf2c83c0f10db3c61ed2e6218b2f"
+      "sha256": "2d7deaa2bd9ec830d474aa7e5bedb418bda7c7d362e5cb93091254e4ddcbf721"
     },
     {
       "mode": "100644",
@@ -3060,6 +3060,11 @@
       "mode": "100644",
       "path": "test/matrix.test.ts",
       "sha256": "3708c18ae80901f404a74981e5e098ade66f569f2d28e96e99e69b194533bc16"
+    },
+    {
+      "mode": "100644",
+      "path": "test/mcp-dashboard-tools.test.ts",
+      "sha256": "f0f22058806027198761bb407f1be97cfcbf7cd1313fc8576b2c1325ee2c10ec"
     },
     {
       "mode": "100644",
@@ -4558,6 +4563,11 @@
     },
     {
       "mode": "100644",
+      "path": "test/working-memory-selfheal.test.ts",
+      "sha256": "5194cc7e673fe6bc7aa83e0a36985b620a42f05ceb058d230e738afe29c5e4bd"
+    },
+    {
+      "mode": "100644",
       "path": "test/working-memory.test.ts",
       "sha256": "235d9913e4f2e2ee87ba30085244cbb87c3d9fe1fab2ba88c6c266d818851747"
     },
@@ -4594,7 +4604,7 @@
     {
       "mode": "100644",
       "path": "vendor/plugins/src/completion-prompt.ts",
-      "sha256": "e687f87dc0505ae6cbb43899bad62e587bd696ff0688d56c27e305b4b47af9b1"
+      "sha256": "c1aaab17c37efc24e8139f095fe090c8bb165d15ebfa4608235a56a6beebc0ea"
     },
     {
       "mode": "100644",
@@ -4853,7 +4863,7 @@
     }
   ],
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
-  "pluginSHA": "b1027238e683bf3ff6d539f8fc932c5ba24a9519",
+  "pluginSHA": "cbfecd2b1d478e617a08e38a404170177966be78",
   "schema": 1,
-  "sourceSHA": "847d214bbc5ca57508cd7935ce6cd93417c230d5"
+  "sourceSHA": "b8417632fe76711865e0247f1faeb60a7f6ba822"
 }
