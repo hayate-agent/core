@@ -696,6 +696,8 @@ export class MatrixChannel implements Channel {
       sender: ev.sender,
       replyTo: { channel: "matrix", target: roomId, thread },
       replyOptional: replyOptional || undefined,
+      // Homeserver send time survives backfill/replay; host receipt time would not.
+      ...(Number.isSafeInteger(ev.origin_server_ts) && ev.origin_server_ts! > 0 ? { sentAt: ev.origin_server_ts } : {}),
     };
     if (media || decrypted || isCommand || this.o.batchDelayMs <= 0) return this.handOff(input);
     // Keyed before auto-threading: rapid top-level messages merge into the first one's thread.

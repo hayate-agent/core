@@ -1,5 +1,5 @@
 {
-  "contentDigest": "06b07e6abb4b1f2c0dc87ab4bfc354c2f37cdfcd6b425b611ce3b4956212a9d3",
+  "contentDigest": "24512e2bf1e6aff6233946770382e71e6605c67cd9785a26f0319f1829dad964",
   "files": [
     {
       "mode": "100644",
@@ -539,7 +539,7 @@
     {
       "mode": "100644",
       "path": "plugins.lock.json",
-      "sha256": "d0d7bc579f0de4873f61d82a4512a944eaf7d941b218c535c67d4d857e99ac28"
+      "sha256": "52395e14ca435d21cd6c81acf99d561bd5bff1f206a570d50105326b62c84e77"
     },
     {
       "mode": "100644",
@@ -4709,7 +4709,7 @@
     {
       "mode": "100644",
       "path": "vendor/plugins/src/matrix-channel.ts",
-      "sha256": "bcf87d86316e1b3676e2201ff1206bd395564f412f9f6cd0ba3569a064d6452b"
+      "sha256": "04ad47397bd0d783c0a8ba5cd05ee38d6b8d86684d77fa14eef27a6cc24a3cf1"
     },
     {
       "mode": "100644",
@@ -4868,7 +4868,7 @@
     }
   ],
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
-  "pluginSHA": "cbfecd2b1d478e617a08e38a404170177966be78",
+  "pluginSHA": "569b82731b99dd4f071211a14c169feaa94408e9",
   "schema": 1,
-  "sourceSHA": "8541293da32cd338a404b6ec7f57d525e3deeda1"
+  "sourceSHA": "69fd88a2280c63a65c293cbbe848797029aa54fb"
 }
