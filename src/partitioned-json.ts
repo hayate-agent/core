@@ -29,9 +29,11 @@ export class PartitionedJson {
   private durable = new Map<string, string>();
   private fenced = false;
   private initialized = false;
-  constructor(readonly file: string, private readonly arrays: Readonly<Record<string, number>>,
+  private readonly arrays: Readonly<Record<string, number>>;
+  constructor(readonly file: string, arrays: Readonly<Record<string, number>>,
     private readonly write: typeof writeFileDurable = writeFileDurable) {
-    for (const [name, chunk] of Object.entries(arrays)) {
+    this.arrays = { ...arrays };
+    for (const [name, chunk] of Object.entries(this.arrays)) {
       if (!Number.isSafeInteger(chunk) || chunk < 1) throw Error(`Invalid partition chunk size for ${name}`);
     }
   }
