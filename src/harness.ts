@@ -171,6 +171,12 @@ function noticeTitle(original: string): string {
 
 const EVIDENCE_POLICY = 2;
 
+/** Channel send time only when plausible: positive, not in the future (5 min clock skew). */
+function trustedSentAt(input: Inbound, now: number): number | undefined {
+  const sent = input.sentAt;
+  return input.source === "channel" && typeof sent === "number" && Number.isSafeInteger(sent) && sent > 0 && sent <= now + 300_000 ? sent : undefined;
+}
+
 export class Harness {
   readonly sessions = new Map<string, SessionState>();
   private updateLease?: { id: string; expires: number; requestId?: string };
@@ -2105,7 +2111,6 @@ export class Harness {
     // Ingress order is fixed on entry, synchronously before any await (closure wait, attachment
     // IO): a message delayed by attachment loading keeps its arrival position. Gaps from
     // rejected or duplicate inputs are harmless (only the relative order matters).
-    if (input.source === "channel" && input.ingressAt === undefined) input.ingressAt = this.now();
     if (this.opts.taskLifecycle?.enabled && this.opts.executionStore && input.operatorSeq === undefined)
       input.operatorSeq = this.opts.executionStore.reserveSourceSeq();
     this.operatorIngress.set(key, (this.operatorIngress.get(key) ?? 0) + 1);
@@ -2227,7 +2232,6 @@ export class Harness {
    * direct callers get the same persist-before-run guarantee via enqueue().
    */
   async submit(input: Inbound, deferPump = false): Promise<void> {
-    if (input.source === "channel" && input.ingressAt === undefined) input.ingressAt = this.now();
     validateAttachmentAdmission(this.opts.attachmentRoot, input);
     if (input.attachments?.length) await loadAttachments(this.opts.attachmentRoot!, input.sessionKey, input.attachments);
     return this.withForegroundWork(() => this.submitForeground(input, deferPump));
@@ -2283,7 +2287,7 @@ export class Harness {
       tags = await this.opts.topicLabeler(input.text, candidates, structuredClone(s.completionRecent ?? []), undefined, { model: s.session?.status().model });
     }
     input.outputTags = tags;
-    input.completionAnchor = { id: randomUUID(), task: input.text, receivedAt: this.now(), ...(input.source === "channel" && Number.isSafeInteger(input.ingressAt) ? { operatorReceivedAt: input.ingressAt } : {}), language: input.language, languageContext: "conversation", replyTo: structuredClone(input.replyTo), outputTags: tags,
+    input.completionAnchor = { id: randomUUID(), task: input.text, receivedAt: this.now(), ...(() => { const sent = trustedSentAt(input, this.now()); return sent === undefined ? {} : { operatorSentAt: sent }; })(), language: input.language, languageContext: "conversation", replyTo: structuredClone(input.replyTo), outputTags: tags,
       hashtagSelection: selectHashtagContext(s.key, tags, s.hashtags ?? []) };
     this.labeledInputs.add(input);
   }
@@ -2646,7 +2650,7 @@ export class Harness {
     if (input.source === "channel" && !this.labeledInputs.has(input)) {
       if (this.opts.topicLabeler) throw Error("Channel topic assignment requires async accept/submit");
       input.outputTags = parseHashtags(input.text);
-      input.completionAnchor = { id: randomUUID(), task: input.text, receivedAt: this.now(), ...(input.source === "channel" && Number.isSafeInteger(input.ingressAt) ? { operatorReceivedAt: input.ingressAt } : {}), language: input.language, languageContext: "conversation", replyTo: structuredClone(input.replyTo), outputTags: input.outputTags,
+      input.completionAnchor = { id: randomUUID(), task: input.text, receivedAt: this.now(), ...(() => { const sent = trustedSentAt(input, this.now()); return sent === undefined ? {} : { operatorSentAt: sent }; })(), language: input.language, languageContext: "conversation", replyTo: structuredClone(input.replyTo), outputTags: input.outputTags,
         hashtagSelection: selectHashtagContext(input.sessionKey, input.outputTags, this.state(input.sessionKey).hashtags ?? []) };
     }
     if (this.updateFenced) throw Error("update admission; retry input");
@@ -3148,8 +3152,8 @@ export class Harness {
       // outage: retrying it silently forever hides it. Ask it once, visibly, and pause.
       // Only the SAME explicit question twice in a row (normalized), not any second failure.
       const same = (value?: string) => value?.replace(/\s+/g, " ").trim().toLowerCase();
-      if (diagnostic === "inconclusive" && detail?.cause === "uncertain" && same(detail.reason) &&
-          previousRetry?.cause === "uncertain" && same(previousRetry.reason) === same(detail.reason))
+      if (diagnostic === "inconclusive" && detail?.cause === "uncertain" && !detail.generated && same(detail.reason) &&
+          previousRetry?.cause === "uncertain" && !previousRetry.generated && same(previousRetry.reason) === same(detail.reason))
         this.askAssessmentQuestion(s, task, detail.reason!);
       await this.outbox.barrier();
       return;

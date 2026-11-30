@@ -25,6 +25,24 @@ export interface CompletionCrossCheck { backend: ReviewBackend; model?: string }
  * Plugin results are advisory; execution/worker precedence is enforced by existing callers.
  * Embedders must supply an explicitly selected registry; there is no implicit cloud provider.
  */
+/** Captures an "uncertain" answer's own rationale; a missing one is a marked placeholder. */
+function observeUncertainty<P extends { assess(request: any): Promise<unknown> }>(provider: P) {
+  let uncertainty: ReturnType<typeof completionFailureDetail>;
+  const observed = { ...provider, async assess(request: Parameters<P["assess"]>[0]) {
+    const result = await provider.assess(request);
+    if (result && typeof result === "object" && !Array.isArray(result)) {
+      const answer = result as Record<string, unknown>;
+      if (answer.state === "uncertain") {
+        const own = [answer.reason, answer.next].find(value => typeof value === "string" && value.trim());
+        uncertainty = completionFailureDetail(own ? { cause: "uncertain", reason: own } :
+          { cause: "uncertain", reason: "Provider returned uncertainty without a rationale.", generated: true });
+      }
+    }
+    return result;
+  } } as P;
+  return { observed, uncertainty: () => uncertainty };
+}
+
 export async function assessCompletion(backend: ReviewBackend, input: Inbound, reply: string,
   authorization: CompletionAuthorization | undefined, signal: AbortSignal,
   model: string | undefined = undefined, now = Date.now, promptStrategy?: CompletionPrompt,
@@ -55,17 +73,9 @@ export async function assessCompletion(backend: ReviewBackend, input: Inbound, r
     if (!permitted()) { diagnostic?.("unavailable"); return; }
     // The execution timeout belongs to actual provider work, NOT time spent
     // queued behind already-running workers for shared host model capacity.
-    let uncertainty: ReturnType<typeof completionFailureDetail>;
-    const observed = { ...provider, async assess(request: Parameters<typeof provider.assess>[0]) {
-      const result = await provider.assess(request);
-      if (result && typeof result === "object" && !Array.isArray(result)) {
-        const answer = result as Record<string, unknown>;
-        if (answer.state === "uncertain") uncertainty = completionFailureDetail({ cause: "uncertain", reason: answer.reason ?? answer.next ?? "Provider returned uncertainty without a rationale." });
-      }
-      return result;
-    } };
+    const { observed, uncertainty } = observeUncertainty(provider);
     return validate(backend, input, reply, authorization, signal, model, now, promptStrategy,
-      (category, detail) => diagnostic?.(category, category === "inconclusive" ? uncertainty : detail), timeoutMs, observed, prompt);
+      (category, detail) => diagnostic?.(category, category === "inconclusive" ? uncertainty() : detail), timeoutMs, observed, prompt);
   };
   // A classifier below its confidence floor is not a semantic blocker. When a
   // model judge is configured, it decides once on the SAME exact authority and
@@ -84,8 +94,10 @@ export async function assessCompletion(backend: ReviewBackend, input: Inbound, r
     // Reuse the frozen classifier prompt, including its evidence projection and
     // timestamp. Re-rendering could change authority/evidence between judges.
     if (judge?.model) {
+      // The judge decides: its own rationale (or a generated placeholder), never the classifier's.
+      const judged = observeUncertainty(legacyLLMProvider);
       const run = () => validate(judge!.backend, input, reply, authorization, signal, judge!.model, now, promptStrategy,
-        (category, detail) => original?.(category, category === "inconclusive" ? held![1] ?? detail : detail), timeoutMs, legacyLLMProvider, prompt);
+        (category, detail) => original?.(category, category === "inconclusive" ? judged.uncertainty() : detail), timeoutMs, judged.observed, prompt);
       try { result = judge.backend.admit ? await judge.backend.admit(run, signal) : await run(); }
       catch { original?.(signal.aborted ? "unavailable" : "technical"); return; }
       return permitted() ? result : undefined;

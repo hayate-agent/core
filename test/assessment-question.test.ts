@@ -47,7 +47,7 @@ test("a repeated assessor question is shown to the operator once, pauses the ord
 test("relative operator times are resolved against the agent timezone and the task's received date", () => {
   const received = Date.UTC(2026, 10, 30, 12, 24); // 13:24 Europe/Berlin
   const input = { source: "channel" as const, sessionKey: "k", text: "heute Abend nach 18 Uhr",
-    completionAnchor: { id: "a", task: "STA heute Abend nach 18 Uhr", receivedAt: received, operatorReceivedAt: received } };
+    completionAnchor: { id: "a", task: "STA heute Abend nach 18 Uhr", receivedAt: received, operatorSentAt: received } };
   const facts = hostTimeContext(input, { task: "x", timezone: "Europe/Berlin" }, received + 60_000);
   assert.match(facts, /agent timezone "Europe\/Berlin"/);
   assert.match(facts, /original task: Mon 2026-11-30 13:24/);
@@ -62,10 +62,10 @@ test("relative operator times are resolved against the agent timezone and the ta
 test("relative times get a reference date only from their own message's host timestamp", () => {
   const zone = { task: "x", timezone: "Europe/Berlin" };
   const now = Date.UTC(2026, 11, 1, 8, 0);
-  const missing = { source: "channel" as const, sessionKey: "k", text: "heute Abend", completionAnchor: { id: "a", task: "heute Abend", receivedAt: 5, operatorReceivedAt: Number.NaN } };
+  const missing = { source: "channel" as const, sessionKey: "k", text: "heute Abend", completionAnchor: { id: "a", task: "heute Abend", receivedAt: 5, operatorSentAt: Number.NaN } };
   assert.equal(hostTimeContext(missing, zone, now), "", "no valid timestamp: no claim that relative times are resolvable");
   const withLater = { source: "channel" as const, sessionKey: "k", text: "x",
-    completionAnchor: { id: "a", task: "STA nach dem Release", receivedAt: 7, operatorReceivedAt: Date.UTC(2026, 10, 29, 9, 0) },
+    completionAnchor: { id: "a", task: "STA nach dem Release", receivedAt: 7, operatorSentAt: Date.UTC(2026, 10, 29, 9, 0) },
     completionContext: { recent: [], tasks: [], retained: { original: "", technical: "open", recentMessages: [],
       order: { laterOperatorMessagesSameConversation: [{ at: Date.UTC(2026, 10, 30, 12, 24), text: "heute Abend nach 18 Uhr" }] } } } } as never;
   const facts = hostTimeContext(withLater, zone, now);
@@ -99,7 +99,7 @@ test("the real rendered completion prompt resolves relative times from host fact
   const { completionPrompt } = await import("../src/builtin-plugins/completion-prompt.js");
   const received = Date.UTC(2026, 10, 30, 12, 24);
   const input = { source: "channel" as const, sessionKey: "k", text: "STA neu starten, heute Abend nach 18 Uhr",
-    completionAnchor: { id: "a", task: "STA neu starten, heute Abend nach 18 Uhr", receivedAt: received, operatorReceivedAt: received } };
+    completionAnchor: { id: "a", task: "STA neu starten, heute Abend nach 18 Uhr", receivedAt: received, operatorSentAt: received } };
   const text = renderCompletionPrompt(completionPrompt, input, "Notiert.", { task: input.text, timezone: "Europe/Berlin" }, () => received + 60_000)!;
   assert.ok(text, "fits the budget");
   assert.doesNotMatch(text, /not represented by a numeric grant, return uncertain;/, "no blanket uncertain rule contradicting the host facts");
@@ -128,25 +128,40 @@ test("a retained order without an authentic ingress time never gets the reassess
   for (const text of prompts) assert.doesNotMatch(text, /original task:/, "the fallback anchor's reassessment time is not a trusted send time");
 });
 
-test("authentic channel ingress records the operator's own receive time on its anchor", async t => {
-  let seen: number | undefined;
-  const h = new Harness({ runtime: new FakeRuntime(() => "ok"), now: () => 4242,
-    completionCheck: async input => { seen = input.completionAnchor?.operatorReceivedAt; return { state: "completed" }; } });
+test("the channel's own send time (not host receipt or replay time) becomes the trusted send time", async t => {
+  let seen: Array<number | undefined> = [];
+  let now = Date.UTC(2026, 11, 1, 0, 30); // replayed after midnight
+  const h = new Harness({ runtime: new FakeRuntime(() => "ok"), now: () => now,
+    completionCheck: async input => { seen.push(input.completionAnchor?.operatorSentAt); return { state: "completed" }; } });
   const channel = new MemoryChannel(); h.addChannel(channel); t.after(() => h.stop(0));
-  await h.submit(msg("heute Abend nach 18 Uhr")); await h.drained();
-  assert.equal(seen, 4242);
+  const sent = Date.UTC(2026, 10, 30, 22, 50);
+  await h.submit({ ...msg("heute Abend nach 18 Uhr"), id: "a", sentAt: sent }); await h.drained();
+  await h.submit({ ...msg("ohne Sendezeit"), id: "b" }); await h.drained();
+  await h.submit({ ...msg("aus der Zukunft"), id: "c", sentAt: now + 3_600_000 }); await h.drained();
+  assert.deepEqual(seen, [sent, undefined, undefined], "replayed: original send time; unknown/implausible: unresolved, never host time");
 });
 
-test("a delayed topic assignment keeps the message's ingress time, not the later labeling time", async t => {
-  let now = Date.UTC(2026, 10, 30, 22, 50), seen: number | undefined, release!: () => void;
-  const gate = new Promise<void>(resolve => { release = resolve; });
-  const h = new Harness({ runtime: new FakeRuntime(() => "ok"), now: () => now,
-    topicLabeler: async () => { await gate; return []; },
-    completionCheck: async input => { seen = input.completionAnchor?.operatorReceivedAt; return { state: "completed" }; } });
-  const channel = new MemoryChannel(); h.addChannel(channel); t.after(() => h.stop(0));
-  const ingress = now;
-  const submitted = h.submit(msg("morgen früh STA"));
-  now += 3 * 3_600_000; // labeling backlog spans midnight
-  release(); await submitted; await h.drained();
-  assert.equal(seen, ingress);
+test("a placeholder uncertainty without rationale never becomes an operator question", async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "assess-q4-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const store = new ExecutionStore(path.join(home, "executions.json"), { now: () => Date.now() }); await store.load();
+  let now = 1_000_000, calls = 0;
+  const h = new Harness({ runtime: new FakeRuntime(() => "unused"), executionStore: store, taskLifecycle: { enabled: true }, now: () => now,
+    completionCheck: async (_input, _reply, _signal, diagnostic) => {
+      calls++; diagnostic?.("inconclusive", { cause: "uncertain", reason: "Provider returned uncertainty without a rationale.", generated: true }); return undefined;
+    } });
+  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const ref = await store.enrollTask("mem:room1", "order", "STA neu starten", "order", "operator");
+  h.restoreSessions([{ key: "mem:room1", replyTo: ROOM, tasks: [{ id: "order", taskRef: ref, original: "STA neu starten", state: "active", depth: 1,
+    recoveryEnrollment: "current", lastReply: "Notiert.", anchor: { id: "order", task: "STA neu starten", receivedAt: 1, replyTo: ROOM } }] }]);
+  for (let i = 0; i < 4; i++) { now += 3_700_000; await h.tick(); await h.drained(); }
+  assert.ok(calls >= 3);
+  assert.equal(channel.sent.filter(m => m.text.includes("without a rationale")).length, 0);
+});
+
+
+test("a persisted anchor with the never-released host receipt field is not trusted as a send time", () => {
+  const input = { source: "channel" as const, sessionKey: "k", text: "heute Abend",
+    completionAnchor: { id: "a", task: "heute Abend", receivedAt: 5, operatorReceivedAt: Date.UTC(2026, 10, 30, 23, 30) } } as never;
+  assert.equal(hostTimeContext(input, { task: "x", timezone: "Europe/Berlin" }, Date.UTC(2026, 11, 1, 8, 0)), "");
 });

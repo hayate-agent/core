@@ -13,6 +13,8 @@ export type CompletionDiagnostic = "unavailable" | "inconclusive" | "invalid_res
 export interface CompletionFailureDetail {
   cause: "timeout" | "provider_error" | "invalid_shape" | "uncertain";
   reason?: string;
+  /** The reason is a host placeholder, not an actual assessor rationale/question. */
+  generated?: true;
   code?: "ECONNRESET" | "ECONNREFUSED" | "ETIMEDOUT" | "ENOTFOUND" | "EAI_AGAIN" | "UND_ERR_CONNECT_TIMEOUT" | "UND_ERR_SOCKET";
   status?: number;
 }
@@ -25,6 +27,7 @@ export function completionFailureDetail(value: unknown): CompletionFailureDetail
     if (!["timeout", "provider_error", "invalid_shape", "uncertain"].includes(cause)) return;
     const detail: CompletionFailureDetail = { cause };
     if (cause === "uncertain" && typeof raw.reason === "string" && raw.reason.trim()) detail.reason = raw.reason.trim().slice(0, 1500);
+    if (cause === "uncertain" && raw.generated === true) detail.generated = true;
     if (code && ["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_SOCKET"].includes(code)) detail.code = code;
     if (Number.isInteger(status) && status! >= 400 && status! <= 599) detail.status = status;
     return detail;

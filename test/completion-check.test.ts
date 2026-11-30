@@ -33,7 +33,7 @@ test("uncertain assessment retains bounded advisory rationale without authorizin
   assert.deepEqual(details, [{ category: "inconclusive", detail: { cause: "uncertain", reason: "Evidence for the receipt is missing" } }]);
   details.length = 0;
   await assessCompletion(backend('{"state":"uncertain"}'), input(), "reply", auth, signal(), undefined, () => 1000, undefined, (category, detail) => details.push({ category, detail }));
-  assert.deepEqual(details, [{ category: "inconclusive", detail: { cause: "uncertain", reason: "Provider returned uncertainty without a rationale." } }]);
+  assert.deepEqual(details, [{ category: "inconclusive", detail: { cause: "uncertain", reason: "Provider returned uncertainty without a rationale.", generated: true } }]);
 });
 
 test("explicit completed is independently assessed without erasing its checkpoint", async () => {

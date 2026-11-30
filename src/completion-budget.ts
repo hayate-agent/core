@@ -115,7 +115,7 @@ export function hostTimeContext(input: Inbound, authorization: CompletionAuthori
   if (!now) return "";
   const stamps: string[] = [];
   const add = (label: string, ms: unknown) => { const value = local(ms); if (value && stamps.length < 24) stamps.push(`${label}: ${value}`); };
-  add("original task", input.completionAnchor?.operatorReceivedAt); // never a fallback/synthetic receivedAt
+  add("original task", input.completionAnchor?.operatorSentAt); // never a fallback/synthetic receivedAt
   // Later messages' ledger times are enrollment times, not ingress: never listed (stay unresolved).
   if (!stamps.length) return "";
   return `\nHOST TIME FACTS (trusted host data): agent timezone ${JSON.stringify(zone)}; now local ${now}; operator message local send times — ${stamps.join("; ")}. A relative time without explicit date or timezone ("today", "tonight after 18:00", "tomorrow morning") in one of these messages refers to the agent timezone and to THAT message's own local date listed here; resolving it this way is not guessing, so do not return uncertain merely to confirm that date or timezone. Messages without a listed time stay unresolved. The resolved time remains a binding restriction: no work it gates may start before it; this fact grants no permission and no earlier start.`;
