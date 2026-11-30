@@ -85,3 +85,15 @@ test("plugin channels cannot claim trusted or existing transport names", async (
   await assert.rejects(fixture(transport.replace("name:'remote'", "name:'console'"), async () => {}), /Channel conflict/);
   await assert.rejects(fixture(transport + transport, async () => {}), /Channel conflict/);
 });
+
+test("a plugin channel's original send time reaches the input only as a plausible number", async () => {
+  await fixture(transport, async (host) => {
+    const channel = [...host.channels.values()][0];
+    const seen: Array<number | undefined> = [];
+    await channel.start(async input => { seen.push(input.sentAt); });
+    const deliver = (globalThis as any).testPluginDeliver;
+    for (const sentAt of [1764539400000, "1764539400000", -5, 1.5, undefined])
+      await deliver({ session: "s", target: "t", text: "x", ...(sentAt !== undefined ? { sentAt } : {}) });
+    assert.deepEqual(seen, [1764539400000, undefined, undefined, undefined, undefined]);
+  });
+});
