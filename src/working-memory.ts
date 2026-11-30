@@ -8,7 +8,7 @@ import type { MemoryTurn } from './memory.js';
 interface Handover { id: string; at: number; request: string; reported: string; outcome: string; tools: number }
 interface Record { version: 1; sessionKey: string; entries: Handover[] }
 const hash=(text:string)=>createHash('sha256').update(text).digest('hex');
-const terms=(text:string)=>new Set(text.toLowerCase().match(/[\p{L}\p{N}_-]{3,}/gu)??[]);
+const terms=(text:string)=>new Set(text.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}_-]{3,}/gu)??[]);
 /** Small durable per-conversation handovers. No extra model call on the turn's
  * critical path. Historical summaries never replace the host authority/effect ledger. */
 export class WorkingMemory implements MemoryOrchestrator {
