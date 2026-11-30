@@ -50,6 +50,8 @@ export class FilesystemSessionProvider implements SessionProvider {
     await writeFileDurable(this.binding(key), JSON.stringify({ id }));
   }
   async create(key: string, format: string, entries: unknown[]): Promise<SessionRecord> {
+    // Capture JSON-compatible checkpoint values before filesystem suspension.
+    entries = JSON.parse(JSON.stringify(entries)) as unknown[];
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     const record: SessionRecord = { id: randomUUID(), key, title: "New conversation", format, entries, updated: new Date().toISOString(), revision: 0 };
     await writeFileDurable(this.file(record.id), JSON.stringify(record));
