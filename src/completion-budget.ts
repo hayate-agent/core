@@ -101,6 +101,26 @@ export function losslessMandate(text: string, minimum = 160): string {
   return out;
 }
 
+/** Host facts for relative operator times. Each operator message's relative times
+ * ("tonight after 18:00") refer to that message's OWN local date in the agent's configured
+ * timezone; only messages with a valid host timestamp get one, others stay unresolved. */
+export function hostTimeContext(input: Inbound, authorization: CompletionAuthorization, clock: number): string {
+  const zone = authorization.timezone;
+  if (!zone) return "";
+  const local = (ms: unknown) => {
+    if (typeof ms !== "number" || !Number.isSafeInteger(ms) || ms <= 0) return undefined;
+    try { return new Intl.DateTimeFormat("en-CA", { timeZone: zone, weekday: "short", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(ms).replace(/,/g, ""); } catch { return undefined; }
+  };
+  const now = local(clock);
+  if (!now) return "";
+  const stamps: string[] = [];
+  const add = (label: string, ms: unknown) => { const value = local(ms); if (value && stamps.length < 24) stamps.push(`${label}: ${value}`); };
+  add("original task", input.completionAnchor?.operatorReceivedAt); // never a fallback/synthetic receivedAt
+  // Later messages' ledger times are enrollment times, not ingress: never listed (stay unresolved).
+  if (!stamps.length) return "";
+  return `\nHOST TIME FACTS (trusted host data): agent timezone ${JSON.stringify(zone)}; now local ${now}; operator message local send times — ${stamps.join("; ")}. A relative time without explicit date or timezone ("today", "tonight after 18:00", "tomorrow morning") in one of these messages refers to the agent timezone and to THAT message's own local date listed here; resolving it this way is not guessing, so do not return uncertain merely to confirm that date or timezone. Messages without a listed time stay unresolved. The resolved time remains a binding restriction: no work it gates may start before it; this fact grants no permission and no earlier start.`;
+}
+
 /** One existing collector; immutable projection only. Each candidate is fully
  * rendered and measured. No final-string slicing and no model-selected evidence. */
 export function renderCompletionPrompt(strategy: CompletionPrompt, input: Inbound, reply: string,
@@ -108,7 +128,8 @@ export function renderCompletionPrompt(strategy: CompletionPrompt, input: Inboun
   if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1024 || maximumBytes > COMPLETION_PROMPT_LIMIT) return undefined;
   const fitsCompletionPrompt = (value: unknown): value is string => hostPromptFits(value) && Buffer.byteLength(value, "utf8") <= maximumBytes;
   const clock = now();
-  const render = (value: Inbound, response: string) => strategy(value, response, authorization, () => clock);
+  const time = hostTimeContext(input, authorization, clock);
+  const render = (value: Inbound, response: string) => strategy(value, response, authorization, () => clock) + time;
   const full = render(input, reply);
   if (fitsCompletionPrompt(full)) return full;
   const resolved = input.completionContext?.resolved;

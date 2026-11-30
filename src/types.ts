@@ -76,10 +76,12 @@ export interface Inbound {
   withdrawn?: true;
   /** Durable operator ingress sequence reserved at acceptance (persisted with the inbox). */
   operatorSeq?: number;
+  /** Host time this operator message entered the harness (set once at ingress, persisted with it; never later). */
+  ingressAt?: number;
   /** Trusted numeric authorization boundary inherited by generated work. */
   continuationExpiresAt?: number;
   /** Core-captured original chat input; inherited by generated follow-ups, never reply text. */
-  completionAnchor?: { id: string; task: string; receivedAt: number; language?: string; languageContext?: "conversation" | "background"; replyTo?: Address; outputTags?: string[]; hashtagSelection?: import("./hashtags.js").HashtagSelection };
+  completionAnchor?: { id: string; task: string; receivedAt: number; /** Set ONLY at authentic channel ingress: the operator message's host receive time. Fallback/synthetic anchors never carry it. */ operatorReceivedAt?: number; language?: string; languageContext?: "conversation" | "background"; replyTo?: Address; outputTags?: string[]; hashtagSelection?: import("./hashtags.js").HashtagSelection };
   /** Host-captured assignment labels, persisted with the inbox; never model authority. */
   outputTags?: string[];
   /** Durable semantic metadata retry; the existing inbox tick resumes it after restart. */

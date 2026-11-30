@@ -5,6 +5,8 @@ export interface CompletionAuthorization {
   task: string;
   expiresAt?: number;
   purpose?: "nightly-closure";
+  /** Agent's configured IANA timezone for resolving relative operator times ("tonight"). */
+  timezone?: string;
 }
 export type CompletionDiagnostic = "unavailable" | "inconclusive" | "invalid_response" | "technical";
 /** Technical errors use a fixed vocabulary. Uncertainty may carry bounded, untrusted model rationale. */

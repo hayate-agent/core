@@ -5,6 +5,7 @@
   "task.cancelled": "⏹️ Cancelled.",
   "task.failed": "❌ Failed.",
   "task.budget": "I could not make progress on: {original}. Reply “continue” to try again. If more than one task is paused, I will ask which one.",
+  "task.assessmentQuestion": "❓ Before I continue “{original}” I need one answer: {question} (Asked once, no reminders — just reply here.)",
   "task.refusal": "The model provider’s content filter refused this task twice: {original}. I stopped retrying automatically. Reply “continue” to try again, ideally with a short clarification of the purpose.",
   "task.noNext": "No safe next step recorded; reassessment required.",
   "lifecycle.ready": "✅ {agent}: Started and ready.",

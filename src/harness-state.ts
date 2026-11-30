@@ -112,6 +112,8 @@ export interface DurableTask {
   evidenceQuestion?: number;
   /** This stalled order carries the conversation's one unanswered question (others pause silently). */
   evidenceAsked?: true;
+  /** Visible assessor questions issued for this order (bounded; one per operator round). */
+  assessmentQuestions?: number;
   /** Host evidence policy under which this order stalled; a newer policy re-arms one reassessment. */
   evidencePolicy?: number;
   /** Order generation whose settled-but-unclosed completion was reconciled at startup (once). */

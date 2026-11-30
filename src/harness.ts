@@ -2105,6 +2105,7 @@ export class Harness {
     // Ingress order is fixed on entry, synchronously before any await (closure wait, attachment
     // IO): a message delayed by attachment loading keeps its arrival position. Gaps from
     // rejected or duplicate inputs are harmless (only the relative order matters).
+    if (input.source === "channel" && input.ingressAt === undefined) input.ingressAt = this.now();
     if (this.opts.taskLifecycle?.enabled && this.opts.executionStore && input.operatorSeq === undefined)
       input.operatorSeq = this.opts.executionStore.reserveSourceSeq();
     this.operatorIngress.set(key, (this.operatorIngress.get(key) ?? 0) + 1);
@@ -2226,6 +2227,7 @@ export class Harness {
    * direct callers get the same persist-before-run guarantee via enqueue().
    */
   async submit(input: Inbound, deferPump = false): Promise<void> {
+    if (input.source === "channel" && input.ingressAt === undefined) input.ingressAt = this.now();
     validateAttachmentAdmission(this.opts.attachmentRoot, input);
     if (input.attachments?.length) await loadAttachments(this.opts.attachmentRoot!, input.sessionKey, input.attachments);
     return this.withForegroundWork(() => this.submitForeground(input, deferPump));
@@ -2281,7 +2283,7 @@ export class Harness {
       tags = await this.opts.topicLabeler(input.text, candidates, structuredClone(s.completionRecent ?? []), undefined, { model: s.session?.status().model });
     }
     input.outputTags = tags;
-    input.completionAnchor = { id: randomUUID(), task: input.text, receivedAt: this.now(), language: input.language, languageContext: "conversation", replyTo: structuredClone(input.replyTo), outputTags: tags,
+    input.completionAnchor = { id: randomUUID(), task: input.text, receivedAt: this.now(), ...(input.source === "channel" && Number.isSafeInteger(input.ingressAt) ? { operatorReceivedAt: input.ingressAt } : {}), language: input.language, languageContext: "conversation", replyTo: structuredClone(input.replyTo), outputTags: tags,
       hashtagSelection: selectHashtagContext(s.key, tags, s.hashtags ?? []) };
     this.labeledInputs.add(input);
   }
@@ -2644,7 +2646,7 @@ export class Harness {
     if (input.source === "channel" && !this.labeledInputs.has(input)) {
       if (this.opts.topicLabeler) throw Error("Channel topic assignment requires async accept/submit");
       input.outputTags = parseHashtags(input.text);
-      input.completionAnchor = { id: randomUUID(), task: input.text, receivedAt: this.now(), language: input.language, languageContext: "conversation", replyTo: structuredClone(input.replyTo), outputTags: input.outputTags,
+      input.completionAnchor = { id: randomUUID(), task: input.text, receivedAt: this.now(), ...(input.source === "channel" && Number.isSafeInteger(input.ingressAt) ? { operatorReceivedAt: input.ingressAt } : {}), language: input.language, languageContext: "conversation", replyTo: structuredClone(input.replyTo), outputTags: input.outputTags,
         hashtagSelection: selectHashtagContext(input.sessionKey, input.outputTags, this.state(input.sessionKey).hashtags ?? []) };
     }
     if (this.updateFenced) throw Error("update admission; retry input");
@@ -3135,12 +3137,20 @@ export class Harness {
     catch { diagnostic = "technical"; this.log("retained task assessment failed; deferred retry retained"); }
     finally { this.recoveryAssessmentAbort.delete(assessmentController); }
     if (!unchanged()) return;
+    const previousRetry = task.recoveryRetry.diagnostic === "inconclusive" ? task.recoveryRetry.detail : undefined;
     if (diagnostic) { task.recoveryRetry.diagnostic = diagnostic; task.recoveryRetry.detail = detail; }
     task.recoveryAssessment = "decided";
     if (diagnostic === "inconclusive" || diagnostic === "unavailable") {
       // Keep #369's read-only retry ownership: a missing verdict is neither a
       // semantic block nor productive/replay permission.
       this.reconcileUnassessedTask(task, true);
+      // A repeated explicit question from the assessor is an operator decision, not an
+      // outage: retrying it silently forever hides it. Ask it once, visibly, and pause.
+      // Only the SAME explicit question twice in a row (normalized), not any second failure.
+      const same = (value?: string) => value?.replace(/\s+/g, " ").trim().toLowerCase();
+      if (diagnostic === "inconclusive" && detail?.cause === "uncertain" && same(detail.reason) &&
+          previousRetry?.cause === "uncertain" && same(previousRetry.reason) === same(detail.reason))
+        this.askAssessmentQuestion(s, task, detail.reason!);
       await this.outbox.barrier();
       return;
     }
@@ -3341,6 +3351,30 @@ export class Harness {
     }
     task.state = "active"; task.recoveryAssessment = "claimed";
     task.recoveryRetry = { attempts, nextAt: this.now() + assessmentRetryDelay(attempts), diagnostic: "inconclusive" };
+  }
+
+  /** One visible operator question for an order the assessor cannot decide without the
+   * operator (e.g. an unclear time window). Pauses it without work; the next operator
+   * message re-arms one read-only reassessment that sees the answer. No reminders. */
+  private askAssessmentQuestion(s: SessionState, task: DurableTask, reason: string): void {
+    if (!task.taskRef || !this.opts.taskLifecycle?.enabled || !this.taskAllowed(task)) return;
+    task.state = "blocked"; task.explicitBlocked = false;
+    task.recoveryAdmission = undefined; task.recoveryAssessment = undefined; task.recoveryRetry = undefined;
+    task.evidenceStalled = true; task.evidencePolicy = EVIDENCE_POLICY;
+    const to = task.anchor?.replyTo ?? s.replyTo ?? this.home, id = `assessment-question:${task.taskRef.id}:${task.taskRef.generation}`;
+    const askedInSession = this.tasks(s).some(other => other !== task && other.evidenceStalled &&
+      (other.evidenceAsked || !!other.taskRef && other.evidenceQuestion === other.taskRef.generation));
+    // One question per operator round (re-armed by the operator's answer), bounded per order.
+    const asked = task.assessmentQuestions ?? 0;
+    if (to && !askedInSession && asked < 3 && !s.outbox.some(entry => entry.id === `${id}:${asked}`)) {
+      task.evidenceAsked = true;
+      task.assessmentQuestions = asked + 1;
+      const locale = resolveLanguage(this.opts.language?.() ?? {}, { kind: "conversation", sessionKey: s.key, language: task.anchor?.language });
+      s.outbox.push({ ...this.outbox.create(s.key, to, message(locale, "task.assessmentQuestion", {
+        original: task.original.replace(/\s+/g, " ").trim().slice(0, 160), question: reason.replace(/\s+/g, " ").trim().slice(0, 500) })), id: `${id}:${asked}` });
+    }
+    this.log(`task ${task.id}: assessment question asked once; paused until operator input`);
+    s.unsaved = true;
   }
 
   /** Empty durable settlement of a withdrawn, never-prompted turn (idempotent). */
