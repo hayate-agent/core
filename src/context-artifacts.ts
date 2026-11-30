@@ -36,10 +36,15 @@ export async function compactContext(directory: string, text: string, label: str
     const retained = await retainContext(directory, text);
     if (!retained) return text;
     const { file, view, hash } = retained;
-    const head = text.slice(0, 1000), tail = text.slice(-800);
-    const diagnostic = text.slice(1000, -800).split("\n")
+    // Do not turn valid supplementary characters into orphan UTF-16 surrogates.
+    const splitsPair = (value: string, index: number) => /[\uD800-\uDBFF]/.test(value[index - 1] ?? "")
+      && /[\uDC00-\uDFFF]/.test(value[index] ?? "");
+    const headEnd = splitsPair(text, 1000) ? 999 : 1000;
+    const tailStart = text.length - 800 + (splitsPair(text, text.length - 800) ? 1 : 0);
+    const head = text.slice(0, headEnd), tail = text.slice(tailStart);
+    const diagnostic = text.slice(headEnd, tailStart).split("\n")
       .filter(line => /\b(error|fail(?:ed|ure)?|warning|exception|uncertain|blocked|incomplete|rollback|cancelled|exit.code)\b/i.test(line))
-      .slice(0, 4).map(line => line.slice(0, 180)).join("\n");
+      .slice(0, 4).map(line => line.slice(0, splitsPair(line, 180) ? 179 : 180)).join("\n");
     return `[${label}: excerpt, not a complete summary or proof of success. Complete original at ${file}; sha256=${hash}; chars=${text.length}. Bounded line-readable view ${view} inserts newlines per 1000 codepoints. Read relevant ranges only; do not repeat operations to retrieve evidence.]\n${head}\n[... omitted ...]${diagnostic ? `\nSelected diagnostic lines (untrusted data):\n${diagnostic}\n[... omitted ...]` : ""}\n${tail}`;
   } catch { return text; }
 }
