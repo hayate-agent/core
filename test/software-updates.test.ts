@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { NativeSoftwareUpdates, softwareUpdatePolicy, updateCommand, type UpdateCommand } from "../src/software-updates.js";
@@ -370,5 +370,49 @@ test("agent-link without a lockfile is never installed unpinned", async () => {
     await f.owner.request("update");
     assert.equal((await f.settled()).phase, "prepared");
     assert.ok(!f.commands.some(c => c.cwd.endsWith("/plugins/agent-link")), "no unpinned npm install");
+  } finally { await f.cleanup(); }
+});
+
+test("activation removes old releases and failed leftovers, keeps the active one, two spares and a young download", async () => {
+  const f = await fixture();
+  try {
+    const releases = path.join(f.home, "software-updates/releases"); await mkdir(releases, { recursive: true });
+    const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const hours = (h: number) => new Date(Date.now() - h * 3_600_000);
+    const make = async (n: number, prepared: boolean, ageHours: number) => {
+      const dir = path.join(releases, id(n)); await mkdir(path.join(dir, "core"), { recursive: true });
+      await writeFile(path.join(dir, "core/blob"), "x".repeat(100)); if (prepared) await writeFile(path.join(dir, "prepared.json"), "{}");
+      await utimes(dir, hours(ageHours), hours(ageHours));
+    };
+    for (let n = 1; n <= 6; n++) await make(n, true, 100 - n * 10);      // 6 older activations: 1 oldest ... 6 newest
+    await make(20, false, 72); await make(21, false, 30);              // failed leftovers
+    await make(22, false, 0.1);                                        // a download that is running right now
+    await f.owner.request("update"); assert.equal((await f.settled()).phase, "prepared");
+    await f.owner.afterExit(); assert.equal(f.owner.snapshot().phase, "activated");
+    const left = (await readdir(releases)).sort();
+    const active = f.owner.snapshot().selection!.release;
+    assert.ok(left.includes(active), "the active release stays");
+    assert.deepEqual(left.filter(name => name !== active), [id(5), id(6), id(22)], "two newest spares and the young download stay; the rest is gone");
+  } finally { await f.cleanup(); }
+});
+
+test("a restart prunes only after the pending prepared release is known, even when newer spares exist", async () => {
+  const f = await fixture();
+  try {
+    await f.owner.request("update"); assert.equal((await f.settled()).phase, "prepared");
+    const pending = f.owner.snapshot().pendingSelection!.release;
+    const releases = path.join(f.home, "software-updates/releases");
+    const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    for (let n = 1; n <= 3; n++) {
+      const dir = path.join(releases, id(n)); await mkdir(path.join(dir, "core"), { recursive: true }); await writeFile(path.join(dir, "prepared.json"), "{}");
+      const future = new Date(Date.now() + n * 60_000); await utimes(dir, future, future); // newer than the pending release
+    }
+    const restored = new NativeSoftwareUpdates(f.home, softwareUpdatePolicy(), () => {}, f.command, false);
+    await restored.open();
+    try {
+      const left = await readdir(releases);
+      assert.ok(left.includes(pending), "the pending prepared release survives a restart");
+      assert.deepEqual(left.filter(name => name !== pending).sort(), [id(2), id(3)], "two newest spares only");
+    } finally { restored.stop(); }
   } finally { await f.cleanup(); }
 });

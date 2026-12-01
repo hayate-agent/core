@@ -1,5 +1,5 @@
 {
-  "contentDigest": "d7954cac905bcb496c97f91db8d2b465c7a5f07cb18604cc34703372cbe549b9",
+  "contentDigest": "379c170e8a6da706cc28bde162998601c552f0a4c3db35bdce889eb6f293132c",
   "files": [
     {
       "mode": "100644",
@@ -1444,7 +1444,7 @@
     {
       "mode": "100644",
       "path": "src/software-updates.ts",
-      "sha256": "a0cd45b261ee981b2640916849a7727f75152c978134f828ae382aba3833d738"
+      "sha256": "1060f96e47d0caed90a44e9b66802b99ea549e6531bc3502012326a37fa247cc"
     },
     {
       "mode": "100644",
@@ -4189,7 +4189,7 @@
     {
       "mode": "100644",
       "path": "test/software-updates.test.ts",
-      "sha256": "026088e65ca5c563c5967b7b1a43691c61565cd6039a8ce2172f16d023c7a921"
+      "sha256": "3a193f27095f884405ce6201eee9c74c5cc7918b5ead9821d9718219201d22d7"
     },
     {
       "mode": "100644",
@@ -4925,5 +4925,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "9daa2b70d8b880ca094966d178892e3ca277e479",
   "schema": 1,
-  "sourceSHA": "2259bce03da1c0fca76ddc5318da185d77e64e77"
+  "sourceSHA": "dd51d5b0fd14b4f720c0e880a6f0c0cf8c3ca5be"
 }

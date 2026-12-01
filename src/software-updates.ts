@@ -2,7 +2,7 @@ import { startupQualificationProgram } from "./startup-qualification.js";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, realpath, rename, stat, symlink, unlink, rm } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, rename, stat, symlink, unlink, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { restoreVerifiedMatrixAddon } from "./native-addon-cache.js";
@@ -169,6 +169,8 @@ export class NativeSoftwareUpdates {
         this.status = { ...this.status, phase: "failed", detail: "Previous preparation interrupted; active selection unchanged; next check can prepare afresh", updatedAt: Date.now() };
       }
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.status = { ...this.status, phase: "failed", detail: "Preparation journal unconfirmed; active selection unchanged", updatedAt: Date.now() }; }
+    // After the journal is read: the pending (prepared) release must be known before anything is removed.
+    await this.prune();
   }
   start(): void {
     if (this.timer || this.stopped || this.external || !this.policy.enabled) return;
@@ -228,7 +230,7 @@ export class NativeSoftwareUpdates {
     // never waits for installation and cannot become its own admission blocker.
     try { await this.save({}); } catch (error) { this.busy = false; throw error; }
     if (this.stopped) { this.busy = false; return this.snapshot(); }
-    this.pending = this.run(install).finally(() => { this.busy = false; });
+    this.pending = this.run(install).finally(() => { this.busy = false; }).then(() => this.prune());
     void this.pending.catch(() => {});
     return this.snapshot();
   }
@@ -473,6 +475,34 @@ export class NativeSoftwareUpdates {
     this.selection = this.prepared; this.prepared = undefined;
     await this.save({ phase: "activated", detail: "Old runtime exited; replacement installation selected", selection: this.selection, pendingSelection: undefined });
     await this.restartWebui();
+    await this.prune();
+  }
+  /** Every activation leaves a complete source installation behind (~300 MB); nothing removed them, so a machine that
+   * updates hourly ran out of disk (example: 196 releases, 59 GB, disk 100 %, the update itself then failed with ENOSPC).
+   * Kept: the active release, the prepared one, and the two most recently written others as a way back. Everything else
+   * - older activations and the half-downloaded leftovers of failed preparations - goes. Never throws, never runs while
+   * a preparation is in progress (its directory has no prepared.json yet and is young). */
+  private async prune(keepSpare = 2): Promise<void> {
+    if (this.external || this.stopped || this.busy) return;
+    try {
+      const root = path.join(this.directory, "releases");
+      const protectedReleases = new Set([this.selection?.release, this.prepared?.release, this.status.pendingSelection?.release].filter((x): x is string => !!x));
+      const others: Array<{ name: string; time: number; prepared: boolean }> = [];
+      for (const name of await readdir(root)) {
+        if (!/^[0-9a-f-]{36}$/.test(name) || protectedReleases.has(name)) continue;
+        const info = await stat(path.join(root, name)).catch(() => undefined);
+        if (!info?.isDirectory()) continue;
+        const prepared = await stat(path.join(root, name, "prepared.json")).then(file => file.isFile(), () => false);
+        others.push({ name, time: info.mtimeMs, prepared });
+      }
+      const spare = new Set(others.filter(item => item.prepared).sort((a, b) => b.time - a.time).slice(0, keepSpare).map(item => item.name));
+      for (const item of others) {
+        if (spare.has(item.name) || this.busy || this.stopped) continue;
+        // Without prepared.json it is a download in progress or its leftover: only leftovers older than a day are removed.
+        if (!item.prepared && Date.now() - item.time < 86_400_000) continue;
+        await rm(path.join(root, item.name), { recursive: true, force: true }).catch(() => {});
+      }
+    } catch { /* cleanup is best effort; an update never fails because of it */ }
   }
   /** The activated agent WebUI follows the new selection via its operator-configured
    * service manager. Disabled/unconfigured WebUI is never touched; a failure keeps
