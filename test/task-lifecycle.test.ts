@@ -261,6 +261,25 @@ test("explicit order commands are idempotent and independent of Dispatcher or mo
   assert.equal(store.coreTask(ref.id)!.generation, 2); assert.equal(h.state("second-room").tasks!.length, 1);
 });
 
+test("/orders lists the chat's own orders on a WebUI/workspace chat; messengers and /orders all list everything", async t => {
+  const { store } = await storeFixture(t);
+  const mine = await store.enrollTask("webui:chat-a", "a", "Order from chat A", "a", "operator");
+  const other = await store.enrollTask("webui:chat-b", "b", "Order from chat B", "b", "operator");
+  const matrix = await store.enrollTask("matrix:!room", "m", "Order from Matrix", "m", "operator");
+  const h = new Harness({ runtime: new FakeRuntime(), executionStore: store, taskLifecycle: { enabled: true } });
+  h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const plugins = new PluginHost(); await plugins.load([], { agent: "fixture", home: "/tmp", cwd: "/tmp" }, [], [], [taskLifecyclePlugin(h, async () => true)]);
+  const orders = plugins.commands.get("orders")!;
+  const webui = (args: string, sessionKey = "webui:chat-a") => orders.run(args, { sessionKey, inputId: `in-${args}-${sessionKey}`, source: "channel", operatorAuthorized: true, chatSurface: true }) as Promise<string>;
+  const own = await webui("");
+  assert.match(own, new RegExp(mine.id)); assert.doesNotMatch(own, new RegExp(other.id)); assert.doesNotMatch(own, new RegExp(matrix.id));
+  assert.match(await webui("", "webui:empty"), /Keine Aufträge in diesem Chat/);
+  for (const all of [await webui("all"), await orders.run("", { sessionKey: "matrix:!room", source: "channel", operatorAuthorized: true }) as string])
+    for (const ref of [mine, other, matrix]) assert.match(all, new RegExp(ref.id));
+  await webui(`done ${matrix.id}`);
+  assert.equal(store.coreTask(matrix.id)!.operatorStatus, "done", "exact-id decisions work across chats");
+});
+
 test("order command cannot rebind or close an unrelated running operator input", async t => {
   const { store } = await storeFixture(t);
   const a = await store.enrollTask("room", "a", "Work A", "a", "operator");

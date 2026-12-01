@@ -891,6 +891,7 @@ export function installCommands(ctx: CommandContext): void {
           try {
             const text = await plugin.run(parsed.args, { sessionKey: input.sessionKey, sender: input.sender, inputId: input.id, operatorSeq: input.operatorSeq, source: input.source,
               operatorAuthorized: ctx.harness.isAcceptingChannelInput(input) && isOperatorInput(input, ctx.admins), cwd: ctx.cwdFor?.(input.sessionKey),
+              chatSurface: input.source === "channel" && input.operatorSurface === true,
               ui: input.replyTo?.channel === "console" && input.sessionKey === (ctx.localSessionKey?.() ?? "console:local") ? ctx.pluginUI?.() : undefined });
             if (text) reply(ctx, input, text);
           } catch { reply(ctx, input, `⚠️ /${plugin.name}: plugin command failed (details withheld)`); }

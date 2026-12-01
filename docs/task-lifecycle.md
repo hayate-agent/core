@@ -22,10 +22,16 @@ and remain unusable. Task state is not stored solely in model/session history.
 
 ```text
 /orders
+/orders all
 /orders show <exact-order-id>
 /orders done <exact-order-id>
 /orders reopen <exact-order-id>
 ```
+
+On an authenticated WebUI/workspace chat (an input the host stamped as operator
+surface), `/orders` lists only the orders bound to that chat. Messengers and the
+console list every order. `/orders all` lists every order on every surface.
+`show`, `done` and `reopen` accept an exact ID from any chat; only the list is scoped.
 
 These commands use the existing authenticated admin command path. `/tasks` retains
 its historical `/agents` alias; it is not silently repurposed. Inspection shows
