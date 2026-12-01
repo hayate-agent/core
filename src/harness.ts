@@ -1447,7 +1447,8 @@ export class Harness {
         retained: { original: task.original, savedNext: task.next, priorReply: task.lastReply,
           order: { id: order.id, generation: order.generation, revision: order.revision, operatorStatus: order.operatorStatus, sources: order.sources.map(({ id, text }) => ({ id, text })), plan: input && this.taskPlans.get(input) || order.plan,
             ...this.laterOperatorEvidence(s.key, task.taskRef, input) },
-          technical: { verdict: task.supervisorDecision?.verdict, diagnostic: task.supervisorDecision?.diagnostic }, workers: this.workerOutcomes(s.key, task.id) } };
+          technical: { verdict: task.supervisorDecision?.verdict, diagnostic: task.supervisorDecision?.diagnostic }, workers: this.workerOutcomes(s.key, task.id),
+          ...this.laterResultEvidence(s, task, order) } };
     }
     const ingress = this.tasks(s).map(t => ({ id: t.id, text: t.original, state: t.state,
       receivedAt: t.anchor?.receivedAt, expiresAt: t.expiresAt, termination: t.termination,
@@ -1528,6 +1529,40 @@ export class Harness {
     // the conversation exists (one read-only reassessment then stamps a fresh watermark).
     if (seen === undefined) return !!task.taskRef && (this.opts.executionStore?.laterOperatorInput(key, task.taskRef).length ?? 0) > 0;
     return (this.opts.executionStore?.operatorMark(key) ?? "") !== seen;
+  }
+
+  /** Settled results of LATER orders of the same conversation. Work for an older order is often
+   * finished in a follow-up order ("MACHEN!", a correction); without these results the assessor
+   * keeps asking for a verification that already happened, Main correctly has nothing to do and
+   * the order stalls. Untrusted claims (like priorReply): evidence of effects, never authority. */
+  private laterResultEvidence(s: SessionState, task: DurableTask, own: import("./task-lifecycle.js").CoreTask): { laterResultsSameConversation?: Array<{ at: number; text: string; truncated?: true }> } {
+    const store = this.opts.executionStore;
+    if (!store) return {};
+    const seq = (order: import("./task-lifecycle.js").CoreTask) => Math.max(0, ...order.sources.filter(source => source.kind === "operator").map(source => source.seq ?? 0));
+    const ownSeq = seq(own);
+    const all: Array<{ at: number; text: string }> = [];
+    for (const other of this.tasks(s)) {
+      const text = other.lastReply?.trim();
+      // Only settled final results: an active/blocked/waiting sibling's reply is an intermediate claim.
+      if (other === task || other.state !== "completed" || !other.taskRef || other.taskRef.id === own.id || !text || text === NO_REPLY) continue;
+      const order = store.coreTask(other.taskRef.id);
+      if (!order || order.scheduled || order.generation !== other.taskRef.generation) continue;
+      const otherSeq = seq(order);
+      // Strictly later by the clock-independent ingress sequence; without it on both sides the
+      // order is ambiguous and the result is not offered (fail closed).
+      if (!ownSeq || !otherSeq || otherSeq <= ownSeq) continue;
+      all.push({ at: order.receipts.at(-1)?.at ?? order.lastOperatorAt, text });
+    }
+    all.sort((a, b) => a.at - b.at);
+    // Newest first within a bounded total; anything cut or omitted is marked.
+    const kept: Array<{ at: number; text: string; truncated?: true }> = []; let total = 0;
+    for (const item of [...all].reverse()) {
+      const size = Math.min(item.text.length, 2000);
+      if (kept.length >= 6 || total + size > 6000) break;
+      kept.unshift({ at: item.at, text: item.text.slice(0, 2000), ...(item.text.length > 2000 ? { truncated: true as const } : {}) }); total += size;
+    }
+    if (kept.length && kept.length < all.length) kept[0]!.truncated = true;
+    return kept.length ? { laterResultsSameConversation: kept } : {};
   }
 
   private laterOperatorEvidence(key: string, ref: TaskRef, input?: Inbound): { laterOperatorMessagesSameConversation?: Array<{ at: number; text: string; truncated?: true }> } {
@@ -3333,6 +3368,17 @@ export class Harness {
     if (attempts >= 3 && s) {
       task.recoveryRetry = undefined; task.recoveryAssessment = undefined;
       this.recoveryAttention(s, task, "inconclusive"); // blocked + one diagnostic per epoch
+      this.askEvidenceQuestion(s, task);
+      s.unsaved = true;
+      return;
+    }
+    task.state = "active"; task.recoveryAssessment = "claimed";
+    task.recoveryRetry = { attempts, nextAt: this.now() + assessmentRetryDelay(attempts), diagnostic: "inconclusive" };
+  }
+
+  /** "Looks done, is it finished? /orders done <id>": one question per order generation and at
+   * most one open per conversation. The operator's next message re-arms one reassessment. */
+  private askEvidenceQuestion(s: SessionState, task: DurableTask): void {
       if (task.taskRef && this.opts.taskLifecycle?.enabled) {
         task.evidenceStalled = true; task.evidencePolicy = EVIDENCE_POLICY;
         const to = task.anchor?.replyTo ?? s.replyTo ?? this.home, id = `evidence-stalled:${task.taskRef.id}:${task.taskRef.generation}`;
@@ -3350,11 +3396,6 @@ export class Harness {
             original: task.original.replace(/\s+/g, " ").trim().slice(0, 160), id: task.taskRef.id })), id });
         }
       }
-      s.unsaved = true;
-      return;
-    }
-    task.state = "active"; task.recoveryAssessment = "claimed";
-    task.recoveryRetry = { attempts, nextAt: this.now() + assessmentRetryDelay(attempts), diagnostic: "inconclusive" };
   }
 
   /** One visible operator question for an order the assessor cannot decide without the
@@ -3873,7 +3914,16 @@ export class Harness {
           // A repeated tool-free silent continuation is a host-detected stall,
           // not an operator or semantic block. Reuse the existing durable,
           // operator-resumable stall path rather than starting another loop.
-          if (this.supervisorDecisions.get(input)?.silentCompletionRecheck === "exhausted") {
+          if (this.supervisorDecisions.get(input)?.silentCompletionRecheck === "exhausted" && task.taskRef && this.opts.taskLifecycle?.enabled &&
+              this.opts.executionStore?.taskIsOpen(task.taskRef)) {
+            // An open order whose Main twice had nothing left to do while the assessor still
+            // wants more: most likely finished, so ask the operator once ("is it finished?")
+            // instead of a misleading "could not make progress" stall. Never ratified, no work.
+            task.state = "blocked"; task.explicitBlocked = false;
+            task.next ??= retainedNext;
+            this.askEvidenceQuestion(s, task);
+            s.unsaved = true;
+          } else if (this.supervisorDecisions.get(input)?.silentCompletionRecheck === "exhausted") {
             task.repetition = { version: 1, repetitions: 20, attempts: task.repetition?.attempts ?? 0, evidence: task.repetition?.evidence ?? [] };
             task.explicitBlocked = false;
           }
