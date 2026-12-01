@@ -674,6 +674,10 @@ export class ExecutionStore {
   /** Core operator authority shares the execution/turn atomic commit, not a second scheduler. */
   tasks(): CoreTask[] { return structuredClone(this.data.taskBook?.tasks ?? []); }
   coreTask(id: string): CoreTask | undefined { return structuredClone(this.data.taskBook?.tasks.find(t => t.id === id)); }
+  /** Orders bound to one conversation (the chat they were given in). */
+  sessionTaskIds(sessionKey: string): Set<string> {
+    return new Set((this.data.taskBook?.bindings ?? []).filter(b => b.sessionKey === sessionKey).map(b => b.ref.id));
+  }
   taskBinding(sessionKey: string, taskId: string): TaskRef | undefined {
     return structuredClone(this.data.taskBook?.bindings.find(b => b.sessionKey === sessionKey && b.taskId === taskId)?.ref);
   }

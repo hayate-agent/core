@@ -4,7 +4,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { type CommandContext, installCommands } from "../src/commands.js";
+import { ExecutionStore } from "../src/execution.js";
 import { Harness } from "../src/harness.js";
+import { PluginHost } from "../src/plugins.js";
+import { taskLifecyclePlugin } from "../src/task-lifecycle-plugin.js";
 import { isOperatorActor, isOperatorInput } from "../src/operator-identity.js";
 import { SudoSessions, SudoStore } from "../src/sudo.js";
 import type { Address, Channel, Inbound } from "../src/types.js";
@@ -65,4 +68,30 @@ test("WebUI operator: admin commands work; with sudo configured core commands st
   await store.issue();
   assert.match(await send(webui, "webui:local", "/yolo off"), /\/sudo/, "superadmin still needs /sudo once configured");
   assert.equal(approvals.mode, "off");
+});
+
+test("/orders through real ingress: the WebUI chat lists its own orders, a messenger lists all", async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "webui-orders-")); t.after(() => rm(dir, { recursive: true, force: true }));
+  const executionStore = new ExecutionStore(path.join(dir, "executions.json")); await executionStore.load();
+  const mine = await executionStore.enrollTask("webui:c1", "a", "Order from this chat", "a", "operator");
+  const other = await executionStore.enrollTask("webui:c9", "b", "Order from another chat", "b", "operator");
+  const harness = new Harness({ runtime: new FakeRuntime(), tickMs: 60_000, busyMode: "queue", log: () => {}, executionStore, taskLifecycle: { enabled: true } });
+  harness.onStateChange = async () => {};
+  const webui = new NamedChannel("webui", "webui:local"), matrix = new NamedChannel("matrix");
+  harness.addChannel(webui); harness.addChannel(matrix);
+  const plugins = new PluginHost(); await plugins.load([], { agent: "test", home: dir, cwd: dir }, [], [], [taskLifecyclePlugin(harness, async () => true)]);
+  installCommands({ harness, approvals: { mode: "off", tools: [] }, skills: () => [], reloadSkills: async () => {},
+    admins: ["@owner:x"], agent: "agent", restart: async () => {}, openAdmin: false, pluginCommands: plugins.commands } as CommandContext);
+  await harness.start(); t.after(() => harness.stop(1000));
+  let n = 0;
+  const send = async (ch: NamedChannel, sender: string, text: string) => {
+    ch.sent.length = 0;
+    await ch.deliver!({ source: "channel", sessionKey: `${ch.name}:c1`, sender, text, id: `$o${n++}`, replyTo: { channel: ch.name, target: "c1" } });
+    await harness.drained(); return ch.sent.map(m => m.text).join("\n");
+  };
+  const own = await send(webui, "webui:local", "/orders");
+  assert.match(own, new RegExp(mine.id)); assert.doesNotMatch(own, new RegExp(other.id), "another chat's order is not listed");
+  assert.match(await send(webui, "webui:local", "/orders all"), new RegExp(other.id));
+  const all = await send(matrix, "@owner:x", "/orders");
+  assert.match(all, new RegExp(mine.id)); assert.match(all, new RegExp(other.id), "messengers list every order");
 });
