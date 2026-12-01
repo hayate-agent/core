@@ -30,6 +30,9 @@ export interface Inbound {
   source: InputSource;
   /** Set only by authenticated external API ingress, not synthetic API work. */
   operatorIngress?: true;
+  /** Host-stamped at channel ingress: the receiving adapter declared this sender as its authenticated
+   * operator (`Channel.operatorSender`). Any adapter-supplied value is stripped first. */
+  operatorSurface?: true;
   /** Explicitly admitted loop occurrence, durably retained independently of timer ticks. */
   explicitLoopRun?: boolean;
   /** Host event identity for authority checks; event data never grants continuation. */
@@ -334,6 +337,10 @@ export interface ChannelMessaging {
 /** A messaging channel (Matrix, console, ...). */
 export interface Channel {
   readonly name: string;
+  /** Trusted operator surface (e.g. the authenticated WebUI): inputs from this adapter with exactly this
+   * sender are the operator, without enrolling it in `admins`. The adapter must admit only authenticated
+   * operator sessions under that sender. */
+  readonly operatorSender?: string;
   /** No messaging tool access unless the trusted adapter explicitly opts in. */
   readonly messaging?: ChannelMessaging;
   /** Adapter enforces the shared conversation-policy contract before admitting input. */

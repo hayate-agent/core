@@ -2,6 +2,7 @@
  * Hermes-compatible slash commands (gateway-relevant subset; TUI-only commands are left out).
  * Names and aliases follow hermes_cli/commands.py so operators can keep their habits.
  */
+import { isOperatorActor, isOperatorInput, operatorSurface } from "./operator-identity.js";
 import { languageCommand, type LanguageSettings } from "./language-command.js";
 import { languageTag, message, resolveLanguage } from "./language.js";
 import { validateModelRoles } from "./model-roles.js";
@@ -88,7 +89,7 @@ export async function turnSuperadmin(input: Inbound | undefined, admins: string[
   // Without sudo every operator holds superadmin authority, but only while sudo stays unconfigured.
   if (!sudo || !await sudo.configured()) return { holds: true, elevated: false, current: () => !sudo?.sessions.configuredSync() };
   const authentic = input.source === "channel" && !input.continuationDepth && !/^(dispatch|subagent|cron):/.test(input.sessionKey) &&
-    (input.replyTo?.channel === "console" || !!input.sender && admins.includes(input.sender));
+    isOperatorInput(input, admins);
   const actor = sudoActor(input);
   const elevation = authentic && actor ? await sudo.sessions.elevation(input.sessionKey, actor) : undefined;
   // `current` is synchronous for commit boundaries: the very same elevation, not ended or expired.
@@ -135,7 +136,7 @@ function recurringCommand(kind: "heartbeat" | "loop"): Command["run"] {
           : `no ${kind} set`;
       case "run": {
         if (kind !== "loop") return "unknown heartbeat action";
-        if (!ctx.harness.isAcceptingChannelInput(input) || !(input.replyTo?.channel === "console" || !!input.sender && ctx.admins.includes(input.sender))) return "⛔ authenticated admin only";
+        if (!ctx.harness.isAcceptingChannelInput(input) || !isOperatorInput(input, ctx.admins)) return "⛔ authenticated admin only";
         if (!current) return "no loop set";
         if (current.paused) return "loop paused; not started";
         if (!input.id) throw Error("Loop run requires a durable input ID");
@@ -192,7 +193,7 @@ export const COMMANDS: Command[] = [
     name: "model-roles", admin: true, superadmin: true, help: "Inspect or configure persistent model roles",
     run: async (args, input, ctx) => {
       // Unlike historical openAdmin commands, this surface is never public.
-      if (input.source !== "channel" || !(input.replyTo?.channel === "console" || (!!input.sender && ctx.admins.includes(input.sender)))) return "⛔ authenticated admin only";
+      if (input.source !== "channel" || !isOperatorInput(input, ctx.admins)) return "⛔ authenticated admin only";
       if (!ctx.modelRoles) throw Error("Model roles unavailable");
       const { modelRoleNames } = await import("./model-roles.js");
       const parts = args.trim().split(/\s+/);
@@ -214,8 +215,7 @@ export const COMMANDS: Command[] = [
     name: "task-resume", admin: true,
     help: "<task-id> — explicitly enroll one held historical task in this conversation; preserve deadlines and budgets",
     run: async (args, input, ctx) => {
-      if (input.source !== "channel" || !(input.replyTo?.channel === "console" ||
-          !!input.sender && ctx.admins.includes(input.sender))) return "⛔ authenticated operator channel required";
+      if (input.source !== "channel" || !isOperatorInput(input, ctx.admins)) return "⛔ authenticated operator channel required";
       const [id, extra] = args.trim().split(/\s+/);
       if (!id || extra) return "usage: /task-resume <exact-task-id>";
       return ctx.harness.resumeHeldTask(input.sessionKey, id);
@@ -227,8 +227,7 @@ export const COMMANDS: Command[] = [
     run: async (args, input, ctx) => {
       // Unlike legacy openAdmin mode, this control requires an identified operator.
       // Host/API/model inputs and sender-less remote messages never establish authority.
-      if (input.source !== "channel" || !(input.replyTo?.channel === "console" ||
-          !!input.sender && ctx.admins.includes(input.sender))) return "⛔ authenticated operator channel required";
+      if (input.source !== "channel" || !isOperatorInput(input, ctx.admins)) return "⛔ authenticated operator channel required";
       const [action, key, id, token, request, extra] = args.trim().split(/\s+/);
       if (!key || !id || extra || !["inspect", "reset", "resume", "reset-resume"].includes(action) ||
           (action === "inspect" ? !!token : !token || !request))
@@ -834,13 +833,13 @@ export const builtinCommandNames = [...BY_NAME.keys()];
 
 function isAdmin(ctx: CommandContext, input: Inbound): boolean {
   // The attached local terminal is trusted independently of remote identity lists.
-  if (input.replyTo?.channel === "console") return true;
+  if (operatorSurface(input)) return true;
   if (ctx.admins.length === 0) return ctx.openAdmin !== false;
   return !!input.sender && ctx.admins.includes(input.sender);
 }
 
 function mayApprove(ctx: CommandContext, input: Inbound): boolean {
-  if (input.replyTo?.channel === "console") return true;
+  if (operatorSurface(input)) return true;
   if (ctx.approvers?.length) return !!input.sender && ctx.approvers.includes(input.sender);
   return isAdmin(ctx, input);
 }
@@ -863,15 +862,13 @@ export function parseCommand(text: string): { name: string; args: string } | und
 
 /** Install the command layer on a harness. Unknown /words fall through to the agent. */
 export function installCommands(ctx: CommandContext): void {
-  ctx.harness.operatorBudgetActorAllowed = actor => actor === "console:local" ||
-    ctx.admins.includes(actor.slice(actor.indexOf(":") + 1));
+  ctx.harness.operatorBudgetActorAllowed = actor => isOperatorActor(actor, ctx.admins, channel => ctx.harness.channels.get(channel)?.operatorSender);
   ctx.harness.commandHandler = async (input) => {
     const reset = naturalBudgetReset(input.text);
     const resetActor = input.replyTo?.channel === "console" ? "console:local" : `${input.replyTo?.channel}:${input.sender}`;
     if (reset && (!reset.simple || !!reset.taskId || ctx.harness.hasBudgetHeldTask(input.sessionKey, reset.taskId) || ctx.harness.hasBudgetGrantForInput(input, resetActor))) {
       // No openAdmin fallback: only an actual channel accept with identified admin provenance.
-      if (!ctx.harness.isAcceptingChannelInput(input) || !(input.replyTo?.channel === "console" ||
-          !!input.sender && ctx.admins.includes(input.sender))) {
+      if (!ctx.harness.isAcceptingChannelInput(input) || !isOperatorInput(input, ctx.admins)) {
         reply(ctx, input, "Budget reset failed because an authenticated operator channel is required.");
         return true;
       }
@@ -893,7 +890,7 @@ export function installCommands(ctx: CommandContext): void {
         else {
           try {
             const text = await plugin.run(parsed.args, { sessionKey: input.sessionKey, sender: input.sender, inputId: input.id, operatorSeq: input.operatorSeq, source: input.source,
-              operatorAuthorized: ctx.harness.isAcceptingChannelInput(input) && (input.replyTo?.channel === "console" || !!input.sender && ctx.admins.includes(input.sender)), cwd: ctx.cwdFor?.(input.sessionKey),
+              operatorAuthorized: ctx.harness.isAcceptingChannelInput(input) && isOperatorInput(input, ctx.admins), cwd: ctx.cwdFor?.(input.sessionKey),
               ui: input.replyTo?.channel === "console" && input.sessionKey === (ctx.localSessionKey?.() ?? "console:local") ? ctx.pluginUI?.() : undefined });
             if (text) reply(ctx, input, text);
           } catch { reply(ctx, input, `⚠️ /${plugin.name}: plugin command failed (details withheld)`); }
