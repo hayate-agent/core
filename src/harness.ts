@@ -3949,6 +3949,9 @@ export class Harness {
             // instead of a misleading "could not make progress" stall. Never ratified, no work.
             task.state = "blocked"; task.explicitBlocked = false;
             task.next ??= retainedNext;
+            // Read-only from here: the operator's answer re-arms a closure reassessment only; a
+            // continue verdict never restarts work (the answer itself runs as its own order).
+            task.closureOnly = true;
             this.retainLastResult(task);
             this.askEvidenceQuestion(s, task);
             s.unsaved = true;

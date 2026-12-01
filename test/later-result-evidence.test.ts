@@ -90,6 +90,7 @@ test("a silently exhausted completion recheck of an open order asks the operator
   assert.doesNotMatch(channel.sent[0]!.text, /could not make progress/i);
   assert.equal(task.evidenceStalled, true, "the next operator message re-arms one reassessment");
   assert.ok(executionStore.taskIsOpen(task.taskRef!), "order stays open until the operator or evidence closes it");
+  assert.equal(task.closureOnly, true, "fenced read-only before pausing");
   const restored = new Harness({ runtime, tickMs: 60000, executionStore, taskLifecycle: { enabled: true },
     completionCheck: async () => { throw Error("paused question must not recover automatically"); } });
   const again = new MemoryChannel(); restored.addChannel(again); restored.onStateChange = async () => {};
@@ -141,4 +142,30 @@ for (const verdict of ["completed", "continue"] as const) test(`a pre-fix silent
   const reassessments = seen.length;
   await h.recoverTasks(); for (let i = 0; i < 3; i++) { now += 3_700_000; await h.tick(); await h.drained(); }
   assert.equal(seen.length, reassessments, "once per order generation");
+});
+
+test("the operator's answer to a silent-exhaustion question re-arms a read-only reassessment; continue never restarts work", async t => {
+  const executionStore = await store(t);
+  let checks = 0, now = 1_000_000, h!: Harness;
+  const work: string[] = [];
+  const runtime = new FakeRuntime(text => {
+    if (!text.includes("Nein, das Log fehlt noch.")) work.push(text);
+    if (text.includes("Verify PROD mail worker")) { h.planContinuation("mem:room1", { state: "completed" }); return "NO_REPLY"; }
+    return "Answer handled as its own order.";
+  });
+  h = new Harness({ runtime, tickMs: 60000, executionStore, taskLifecycle: { enabled: true }, now: () => now,
+    completionCheck: async input => { checks++; return input.text.includes("Nein, das Log fehlt noch.")
+      ? { state: "completed" } : { state: "continue", next: "Inspect the PROD worker log once more" }; } });
+  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(1000));
+  await h.submit({ ...msg("Verify PROD mail worker"), id: "op" }); await h.drained();
+  const task = h["tasks"](h.sessions.get("mem:room1")!).find((item: { original: string }) => item.original === "Verify PROD mail worker")!;
+  assert.equal(task.evidenceStalled, true);
+  const workBefore = work.length;
+  await h.submit({ ...msg("Nein, das Log fehlt noch."), id: "answer" }); await h.drained();
+  const checksAfterAnswer = checks;
+  for (let i = 0; i < 6; i++) { now += 3_700_000; await h.tick(); await h.drained(); }
+  assert.ok(checks > checksAfterAnswer, "the answer re-armed a reassessment of the paused order");
+  assert.equal(work.length, workBefore, "a continue verdict never restarts work on the paused order");
+  assert.equal(task.state, "blocked");
+  assert.equal(channel.sent.filter(m => m.text.includes("/orders done")).length, 1, "no second question");
 });
