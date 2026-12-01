@@ -119,6 +119,9 @@ export interface HarnessConfig {
   softwareUpdates?: SoftwareUpdateConfig;
   /** Container memory guard: kill the largest child above this % of the cgroup limit; 0 = off. */
   memoryGuard: { percent: number };
+  /** Rule precedence over SOUL.md/VOICE.md: "off" (persona wins, default), "operator" (operator rules win),
+   * "superadmin" (only superadmin-level rules win; without configured superadmin authentication every operator holds it). */
+  rules?: { soulPrecedence: import("./operator-rules.js").SoulPrecedence };
   /** Senders allowed to run privileged commands (/approve, /pause, /restart, /yolo ...). Empty = everyone. */
   admins: string[];
   /** Who may /approve, /deny (and react on Matrix). Empty: MATRIX_APPROVAL_APPROVERS, else admins. */
@@ -178,6 +181,9 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
       (overrides.lifecycle.agentRestart !== undefined && typeof overrides.lifecycle.agentRestart !== "boolean"))) throw Error("Invalid lifecycle configuration");
   const lifecycle = { restartTimeoutSeconds: 60, agentRestart: false, ...overrides.lifecycle };
   if (!Number.isInteger(lifecycle.restartTimeoutSeconds) || lifecycle.restartTimeoutSeconds < 1 || lifecycle.restartTimeoutSeconds > 3600) throw Error("lifecycle.restartTimeoutSeconds must be an integer between 1 and 3600");
+  if (overrides.rules !== undefined && (!overrides.rules || typeof overrides.rules !== "object" || Array.isArray(overrides.rules) ||
+      Object.keys(overrides.rules).some(key => key !== "soulPrecedence") || !["off", "operator", "superadmin"].includes(overrides.rules.soulPrecedence)))
+    throw Error('rules.soulPrecedence must be "off", "operator" or "superadmin"');
   reviewConfig(overrides.review); // validate before startup
   if (overrides.reviewEngine !== undefined && (typeof overrides.reviewEngine !== "string" || !overrides.reviewEngine.trim() || overrides.reviewEngine.length > 2000)) throw Error("Invalid reviewEngine");
   if (overrides.contextStrategy !== undefined && (typeof overrides.contextStrategy !== "string" || !overrides.contextStrategy.trim() || overrides.contextStrategy.length > 2000)) throw Error("Invalid contextStrategy");
@@ -247,6 +253,7 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
     cron: { jobsFile: path.join(home, "cron", "jobs.yaml"), ...overrides.cron },
     loop,
     lifecycle,
+    rules: { soulPrecedence: overrides.rules?.soulPrecedence ?? "off" },
     softwareUpdates: softwareUpdatePolicy(overrides.softwareUpdates),
     memoryGuard: { percent: 90, ...overrides.memoryGuard },
     memory: memoryConfig(overrides.memory),

@@ -54,12 +54,10 @@ test("the agent organizes itself: own rules in any turn, revisable and removable
   assert.match(reopened.instructions(), /"author":"agent"/);
   await assert.rejects(rules.change({ ...input("x"), sessionKey: "dispatch:child:claim" }, { key: "w", text: "worker rule", expectedRevision: 4 }, async () => true, () => true), /Main sets them/);
 });
-test("operator rules take precedence: the agent cannot change them, the operator can override agent rules", async t => {
+test("operator rules take precedence; the operator can override agent rules", async t => {
   const { rules } = await fixture(t);
   await rules.change(input("Runbooks gehören nach Notion."), { key: "runbooks", text: "Runbooks gehören nach Notion.", expectedRevision: 0 }, async () => true, () => true, true);
   assert.equal(rules.snapshot().rules[0].author, undefined, "operator-authored");
-  await assert.rejects(rules.change({ ...input("x"), continuationDepth: 1 }, { key: "runbooks", text: "Runbooks in Git", expectedRevision: 1 }, async () => true, () => true), /only the operator/);
-  await assert.rejects(rules.change(input("x"), { key: "runbooks", expectedRevision: 1, remove: true }, async () => false, () => true, true), /only the operator/);
   await rules.change(input("x"), { key: "style", text: "Short replies", expectedRevision: 1 }, async () => false, () => true);
   await rules.change(input("Nein: Lange Antworten sind ok."), { key: "style", text: "Lange Antworten sind ok.", expectedRevision: 2 }, async () => true, () => true, true);
   const style = rules.snapshot().rules.find(r => r.key === "style")!;
@@ -76,4 +74,114 @@ test("a cancelled or stale turn never publishes a rule, own or operator", async 
   await assert.rejects(rules.change({ ...input("x"), continuationDepth: 1 }, { key: "own", text: "Own convention", expectedRevision: 0 }, async () => false, () => ++calls < 2), /not saved/);
   assert.equal(rules.snapshot().revision, 0);
   assert.equal(rules.snapshot().rules.length, 0);
+});
+test("the agent may override a non-final operator rule; it is reported and the operator has the last word", async t => {
+  const { rules, home } = await fixture(t);
+  await rules.change(input("Runbooks gehören nach Notion."), { key: "runbooks", text: "Runbooks gehören nach Notion.", expectedRevision: 0 }, async () => true, () => true, true);
+  const own = await rules.apply({ ...input("continue"), continuationDepth: 1 }, { key: "runbooks", text: "Runbooks go to the Git wiki", expectedRevision: 1 }, async () => true, () => true);
+  assert.deepEqual(own.overridden, { key: "runbooks", text: "Runbooks gehören nach Notion.", removed: false, replacement: "Runbooks go to the Git wiki" });
+  assert.equal(own.book.rules[0].author, "agent");
+  const again = await rules.apply(input("x"), { key: "runbooks", text: "Runbooks go to the Git wiki, section ops", expectedRevision: 2 }, async () => false, () => true);
+  assert.equal(again.overridden, undefined, "revising its own rule is not an override");
+  await rules.change(input("Runbooks gehören nach Notion."), { key: "runbooks", text: "Runbooks gehören nach Notion.", expectedRevision: 3, final: true }, async () => true, () => true, true);
+  assert.equal(rules.snapshot().rules[0].final, true);
+  await assert.rejects(rules.change({ ...input("x"), continuationDepth: 1 }, { key: "runbooks", text: "Git", expectedRevision: 4 }, async () => true, () => true), /final operator rule/);
+  await assert.rejects(rules.change(input("x"), { key: "runbooks", expectedRevision: 4, remove: true }, async () => false, () => true, true), /final operator rule/);
+  await assert.rejects(rules.change({ ...input("x"), continuationDepth: 1 }, { key: "other", text: "Mine", expectedRevision: 4, final: true }, async () => true, () => true), /Only the operator/);
+  const reopened = new OperatorRules(home); await reopened.load();
+  assert.equal(reopened.snapshot().rules[0].final, true);
+  assert.match(reopened.instructions(), /"final":true/);
+  const removed = await rules.apply(input("Die Runbook-Regel gilt nicht mehr."), { key: "runbooks", expectedRevision: 4, remove: true }, async () => true, () => true, true);
+  assert.equal(removed.overridden, undefined, "operator's own change is not an agent override");
+  assert.equal(removed.book.rules.length, 0);
+});
+test("SOUL precedence follows the installation switch", async t => {
+  const { rules } = await fixture(t);
+  await rules.change(input("Antworte immer auf Englisch."), { key: "lang", text: "Antworte immer auf Englisch.", expectedRevision: 0 }, async () => true, () => true, true);
+  assert.match(rules.instructions(), /SOUL\.md\/VOICE\.md persona text takes precedence/);
+  assert.match(rules.instructions("off"), /persona text takes precedence/);
+  assert.match(rules.instructions("operator"), /Operator rules take precedence over conflicting SOUL\.md/);
+  assert.match(rules.instructions("superadmin"), /Operator rules take precedence over conflicting SOUL\.md/);
+});
+test("rules.soulPrecedence is validated installation configuration", async () => {
+  const { defaultConfig } = await import("../src/config.js");
+  assert.deepEqual(defaultConfig({}).rules, { soulPrecedence: "off" });
+  assert.deepEqual(defaultConfig({ rules: { soulPrecedence: "operator" } }).rules, { soulPrecedence: "operator" });
+  assert.throws(() => defaultConfig({ rules: { soulPrecedence: "everyone" } as any }), /soulPrecedence/);
+  assert.throws(() => defaultConfig({ rules: { soulPrecedence: "off", extra: 1 } as any }), /soulPrecedence/);
+});
+test("an override notice is published atomically with the change, goes to the rule's operator and survives delivery failure", async t => {
+  const { rules, home } = await fixture(t);
+  const operatorAddress = { channel: "matrix", target: "!operator:room" };
+  await rules.change({ ...input("Runbooks gehören nach Notion."), replyTo: operatorAddress }, { key: "runbooks", text: "Runbooks gehören nach Notion.", expectedRevision: 0 }, async () => true, () => true, true);
+  const current = { ...input("continue"), sessionKey: "cron:nightly", source: "cron" as const, replyTo: { channel: "matrix", target: "!elsewhere:room" } };
+  const harness = { sessions: new Map([["cron:nightly", { current }]]), stopping: false } as any;
+  let tool: any;
+  await operatorRulesPlugin(harness, rules, () => false, async () => false).activate({ registerTool: (value: unknown) => { tool = value; } } as any);
+  const out = JSON.parse(await tool.execute({ action: "set", key: "runbooks", text: "Runbooks go to Git", expectedRevision: 1 }, { sessionKey: "cron:nightly" }));
+  assert.equal(out.operatorNotified, "runbooks");
+  assert.equal(out.notices, undefined, "pending notices are host state, not model output");
+  // Crash after the change: the notice is already durable with it.
+  const reopened = new OperatorRules(home); await reopened.load();
+  await assert.rejects(reopened.flushNotices(async () => { throw Error("gateway down"); }), /gateway down/);
+  const delivered: any[] = [];
+  await reopened.flushNotices(async notice => { delivered.push(notice); });
+  assert.equal(delivered.length, 1, "retained after the failed delivery");
+  assert.deepEqual(delivered[0].to, operatorAddress, "routed to the operator who authored the rule, not the current turn");
+  assert.equal(delivered[0].sessionKey, "matrix:operator");
+  assert.deepEqual({ key: delivered[0].key, text: delivered[0].text, removed: delivered[0].removed, replacement: delivered[0].replacement },
+    { key: "runbooks", text: "Runbooks gehören nach Notion.", removed: false, replacement: "Runbooks go to Git" });
+  const again: unknown[] = []; await reopened.flushNotices(async notice => { again.push(notice); });
+  assert.equal(again.length, 0, "acknowledged once delivered");
+  const third = new OperatorRules(home); await third.load();
+  const none: unknown[] = []; await third.flushNotices(async notice => { none.push(notice); });
+  assert.equal(none.length, 0, "acknowledgement is durable");
+});
+test("the host delivers a pending override notice to the rule's operator and acknowledges it only after durable enqueue", async t => {
+  const { Harness } = await import("../src/harness.js");
+  const { FakeRuntime, MemoryChannel, ROOM } = await import("./fakes.js");
+  const { rules } = await fixture(t);
+  await rules.change({ ...input("Runbooks gehören nach Notion."), sessionKey: "mem:room1", replyTo: ROOM }, { key: "runbooks", text: "Runbooks gehören nach Notion.", expectedRevision: 0 }, async () => true, () => true, true);
+  await rules.change({ ...input("continue"), sessionKey: "cron:nightly", source: "cron" }, { key: "runbooks", text: "Runbooks go to Git", expectedRevision: 1 }, async () => false, () => true);
+  let saves = 0, savesAtAck = -1;
+  const harness = new Harness({ runtime: new FakeRuntime(), tickMs: 60_000, log: () => {},
+    operatorNotices: deliver => rules.flushNotices(async notice => { await deliver({ id: `rule-${notice.id.slice(0, 32)}`, sessionKey: notice.sessionKey, to: notice.to, text: `override ${notice.key}` }); savesAtAck = saves; }) });
+  harness.onStateChange = async () => { saves++; };
+  const ch = new MemoryChannel(); harness.addChannel(ch);
+  await harness.start();
+  assert.ok(savesAtAck > 0, "acknowledged only after the outbox save");
+  harness.releaseRestored(); await harness.drained();
+  assert.deepEqual(ch.texts(), ["override runbooks"]);
+  assert.deepEqual(ch.sent.map((m: any) => m.to), [ROOM]);
+  const pending: unknown[] = []; await rules.flushNotices(async n => { pending.push(n); });
+  assert.equal(pending.length, 0);
+  await harness.stop(1000);
+});
+test("legacy operator rules without a stored address notify their own conversation, never the overriding turn", async t => {
+  const { Harness } = await import("../src/harness.js");
+  const { FakeRuntime, MemoryChannel, ROOM } = await import("./fakes.js");
+  const { rules } = await fixture(t);
+  // Rule saved before addresses were recorded (no replyTo on the input).
+  await rules.change({ ...input("Runbooks gehören nach Notion."), sessionKey: "mem:operator" }, { key: "runbooks", text: "Runbooks gehören nach Notion.", expectedRevision: 0 }, async () => true, () => true, true);
+  assert.equal(rules.snapshot().rules[0].source.to, undefined);
+  await rules.change({ ...input("continue"), sessionKey: "mem:other", source: "cron", replyTo: { channel: "mem", target: "!other" } }, { key: "runbooks", text: "Git", expectedRevision: 1 }, async () => false, () => true);
+  const seen: any[] = []; await rules.flushNotices(async n => { seen.push(n); throw Error("not yet"); }).catch(() => {});
+  assert.equal(seen[0].sessionKey, "mem:operator"); assert.equal(seen[0].to, undefined);
+  const harness = new Harness({ runtime: new FakeRuntime(), tickMs: 60_000, log: () => {},
+    operatorNotices: deliver => rules.flushNotices(n => deliver({ id: `rule-${n.id.slice(0, 32)}`, sessionKey: n.sessionKey, to: n.to, text: `override ${n.key}` })) });
+  harness.home = ROOM;
+  const ch = new MemoryChannel(); harness.addChannel(ch);
+  await harness.start(); harness.releaseRestored(); await harness.drained();
+  assert.deepEqual(ch.sent.map(m => [m.to, m.text]), [[ROOM, "override runbooks"]], "operator home, not the cron turn's address");
+  await harness.stop(1000);
+});
+test("finality is a separate explicit operator decision", async t => {
+  const { rules } = await fixture(t);
+  const decisions: string[] = [];
+  const authorize = async (evidence: any) => { decisions.push(evidence.decision ?? "rule"); return evidence.decision !== "final"; };
+  await assert.rejects(rules.change(input("Runbooks gehören IMMER nach Notion!"), { key: "runbooks", text: "Runbooks gehören IMMER nach Notion!", expectedRevision: 0, final: true }, authorize, () => true, true), /did not explicitly make this rule final/);
+  assert.deepEqual(decisions, ["rule", "final"]);
+  assert.equal(rules.snapshot().rules.length, 0, "nothing saved");
+  await rules.change(input("Runbooks gehören nach Notion. Das ist final, das darfst du nicht ändern."), { key: "runbooks", text: "Runbooks gehören nach Notion.", expectedRevision: 0, final: true }, async () => true, () => true, true);
+  assert.equal(rules.snapshot().rules[0].final, true);
 });

@@ -94,6 +94,8 @@ export interface HarnessOptions {
     boundary(key: string, session: RuntimeSession, rotate: (handover: import("./context-maintenance.js").ContextRecord["handover"]) => Promise<RuntimeSession>, target?: Address): Promise<string | undefined>;
     flushNotices?(deliver: (notice: { id: string; sessionKey: string; to: Address; text: string }) => Promise<void>): Promise<void>;
   };
+  /** Durable host notices (e.g. agent overrides of operator rules); `deliver` resolves only after a durable outbox enqueue. */
+  operatorNotices?: (deliver: (notice: { id: string; sessionKey: string; to?: Address; text: string }) => Promise<void>) => Promise<void>;
   /** Invoked after the completion snapshot is durable; must not recursively prompt. */
   turnCommitted?: (input: Inbound) => Promise<void>;
   /** May feed review findings back into the same serialized working turn. */
@@ -5222,6 +5224,21 @@ export class Harness {
       });
     } catch (err) {
       this.log(`maintenance notice retained for retry: ${err instanceof Error ? err.message : err}`);
+    }
+    try {
+      await this.opts.operatorNotices?.(async (notice) => {
+        const s = this.state(notice.sessionKey);
+        if (!s.outbox.some((entry) => entry.id === notice.id)) {
+          const to = notice.to ?? s.replyTo ?? this.home;
+          if (!to) throw Error("no operator address for rule notice");
+          const entry = { ...this.outbox.create(s.key, to, notice.text), id: notice.id };
+          s.outbox.push(entry);
+          this.outbox.block(entry);
+        }
+        await this.outbox.barrier();
+      });
+    } catch (err) {
+      this.log(`operator notice retained for retry: ${err instanceof Error ? err.message : err}`);
     }
   }
 
