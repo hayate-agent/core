@@ -114,5 +114,6 @@
   "usage.tool.failed": "failed",
   "dispatcher.assessmentStalled": "Assessment stopped without new evidence. New information or an explicit continuation is required; prior results are retained.",
   "task.evidenceClosed": "✅ Done and closed (independently verified): {original}. If anything is still open: /orders reopen {id}",
-  "task.evidenceStalled": "❓ This order looks done but cannot be closed safely: {original}. Is it finished? Then /orders done {id} – otherwise tell me what is missing. (Asked once, no reminders.)"
+  "task.evidenceStalled": "❓ This order looks done but cannot be closed safely: {original}. Is it finished? Then /orders done {id} – otherwise tell me what is missing. (Asked once, no reminders.)",
+  "rules.agentOverride": "ℹ️ I changed your rule \"{key}\": {change}. You have the last word: tell me to restore it, or make it final."
 }

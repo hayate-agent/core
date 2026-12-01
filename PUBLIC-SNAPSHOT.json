@@ -1,5 +1,5 @@
 {
-  "contentDigest": "9619e10decc20abaf20e42243fc3c284f86d430cdc0d72302a1dd5cf8b0a14ab",
+  "contentDigest": "d7954cac905bcb496c97f91db8d2b465c7a5f07cb18604cc34703372cbe549b9",
   "files": [
     {
       "mode": "100644",
@@ -89,7 +89,7 @@
     {
       "mode": "100644",
       "path": "docs/configuration.md",
-      "sha256": "f23ccd9116b8af82f5efdd5e019ee1c3bed657521eac5cdc9e258fc3e023a7de"
+      "sha256": "b14f24daf7d2600a9a569d49e8615dda235ca07b0a299b6526b44ffdcb560629"
     },
     {
       "mode": "100644",
@@ -539,7 +539,7 @@
     {
       "mode": "100644",
       "path": "plugins.lock.json",
-      "sha256": "52395e14ca435d21cd6c81acf99d561bd5bff1f206a570d50105326b62c84e77"
+      "sha256": "db25c2a9f5d46b6cebbd9d4ccd93285474b73d94d35fcd40294949a055af7bb5"
     },
     {
       "mode": "100644",
@@ -739,7 +739,7 @@
     {
       "mode": "100644",
       "path": "src/cli.ts",
-      "sha256": "493faeaa15af97c7fb405ae7031c7cb7db89530cd78e0d62ef4160d0b97c4dfa"
+      "sha256": "1b2d1ff257642b1f262a32c57314c96e3c7447ea8482606177681d2c651f4c79"
     },
     {
       "mode": "100644",
@@ -789,7 +789,7 @@
     {
       "mode": "100644",
       "path": "src/config.ts",
-      "sha256": "65ae4e268565fe4a25d2b055f981f20bf40d10db5fcc07d036ae463fdcd24e33"
+      "sha256": "07475fbd5ba62045af4e0e0868f2c98de4cf94deaa521db63a866da86c5469d5"
     },
     {
       "mode": "100644",
@@ -969,7 +969,7 @@
     {
       "mode": "100644",
       "path": "src/harness.ts",
-      "sha256": "21f74d051fd3c7bbcd7ae422306c4cac673721ca806ba1520be083deea97c188"
+      "sha256": "9c5747ef6c749916bec02ef6f709a990c4f1100e599f27e0c248c54f02feb375"
     },
     {
       "mode": "100644",
@@ -1049,22 +1049,22 @@
     {
       "mode": "100644",
       "path": "src/locales/de.json",
-      "sha256": "7ff1151c64eb4512fd3fda3f52f58dfd25c161f69eec13033a9518d995226102"
+      "sha256": "a8ffe2f93fa3d1bd906081d00404e55dd8efce87b7499a10e2113c9b23b7217b"
     },
     {
       "mode": "100644",
       "path": "src/locales/en.json",
-      "sha256": "7f6485f7975359767d1fd366ef7e24939ccd39e9ea19846f5e92c26cd418d956"
+      "sha256": "8097c8dbee4c0f4a3e467aab1a8afdc96ed5c22c22bbda0fead5d4feb1027fba"
     },
     {
       "mode": "100644",
       "path": "src/locales/es.json",
-      "sha256": "e2bf57718ca3afc47e8f029e9587d6d56279ea53f0d719f4c2d32af86b828684"
+      "sha256": "fccdfde52cf284a0f773d8f5906a68090569a65efe1fe8784e370770e3816a5c"
     },
     {
       "mode": "100644",
       "path": "src/locales/ru.json",
-      "sha256": "c35ba2498cc1c90c0bf6ab384614c352e528968163bf4bf6b82bedc76600a8c3"
+      "sha256": "84388a831d07c4d6aff3255931530405d4478a06d0e278c690ceb496dcd97afc"
     },
     {
       "mode": "100644",
@@ -1179,17 +1179,17 @@
     {
       "mode": "100644",
       "path": "src/operator-authority.ts",
-      "sha256": "36ea27b117e3621bd05830d1dec7632c0aa6de6a7cea71f5e14b0d37294fbc06"
+      "sha256": "723b9a2ea08d9eece68e39bda02f9c17c069d2de2f7f40d79cf16c9f512c6440"
     },
     {
       "mode": "100644",
       "path": "src/operator-rules-plugin.ts",
-      "sha256": "3d4604f50f34694f3e7a4946c14c963d2b21539390ea5a7ef199f078f835c360"
+      "sha256": "6d8453c741da8788dc0dc680d7642fa777a165654cb1c4d1c7a68424c2b0ed3f"
     },
     {
       "mode": "100644",
       "path": "src/operator-rules.ts",
-      "sha256": "25e69b863bcfdeb99a833137cc6af145042120b12f193705bd29884b65f9095a"
+      "sha256": "94738e5c63c654b3e0308df5de7e7925e94f798558b995dc6cb4d154b643619e"
     },
     {
       "mode": "100644",
@@ -3469,7 +3469,7 @@
     {
       "mode": "100644",
       "path": "test/operator-rules.test.ts",
-      "sha256": "61fbb2bcf694a6710bf2311b704de9f12fdc6c9ee1daf85b82c46f9a24a7eeb4"
+      "sha256": "e244477c4a33d791a531cf709b042b65a5dd571c36cad117ccda1f4d1e54fb8d"
     },
     {
       "mode": "100644",
@@ -4923,7 +4923,7 @@
     }
   ],
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
-  "pluginSHA": "569b82731b99dd4f071211a14c169feaa94408e9",
+  "pluginSHA": "9daa2b70d8b880ca094966d178892e3ca277e479",
   "schema": 1,
-  "sourceSHA": "6eaa33c2f20c5a9c0a4f320f9e7211e8792e6e05"
+  "sourceSHA": "2259bce03da1c0fca76ddc5318da185d77e64e77"
 }
