@@ -251,7 +251,8 @@ export class SudoSessions {
       const m = /^([a-f0-9]{24})-(\d+)-[a-f0-9-]{36}$/.exec(name);
       if (!m) continue;
       const time = Number(m[2]);
-      if (time <= now - LOCK_MS) { await rm(path.join(this.failureDir, name), { force: true }); continue; }
+      // Kept for two windows: a lock triggered by the newest failure may rest on failures up to 15 min older.
+      if (time <= now - 2 * LOCK_MS) { await rm(path.join(this.failureDir, name), { force: true }); continue; }
       if (m[1] === id) times.push(time);
     }
     return times.sort((a, b) => a - b);
@@ -267,10 +268,13 @@ export class SudoSessions {
     for (const name of await readdir(this.failureDir).catch(() => [] as string[]))
       if (name.startsWith(`${id}-`)) await rm(path.join(this.failureDir, name), { force: true });
   }
-  /** Locked while MAX_FAILURES failures fall within the last LOCK_MS (sliding window). */
+  /** MAX_FAILURES failures within LOCK_MS trigger a lock that lasts LOCK_MS from the triggering failure. */
   async locked(sender: string): Promise<number> {
-    const times = await this.failureTimes(sender);
-    return times.length >= MAX_FAILURES ? times[times.length - MAX_FAILURES]! + LOCK_MS : 0;
+    const times = await this.failureTimes(sender), now = this.now();
+    let until = 0;
+    for (let i = MAX_FAILURES - 1; i < times.length; i++)
+      if (times[i]! - times[i - MAX_FAILURES + 1]! < LOCK_MS && times[i]! + LOCK_MS > now) until = Math.max(until, times[i]! + LOCK_MS);
+    return until;
   }
   elevate(sessionKey: string, sender: string, code: string): Promise<{ ok: true; until: number } | { ok: false; reason: "locked" | "invalid" | "unconfigured"; until?: number }> {
     const run = this.queue.catch(() => {}).then(() => this.elevateNow(sessionKey, sender, code));

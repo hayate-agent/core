@@ -273,3 +273,19 @@ test("enrollment migration failure is an error (startup does not continue fail-o
   await chmod(dir, 0o500); // marker cannot be written
   try { await assert.rejects(store.migrateEnrollment()); } finally { await chmod(dir, 0o700); }
 });
+
+test("the lock lasts 15 minutes from the triggering (fifth) failure, even when the first four are older", async t => {
+  const store = new SudoStore(await home(t), {});
+  const secret = await store.issue();
+  let now = at(10_000_000);
+  const sessions = () => new SudoSessions(store, () => now);
+  for (let i = 0; i < 4; i++) await sessions().elevate("k", "@c", "000000");
+  now += 14 * 60_000;
+  assert.equal((await sessions().elevate("k", "@c", "000000") as any).reason, "locked");
+  const triggered = now;
+  now = triggered + 2 * 60_000;
+  assert.ok(await sessions().locked("@c") >= triggered + 15 * 60_000 - 1, "still locked two minutes later");
+  assert.equal((await sessions().elevate("k", "@c", totp(secret.secret, Math.floor(now / 30_000)))).ok, false);
+  now = triggered + 15 * 60_000 + 1;
+  assert.equal(await sessions().locked("@c"), 0, "lock ends 15 minutes after the trigger");
+});
