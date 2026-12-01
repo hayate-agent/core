@@ -1,5 +1,5 @@
 {
-  "contentDigest": "24512e2bf1e6aff6233946770382e71e6605c67cd9785a26f0319f1829dad964",
+  "contentDigest": "27040a9efa3920f18dbc0a45531ccd6e0bbe7405b9e93bab83c7a330ae886257",
   "files": [
     {
       "mode": "100644",
@@ -664,7 +664,7 @@
     {
       "mode": "100644",
       "path": "src/benchmark/metrics.ts",
-      "sha256": "7bb3396b59fb5c525288db257db71060dca450f4e7da4633c9dfc31400d329cb"
+      "sha256": "3c8e38601494d48d2a30b6d860b504c246d700ea7edfc9ff066ad80f367149b3"
     },
     {
       "mode": "100644",
@@ -754,7 +754,7 @@
     {
       "mode": "100644",
       "path": "src/completion-budget.ts",
-      "sha256": "590e2a9abb745f9aa955e0b910024198532838a3be7c22fae97d6d56cbb14444"
+      "sha256": "1738204d24fa0dd7a9590889977e0d8c87152e541971a5c5f4b266a8d79c98f6"
     },
     {
       "mode": "100644",
@@ -1099,7 +1099,7 @@
     {
       "mode": "100644",
       "path": "src/memory-provider-lifecycle.ts",
-      "sha256": "70bcf6f24496a8f1de7d6a1a2bbb369171708979eb0c3ee071299ca490b21938"
+      "sha256": "6563c7d50ff037d81d7b82be60c1894399a95d9fe7dbb426e8b11a1170222329"
     },
     {
       "mode": "100644",
@@ -1159,7 +1159,7 @@
     {
       "mode": "100644",
       "path": "src/native-addon-cache.ts",
-      "sha256": "b07cec968337b9ebf785e938a5e5020bd872010d60dd79d78a6a3996fa804ccc"
+      "sha256": "fbdb5e32bb6113c3de6e93c904e8397a437fbd1d63cb1434f546de8283ce1153"
     },
     {
       "mode": "100644",
@@ -1209,7 +1209,7 @@
     {
       "mode": "100644",
       "path": "src/partitioned-json.ts",
-      "sha256": "02f257c44522b475455bc2bbec35bd47a49b59c9f1ce04ad56a978389fc5014a"
+      "sha256": "af6d25d8bffe0ac0b6da2ebea0940bd46d866ff28cfbf8a7aead2a8518e4dfd1"
     },
     {
       "mode": "100644",
@@ -1399,7 +1399,7 @@
     {
       "mode": "100644",
       "path": "src/sessions.ts",
-      "sha256": "7e03bcc5bc405b64a15799433dea0a68d870e323040e77f6cc381d4435f79fb3"
+      "sha256": "9162cd96dd52617810948dc73326bc4c07913bc491b2a4a843fd2d3486490cb7"
     },
     {
       "mode": "100644",
@@ -1589,7 +1589,7 @@
     {
       "mode": "100644",
       "path": "src/working-memory.ts",
-      "sha256": "2d7deaa2bd9ec830d474aa7e5bedb418bda7c7d362e5cb93091254e4ddcbf721"
+      "sha256": "4937351b2b642b4914ca60c2c6ab5604bd5861bd037fac6945747bff0d4cafbd"
     },
     {
       "mode": "100644",
@@ -1765,6 +1765,11 @@
       "mode": "100644",
       "path": "test/benchmark-epoch.test.ts",
       "sha256": "ee695cdd759cc9c873ba29cda3452e44b530a70b3cea9c96d381909d319303e3"
+    },
+    {
+      "mode": "100644",
+      "path": "test/benchmark-median-overflow.test.ts",
+      "sha256": "ac31fc5198a6a25b3583d5755c2678ee6d0bf18dad58128b54151043fbd62632"
     },
     {
       "mode": "100644",
@@ -2055,6 +2060,11 @@
       "mode": "100644",
       "path": "test/completion-strategy.test.ts",
       "sha256": "0d8aa8eca306d47b2bfd3f7acf106971ac9adc0d885ca551eaa1b8c60aad04d8"
+    },
+    {
+      "mode": "100644",
+      "path": "test/completion-time-formatter.test.ts",
+      "sha256": "10d6434cb09fabc2f61792884d77250a1af14c3679fd8fd0fefe7415e4ad9f0c"
     },
     {
       "mode": "100644",
@@ -3168,6 +3178,11 @@
     },
     {
       "mode": "100644",
+      "path": "test/memory-target-snapshot.test.ts",
+      "sha256": "4dcc5d2166bc7e8a5d1d8cadff840624dae1a078c434551a20f42c903219ae45"
+    },
+    {
+      "mode": "100644",
       "path": "test/memory-unicode-normalization.test.ts",
       "sha256": "3e534446aeed8e125fdebb308a2c24f2c09d3421c53266fd4f867f7f6c288e35"
     },
@@ -3270,6 +3285,11 @@
       "mode": "100644",
       "path": "test/native-addon-cache.test.ts",
       "sha256": "a0c654dd8c98926e53b2e285939d462ccc8ac74efb352f5ce54d3b1b8ee4693b"
+    },
+    {
+      "mode": "100644",
+      "path": "test/native-addon-null-metadata.test.ts",
+      "sha256": "f5c3ce99ee6d5a1bbcaee0391bf3127e9d5bbcefcc9120fcaefada8dd10ec5df"
     },
     {
       "mode": "100644",
@@ -3500,6 +3520,11 @@
       "mode": "100644",
       "path": "test/partition-chunk-validation.test.ts",
       "sha256": "7d4a42e4975934c2ec7a3c55dd8b888641050f127e88cabd9c9f892c7e602fa5"
+    },
+    {
+      "mode": "100644",
+      "path": "test/partition-config-snapshot.test.ts",
+      "sha256": "61f82b33132ad74f46304e5e1d977df268ab7051f1d9f656cde1e08a6681c9c3"
     },
     {
       "mode": "100644",
@@ -3965,6 +3990,11 @@
       "mode": "100644",
       "path": "test/session-archive.test.ts",
       "sha256": "6eb2086c0adbe7eebe94d0149503eb6ffa341298571403cef0d6b8e6769fe153"
+    },
+    {
+      "mode": "100644",
+      "path": "test/session-create-snapshot.test.ts",
+      "sha256": "902497ddbc07e5737b54d00172e29287503945da351fbd35158751da7cf7dd7e"
     },
     {
       "mode": "100644",
@@ -4568,6 +4598,16 @@
     },
     {
       "mode": "100644",
+      "path": "test/working-memory-nfc.test.ts",
+      "sha256": "0400f875beec580da11e18c09e2350d1f51d96150dfb4ea8fed80a98091ba4d2"
+    },
+    {
+      "mode": "100644",
+      "path": "test/working-memory-null-heal.test.ts",
+      "sha256": "226c7261482c7dcb63c81a67a4760af8e1d3177fc1337173287d184864f0f2b6"
+    },
+    {
+      "mode": "100644",
       "path": "test/working-memory-selfheal.test.ts",
       "sha256": "5194cc7e673fe6bc7aa83e0a36985b620a42f05ceb058d230e738afe29c5e4bd"
     },
@@ -4870,5 +4910,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "569b82731b99dd4f071211a14c169feaa94408e9",
   "schema": 1,
-  "sourceSHA": "69fd88a2280c63a65c293cbbe848797029aa54fb"
+  "sourceSHA": "12210cab5afa9c7f51d7589932983fc8939ffaba"
 }
