@@ -88,3 +88,14 @@ test("full path: /sudo, then a normal operator message's running turn saves a su
   await tool.execute({ action: "set", key: "lang", text: "Antworte immer auf Englisch.", expectedRevision: 0 }, { sessionKey: turn.sessionKey });
   assert.equal(rules.snapshot().rules[0].superadmin, true);
 });
+
+test("non-elevated superadmin authority (sudo unconfigured) ends synchronously once sudo is set up", async t => {
+  const { turnSuperadmin } = await import("../src/commands.js");
+  const dir = await mkdtemp(path.join(os.tmpdir(), "sudo-late-")); t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = new SudoStore(dir, {});
+  const sessions = new SudoSessions(store);
+  const level = await turnSuperadmin(msg("x"), ["@owner:x"], { sessions, configured: () => store.configured() });
+  assert.equal(level.holds, true); assert.equal(level.current?.(), true);
+  await store.issue();
+  assert.equal(level.current?.(), false, "sudo enabled mid-operation: no longer holds at the commit boundary");
+});

@@ -310,3 +310,15 @@ test("plugin: elevation ending right at the commit boundary (async checks pass) 
   await assert.rejects(tool.execute({ action: "set", key: "lang", text: "Antworte immer auf Englisch.", expectedRevision: 0 }, { sessionKey: turn.sessionKey }), /Superadmin mode ended/);
   assert.equal(rules.snapshot().rules.length, 0);
 });
+test("plugin: a non-elevated protected-rule change does not publish if sudo becomes configured before commit", async t => {
+  const { rules } = await fixture(t);
+  const { operatorRulesPlugin: plugin } = await import("../src/operator-rules-plugin.js");
+  await rules.apply(input("Antworte immer auf Englisch."), { key: "lang", text: "Antworte immer auf Englisch.", expectedRevision: 0 }, async () => true, () => true, true, true, true);
+  const turn = input("Antworte immer auf Deutsch.");
+  const h = { sessions: new Map([[turn.sessionKey, { current: turn }]]), stopping: false } as any;
+  let tool: any;
+  await plugin(h, rules, () => true, async () => true, async () => ({ holds: true, elevated: false, current: () => false }))
+    .activate({ registerTool: (v: unknown) => { tool = v; } } as any);
+  await assert.rejects(tool.execute({ action: "set", key: "lang", text: "Antworte immer auf Deutsch.", expectedRevision: 1 }, { sessionKey: turn.sessionKey }), /Superadmin mode ended/);
+  assert.equal(rules.snapshot().rules[0].text, "Antworte immer auf Englisch.");
+});

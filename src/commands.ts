@@ -85,7 +85,8 @@ export async function holdsSuperadmin(ctx: Pick<CommandContext, "sudo" | "admins
  * /sudo in this conversation. Channel acceptance itself ended at ingress, so it is not re-checked. */
 export async function turnSuperadmin(input: Inbound | undefined, admins: string[], sudo: CommandContext["sudo"]): Promise<{ holds: boolean; elevated: boolean; elevation?: string; current?: () => boolean }> {
   if (!input) return { holds: false, elevated: false };
-  if (!sudo || !await sudo.configured()) return { holds: true, elevated: false };
+  // Without sudo every operator holds superadmin authority, but only while sudo stays unconfigured.
+  if (!sudo || !await sudo.configured()) return { holds: true, elevated: false, current: () => !sudo?.sessions.configuredSync() };
   const authentic = input.source === "channel" && !input.continuationDepth && !/^(dispatch|subagent|cron):/.test(input.sessionKey) &&
     (input.replyTo?.channel === "console" || !!input.sender && admins.includes(input.sender));
   const actor = sudoActor(input);

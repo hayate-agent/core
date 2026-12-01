@@ -24,7 +24,12 @@ export function operatorRulesPlugin(harness: Harness, rules: OperatorRules,
           expectedRevision: args.expectedRevision as number, remove: args.action === "remove", ...(typeof args.final === "boolean" ? { final: args.final } : {}) }, evidence => authorize(evidence, ctx.signal), stillCurrent, operator, level.holds, level.elevated,
           // An elevated change needs the same active elevation at publication (not merely "sudo now disabled").
           { check: async () => { const now = await superadmin(ctx.sessionKey); return level.elevated ? now.elevated && now.elevation === level.elevation : now.holds; },
-            commit: () => !level.elevated || !!level.current?.() });
+            // Synchronous: the same elevation, or (non-elevated) sudo still unconfigured. Linearization:
+            // a change fully authorized while sudo was unconfigured is valid by design (every operator then
+            // holds superadmin authority); a `sudo setup` racing the rename by milliseconds orders the change
+            // before the setup. This grants no authority the actor did not hold at decision time, and the
+            // agent cannot run `sudo setup` (local interactive terminal only).
+            commit: () => level.current ? level.current() : !level.elevated });
         // The operator keeps the last word: an override's notice is published with the change and delivered by the host.
         return JSON.stringify({ ...result.book, ...(result.overridden ? { operatorNotified: result.overridden.key } : {}) });
       },

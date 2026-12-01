@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { lstat, open, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { mkdirDurable, syncDirStrict, writeFileDurable } from "./durable.js";
@@ -98,6 +98,12 @@ export class SudoStore {
       if (!parsed) throw Error("Invalid sudo secret file");
       return parsed;
     } finally { await handle.close(); }
+  }
+  /** Synchronous, fail-closed "configured" for commit boundaries: anything but a missing internal file counts. */
+  configuredSync(): boolean {
+    if (this.external) return true;
+    try { lstatSync(this.file); return true; }
+    catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOENT"; }
   }
   /** Synchronous binding of the current secret (commit boundaries); undefined if absent/unreadable. */
   bindingSync(): string | undefined {
@@ -289,7 +295,9 @@ export class SudoSessions {
     }
     return entry.until;
   }
-  /** Synchronous identity of the active elevation (no secret re-read) for commit boundaries. */
+  /** Synchronous: is sudo configured (fail closed)? For commit boundaries of non-elevated authority. */
+  configuredSync(): boolean { return this.store.configuredSync(); }
+  /** Synchronous identity of the active elevation for commit boundaries. */
   elevationSync(sessionKey: string, sender: string | undefined): string | undefined {
     if (!sender) return undefined;
     const entry = this.active.get(this.key(sessionKey, sender));
