@@ -22,6 +22,14 @@ test("bounded tool evidence keeps head and tail with an explicit omission marker
   assert.doesNotMatch(cut, /^[\uDC00-\uDFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/, "never splits a surrogate pair");
 });
 
+test("tool evidence marks content blocks beyond its block bound", async () => {
+  const { toolEvidence } = await import("../src/runtime/pi.js");
+  const content = Array.from({ length: 40 }, (_, i) => ({ type: "text", text: `block ${i}` }));
+  const out = toolEvidence({ content })!;
+  assert.match(out, /block 31/); assert.doesNotMatch(out, /block 32\b/);
+  assert.match(out, /host omitted 8 later content blocks/);
+});
+
 test("PI tool events expose the result text (not getters) as bounded assessor evidence", () => {
   let inspected = false;
   const result = { content: [{ type: "text", text: book }], get details() { inspected = true; return {}; } };
@@ -90,6 +98,7 @@ test("exact tool digests are complete, order-independent and fail closed on acce
   for (const odd of [hidden, { [Symbol("s")]: 1, a: 1 }, extra, { n: NaN }, { n: Infinity }])
     assert.equal(exactToolDigest(odd), undefined, "state outside the hashed keys fails closed");
   assert.ok(exactToolDigest([1, "a", { b: [] }]));
+  assert.equal(exactToolDigest({ r: new Array(10_000_000) }), undefined, "a huge sparse array is rejected before key allocation");
   const cyclic: any = {}; cyclic.self = cyclic;
   assert.equal(exactToolDigest(cyclic), undefined);
   const event = toTurnEvent({ type: "tool_execution_end", toolName: "x", result: { a: 1 }, isError: false } as any)!;
