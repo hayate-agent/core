@@ -1,5 +1,5 @@
 {
-  "contentDigest": "d39e9493ea59c0d6f101110fc1c3572cdd5c3639c913d35092e649abc487bd3f",
+  "contentDigest": "3eee64a61ccddbf6fac759451a5f147e97cc6266855cc196b25b01729cc67bd7",
   "files": [
     {
       "mode": "100644",
@@ -539,7 +539,7 @@
     {
       "mode": "100644",
       "path": "plugins.lock.json",
-      "sha256": "5760836269d288c8a9ba09f496a0d035a07315f30ef39a8384fb21689248ced5"
+      "sha256": "33d0b941eaebd61596ceb5c7061f3ed578bd4be3c16f2fd15ec275f08efc1b16"
     },
     {
       "mode": "100644",
@@ -4834,12 +4834,12 @@
     {
       "mode": "100644",
       "path": "vendor/plugins/src/memory-service.ts",
-      "sha256": "83e0202810ddb172976caba9fbff2df9131c12e245746c33e0a3622b79d173db"
+      "sha256": "bc4b59fd268af9b66ffbbfdb999f623ea427f0bedc622d47a191630cff8ad926"
     },
     {
       "mode": "100644",
       "path": "vendor/plugins/src/native-activity.ts",
-      "sha256": "881bb43183c892702b096d320e4c4d7f68d76d5a647e6ec7988d8f9bbc8d0a3d"
+      "sha256": "93e64d839e142fd03cff20d3c1e3499ef04276b079efbbabc9c73209f99313a0"
     },
     {
       "mode": "100644",
@@ -4963,7 +4963,7 @@
     }
   ],
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
-  "pluginSHA": "86d54f7d5bd8bf7d9ab3aedf5bf2f0ad353afd28",
+  "pluginSHA": "fb85022d545d2d2ddb0175d20b38f7887c258cf6",
   "schema": 1,
-  "sourceSHA": "3889b491dbdae6dd58f4fc2ad6d401a97fe6ae8a"
+  "sourceSHA": "634eaa39fa97283a13ad84dfe9d94c7cbd3877a6"
 }
