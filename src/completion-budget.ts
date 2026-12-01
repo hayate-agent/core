@@ -16,6 +16,20 @@ export function prefix(text: string, limit: number): string {
   return text.slice(0, end);
 }
 
+/** Head and tail of an untrusted tool result with an explicit host omission marker. A result's
+ * newest/changed part is often at its end (e.g. a written record in a returned list); a prefix
+ * alone made a present fact look absent and drove identical re-read loops. */
+export function boundedEvidence(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const marker = (omitted: number) => `\n…[host omitted ${omitted} of ${text.length} chars]…\n`;
+  const room = Math.max(0, limit - marker(text.length).length);
+  const head = prefix(text, Math.ceil(room * 0.6));
+  let start = text.length - (room - head.length);
+  if (start > 0 && start < text.length && /[\uDC00-\uDFFF]/.test(text[start]!)) start++;
+  const tail = room > head.length ? text.slice(start) : "";
+  return `${head}${marker(text.length - head.length - tail.length)}${tail}`;
+}
+
 /** Only known tool envelopes are normalized. Old mixed/cut formats remain
  * explicitly incomplete legacy text. IDs are never shortened or invented. */
 export function projectObservation(text: string, role: string, limit: number): { text: string; truncated: boolean; totalChars: number } {
