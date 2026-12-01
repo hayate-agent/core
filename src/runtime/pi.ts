@@ -220,9 +220,36 @@ export function toolEvidence(value: unknown, limit = 4000): string | undefined {
   return parts.length ? boundedEvidence(parts.join("\n"), limit) : undefined;
 }
 
+/** Exact digest of complete tool arguments or result (own data properties only, never getters or
+ * truncation). Undefined when not provably complete: accessors, cycles or size/depth bounds. */
+export function exactToolDigest(value: unknown): string | undefined {
+  const hash = createHash("sha256");
+  let nodes = 0;
+  const seen = new Set<object>();
+  const visit = (v: unknown, depth: number): boolean => {
+    if (++nodes > 200_000 || depth > 32) return false;
+    if (v === undefined) { hash.update("u"); return true; }
+    if (v === null || typeof v === "boolean" || typeof v === "number" || typeof v === "string") { hash.update(JSON.stringify(v) ?? "n"); hash.update("\0"); return true; }
+    if (typeof v !== "object" || seen.has(v)) return false;
+    seen.add(v);
+    const keys = Array.isArray(v) ? [...v.keys()].map(String) : Object.keys(v).sort();
+    hash.update(Array.isArray(v) ? `[${keys.length}` : `{${keys.length}`);
+    for (const key of keys) {
+      const descriptor = Object.getOwnPropertyDescriptor(v, key);
+      if (!descriptor || !("value" in descriptor)) return false;
+      hash.update(JSON.stringify(key)); if (!visit(descriptor.value, depth + 1)) return false;
+    }
+    seen.delete(v);
+    return true;
+  };
+  try { return visit(value, 0) ? hash.digest("hex") : undefined; } catch { return undefined; }
+}
+
 function withDetail<T extends object>(event: T, value: unknown, evidence = false): T {
   if (value !== undefined) Object.defineProperty(event, "detail", { enumerable: true, get: () => toolDetail(value) });
   if (evidence && value !== undefined) Object.defineProperty(event, "evidence", { enumerable: false, get: () => toolEvidence(value) });
+  let fingerprint: string | undefined | null = null;
+  Object.defineProperty(event, "fingerprint", { enumerable: false, get: () => fingerprint === null ? fingerprint = exactToolDigest(value) : fingerprint });
   return event;
 }
 

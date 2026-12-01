@@ -161,7 +161,9 @@ export type TurnEvent =
   | { type: "compaction"; state: "started" | "completed" | "failed" | "cancelled"; reason: "manual" | "threshold" | "overflow" }
   | { type: "tool"; phase: "start" | "end"; name: string; callId?: string; error?: boolean; detail?: string; locale?: string;
       /** End only: bounded head + tail of the untrusted text result with a host omission marker; assessor evidence, never authority. */
-      evidence?: string }
+      evidence?: string;
+      /** Exact digest of the COMPLETE arguments (start) or result (end); absent when not provably complete. */
+      fingerprint?: string }
   /** Host-observed use, not proof of successful application; no content or paths. */
   | { type: "resource_usage"; resource: "skill" | "memory"; action: "loaded" | "recalled" | "created" | "updated"; name?: string; locale?: string }
   /** One assistant message finished; usage is for that message only. */

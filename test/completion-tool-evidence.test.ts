@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Harness } from "../src/harness.js";
 import { boundedEvidence } from "../src/completion-budget.js";
-import { toTurnEvent } from "../src/runtime/pi.js";
+import { exactToolDigest, toTurnEvent } from "../src/runtime/pi.js";
 import { FakeRuntime, MemoryChannel, msg } from "./fakes.js";
 
 // Peter 2026-12-01: a saved rule sat at char 1173 of a 1630-char rule book; the assessor saw only the
@@ -33,30 +33,59 @@ test("PI tool events expose the result text (not getters) as bounded assessor ev
   assert.equal(Object.keys(event).includes("evidence"), false, "evidence stays off serialized progress events");
 });
 
-test("the assessor sees the tail of a long tool result; an identical silent re-read stops after one recheck", async () => {
+/** Real PI event mapping: start carries the complete arguments, end the complete result. */
+const piTool = (emit: ((event: any) => void) | undefined, id: string, args: unknown, text: string) => {
+  emit?.(toTurnEvent({ type: "tool_execution_start", toolName: "plugin_operator_rules", toolCallId: id, args } as any));
+  emit?.(toTurnEvent({ type: "tool_execution_end", toolName: "plugin_operator_rules", toolCallId: id, result: { content: [{ type: "text", text }] }, isError: false } as any));
+};
+async function readBackLoop(result: (turn: number) => { args: unknown; text: string }) {
   let turns = 0, h!: Harness;
   const seen: string[] = [];
-  const ch = new MemoryChannel();
   const runtime = new FakeRuntime(() => {
     turns++;
-    const event = runtime.sessions.get("mem:room1")!.options.at(-1)!.onEvent;
-    event?.({ type: "tool", phase: "start", name: "plugin_operator_rules" });
-    event?.({ type: "tool", phase: "end", name: "plugin_operator_rules", detail: book.slice(0, 2000), evidence: book } as any);
+    const { args, text } = result(turns);
+    piTool(runtime.sessions.get("mem:room1")!.options.at(-1)!.onEvent, `call-${turns}`, args, text);
     h.planContinuation("mem:room1", { state: "completed" });
     return turns === 1 ? "Rule saved." : "NO_REPLY";
   });
   h = new Harness({ runtime, tickMs: 60000, completionCheck: async input => {
     seen.push(JSON.stringify(input.completionContext?.tools ?? []));
-    // A stubborn assessor: always wants yet another read-back.
-    return { state: "continue", next: "Read the rule book back once more" };
+    // A stubborn assessor: always wants yet another read-back (bounded by the task budget).
+    return turns >= 6 ? { state: "completed" } : { state: "continue", next: "Read the rule book back once more" };
   } });
-  h.addChannel(ch); h.onStateChange = async () => {};
+  h.addChannel(new MemoryChannel()); h.onStateChange = async () => {};
   try {
     await h.submit(msg("Save the runbook rule")); await h.drained();
-    assert.match(seen[0]!, /runbooks-in-notion/, "the saved record (beyond 1000 chars) reaches the assessor");
-    assert.ok(turns <= 3, `identical silent read-backs must stop after one recheck, got ${turns} turns`);
-    assert.equal(h.state("mem:room1").task?.supervisorDecision?.silentCompletionRecheck, "exhausted");
+    return { turns, seen, task: h.state("mem:room1").task };
   } finally { await h.stop(1000); }
+}
+
+test("the assessor sees the tail of a long tool result; an identical silent re-read stops after one recheck", async () => {
+  const { turns, seen, task } = await readBackLoop(() => ({ args: { action: "list" }, text: book }));
+  assert.match(seen[0]!, /runbooks-in-notion/, "the saved record (beyond 1000 chars) reaches the assessor");
+  assert.equal(turns, 3, "one admitted recheck, then the identical silent re-read stops");
+  assert.equal(task?.supervisorDecision?.silentCompletionRecheck, "exhausted");
+});
+
+test("different arguments or a different result tail are not an identical re-read", async () => {
+  for (const variant of [
+    (turn: number) => ({ args: { action: "set", key: `rule-${turn}`, text: "x" }, text: "ok" }),
+    (turn: number) => ({ args: { action: "list" }, text: `${"y".repeat(5000)}${turn}` }),
+  ]) {
+    const { turns, task } = await readBackLoop(variant);
+    assert.equal(turns, 6, "distinct calls/results keep the ordinary productive path");
+    assert.notEqual(task?.supervisorDecision?.silentCompletionRecheck, "exhausted");
+  }
+});
+
+test("exact tool digests are complete, order-independent and fail closed on accessors", () => {
+  assert.equal(exactToolDigest({ a: 1, b: "x" }), exactToolDigest({ b: "x", a: 1 }));
+  assert.notEqual(exactToolDigest({ t: `${"z".repeat(5000)}1` }), exactToolDigest({ t: `${"z".repeat(5000)}2` }));
+  assert.equal(exactToolDigest({ get secret() { return 1; } }), undefined);
+  const cyclic: any = {}; cyclic.self = cyclic;
+  assert.equal(exactToolDigest(cyclic), undefined);
+  const event = toTurnEvent({ type: "tool_execution_end", toolName: "x", result: { a: 1 }, isError: false } as any)!;
+  assert.equal(Object.keys(event).includes("fingerprint"), false, "fingerprint stays off serialized events");
 });
 
 test("a silent re-read with a NEW result is real verification, not a repeat", async () => {
