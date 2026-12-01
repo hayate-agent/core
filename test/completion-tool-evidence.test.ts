@@ -85,6 +85,11 @@ test("exact tool digests are complete, order-independent and fail closed on acce
   for (const opaque of [new Map([["a", 1]]), new Date(0), Buffer.from("x"), new (class State { private v = 1; })()])
     assert.equal(exactToolDigest({ r: opaque }), undefined, "non-plain state is not provably identical");
   assert.ok(exactToolDigest(Object.assign(Object.create(null), { a: [1, { b: null }] })));
+  const hidden = Object.defineProperty({ a: 1 }, "h", { value: 2, enumerable: false });
+  const extra: any = [1]; extra.note = "x";
+  for (const odd of [hidden, { [Symbol("s")]: 1, a: 1 }, extra, { n: NaN }, { n: Infinity }])
+    assert.equal(exactToolDigest(odd), undefined, "state outside the hashed keys fails closed");
+  assert.ok(exactToolDigest([1, "a", { b: [] }]));
   const cyclic: any = {}; cyclic.self = cyclic;
   assert.equal(exactToolDigest(cyclic), undefined);
   const event = toTurnEvent({ type: "tool_execution_end", toolName: "x", result: { a: 1 }, isError: false } as any)!;

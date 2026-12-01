@@ -229,6 +229,7 @@ export function exactToolDigest(value: unknown): string | undefined {
   const visit = (v: unknown, depth: number): boolean => {
     if (++nodes > 200_000 || depth > 32) return false;
     if (v === undefined) { hash.update("u"); return true; }
+    if (typeof v === "number" && !Number.isFinite(v)) return false;
     if (v === null || typeof v === "boolean" || typeof v === "number" || typeof v === "string") { hash.update(JSON.stringify(v) ?? "n"); hash.update("\0"); return true; }
     if (typeof v !== "object" || seen.has(v)) return false;
     // Plain JSON data only: Map/Set/Date/Buffer/class state is invisible to own keys and fails closed.
@@ -237,6 +238,8 @@ export function exactToolDigest(value: unknown): string | undefined {
     if (Array.isArray(v) && proto !== Array.prototype) return false;
     seen.add(v);
     const keys = Array.isArray(v) ? [...v.keys()].map(String) : Object.keys(v).sort();
+    // Every own property must be a hashed key: no symbols, hidden (non-enumerable) or extra array properties.
+    if (Object.getOwnPropertySymbols(v).length || Object.getOwnPropertyNames(v).length !== keys.length + (Array.isArray(v) ? 1 : 0)) return false;
     hash.update(Array.isArray(v) ? `[${keys.length}` : `{${keys.length}`);
     for (const key of keys) {
       const descriptor = Object.getOwnPropertyDescriptor(v, key);
