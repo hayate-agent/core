@@ -475,6 +475,8 @@ function reasoning(body: Record<string, unknown>): string | undefined {
   const r = opts?.reasoning;
   if (!r) return undefined;
   if (r.enabled === false) return "off";
+  if (r.effort !== undefined && typeof r.effort !== "string")
+    throw new HttpError(400, "reasoning effort must be a string", "invalid_reasoning_effort");
   if (!r.effort) return undefined;
   const level = THINKING.get(String(r.effort).toLowerCase());
   if (!level) throw new HttpError(400, `Unsupported reasoning effort "${r.effort}"; supported: ${[...THINKING.keys()].join(", ")}`, "invalid_reasoning_effort");
