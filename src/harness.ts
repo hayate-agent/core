@@ -415,6 +415,14 @@ export class Harness {
 
   // ---------------------------------------------------------------- lifecycle
 
+  /** Channel ingress provenance: strip any adapter-supplied operator stamp, then stamp only inputs that
+   * this adapter delivers for its own reply channel with its declared operator sender. */
+  private channelIngress(channel: Channel, input: Inbound): Inbound {
+    const { operatorSurface: _forged, ...clean } = input;
+    void _forged;
+    return channel.operatorSender && clean.source === "channel" && clean.replyTo?.channel === channel.name &&
+      clean.sender === channel.operatorSender ? { ...clean, operatorSurface: true } : clean;
+  }
   addChannel(channel: Channel): void {
     applyGatewaySettings(channel, this.opts.gateways);
     this.channels.set(channel.name, channel);
@@ -450,12 +458,12 @@ export class Harness {
     try {
       if (candidate) {
         applyGatewaySettings(candidate, this.opts.gateways);
-        await candidate.start((input) => this.accept(input), pins);
+        await candidate.start((input) => this.accept(this.channelIngress(candidate, input)), pins);
         this.channels.set(name, candidate);
       }
     } catch (err) {
       await candidate?.stop(10000).catch(() => {});
-      if (old) { await old.start((input) => this.accept(input), pins); this.channels.set(name, old); }
+      if (old) { await old.start((input) => this.accept(this.channelIngress(old, input)), pins); this.channels.set(name, old); }
       throw err;
     }
     } finally { this.gatewayChanging = false; }
@@ -463,7 +471,7 @@ export class Harness {
 
   async start(): Promise<void> {
     const pins = { pin: (ids: Iterable<string>) => this.pinSeen(ids), unpin: (ids: Iterable<string>) => this.unpinSeen(ids) };
-    for (const ch of this.channels.values()) await ch.start((input) => this.accept(input), pins);
+    for (const ch of this.channels.values()) await ch.start((input) => this.accept(this.channelIngress(ch, input)), pins);
     await this.flushMaintenanceNotices();
     this.timer = setInterval(() => void this.tick(), this.opts.tickMs);
     this.timer.unref?.();

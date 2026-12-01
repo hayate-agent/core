@@ -115,5 +115,14 @@
   "dispatcher.assessmentStalled": "Prüfung ohne neue Nachweise angehalten. Neue Informationen oder eine ausdrückliche Fortsetzung sind erforderlich; bisherige Ergebnisse bleiben erhalten.",
   "task.evidenceClosed": "✅ Erledigt und geschlossen (unabhängig geprüft): {original}. Falls doch noch etwas offen ist: /orders reopen {id}",
   "task.evidenceStalled": "❓ Aufgabe wirkt erledigt, lässt sich aber nicht sicher abschließen: {original}. Ist sie fertig? Dann /orders done {id} – sonst bitte sagen, was noch fehlt. (Einmalige Rückfrage, keine Erinnerungen.)",
-  "rules.agentOverride": "ℹ️ Ich habe deine Regel „{key}“ geändert: {change}. Du hast das letzte Wort: Sag mir, ob ich sie wiederherstellen oder als final festschreiben soll."
+  "rules.agentOverride": "ℹ️ Ich habe deine Regel „{key}“ geändert: {change}. Du hast das letzte Wort: Sag mir, ob ich sie wiederherstellen oder als final festschreiben soll.",
+  "sudo.unconfigured": "Der Superadmin-Modus ist nicht eingerichtet (jeder Admin hat bereits volle Rechte). Einrichten im lokalen Terminal: hayate-agent sudo setup",
+  "sudo.channelOnly": "⛔ /sudo funktioniert nur in einer direkten Operator-Nachricht.",
+  "sudo.active": "🔓 Superadmin-Modus in dieser Unterhaltung aktiv bis {until}. Beenden mit /sudo off.",
+  "sudo.inactive": "🔒 Superadmin-Modus ist aus. /sudo <Code> aktiviert ihn für 15 Minuten.",
+  "sudo.ended": "🔒 Superadmin-Modus beendet.",
+  "sudo.usage": "Verwendung: /sudo <6-stelliger Code> | off | status",
+  "sudo.invalid": "⛔ Code ungültig oder schon verwendet.",
+  "sudo.locked": "⛔ Zu viele falsche Codes; /sudo ist bis {until} gesperrt.",
+  "sudo.required": "⛔ /{command} ist eine Kernfunktion: Superadmin-Modus nötig (/sudo <Code>)."
 }

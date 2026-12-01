@@ -279,6 +279,12 @@ Sender identity must come from authenticated upstream metadata, not message text
 When any plugin channel is configured, empty admin lists fail closed for remote
 commands. Configure admins explicitly; local console access remains trusted.
 
+A transport that admits **only** authenticated operator sessions (such as the WebUI)
+may set `operatorSender: "<sender>"` on the channel object. The host then stamps
+inputs from that transport with exactly that sender as the operator (no `admins`
+enrollment needed; superadmin still requires `/sudo` when configured). The stamp
+cannot be supplied through message metadata, and the channel name confers nothing.
+
 The Harness owns start/stop and response routing. Do not run another model loop.
 Start must establish the connection and return, not wait forever for messages.
 If any channel start fails, startup attempts Harness stop before plugin cleanup.
