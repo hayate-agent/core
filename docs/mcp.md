@@ -30,8 +30,8 @@ used for edits, including an already trusted project override. New entries are
 user-level; the manager does not grant project trust implicitly.
 
 Management uses the existing Hayate administrator identities. The local console
-is privileged, and so is the authenticated WebUI (`webui:local` and the workspace
-`operator`). Matrix actors must be enrolled in `admins`; ordinary API run text is
+is privileged, and so is the authenticated WebUI (a declared `operatorSender`
+surface). Matrix actors must be enrolled in `admins`; ordinary API run text is
 **not** a privileged user command. This does not add an independent review/approval gate.
 
 ### OAuth sign-in

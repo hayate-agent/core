@@ -10,27 +10,25 @@ import { SudoSessions, SudoStore } from "../src/sudo.js";
 import type { Address, Channel, Inbound } from "../src/types.js";
 import { FakeRuntime } from "./fakes.js";
 
-test("WebUI and workspace operators are recognized; forged senders on other channels are not", () => {
-  const at = (channel: string, sender?: string) => ({ replyTo: { channel, target: "t" }, sender });
-  assert.equal(isOperatorInput(at("webui", "webui:local"), []), true);
-  assert.equal(isOperatorInput(at("workspaces", "operator"), []), true);
+test("operator identity rests on the host ingress stamp, not on channel or sender names", () => {
+  const at = (channel: string, sender?: string, stamped = false) => ({ source: "channel" as const, replyTo: { channel, target: "t" }, sender, ...(stamped ? { operatorSurface: true as const } : {}) });
+  assert.equal(isOperatorInput(at("webui", "webui:local", true), []), true);
   assert.equal(isOperatorInput(at("console"), []), true);
-  // A messenger user naming itself like the WebUI principal gains nothing.
-  assert.equal(isOperatorInput(at("matrix", "operator"), []), false);
-  assert.equal(isOperatorInput(at("matrix", "webui:local"), []), false);
-  assert.equal(isOperatorInput(at("websocket", "operator"), []), false);
-  assert.equal(isOperatorInput(at("webui", "someone"), []), false);
+  assert.equal(isOperatorInput(at("webui", "webui:local"), []), false, "names alone grant nothing");
+  assert.equal(isOperatorInput(at("workspaces", "operator"), []), false);
+  assert.equal(isOperatorInput({ ...at("webui", "webui:local", true), source: "api" as const }, []), false);
   assert.equal(isOperatorInput(at("matrix", "@owner:x"), ["@owner:x"]), true);
-  assert.equal(isOperatorActor("webui:webui:local", []), true);
-  assert.equal(isOperatorActor("workspaces:operator", []), true);
-  assert.equal(isOperatorActor("matrix:operator", []), false);
-  assert.equal(isOperatorActor("matrix:@owner:x", ["@owner:x"]), true);
+  const declared = (channel: string) => channel === "webui" ? "webui:local" : undefined;
+  assert.equal(isOperatorActor("webui:webui:local", [], declared), true);
+  assert.equal(isOperatorActor("workspaces:operator", [], declared), false);
+  assert.equal(isOperatorActor("matrix:@owner:x", ["@owner:x"], declared), true);
 });
 
 class NamedChannel implements Channel {
   sent: Array<{ to: Address; text: string }> = [];
-  constructor(readonly name: string) {}
-  async start() {}
+  deliver?: (input: Inbound) => Promise<void>;
+  constructor(readonly name: string, readonly operatorSender?: string) {}
+  async start(deliver: (input: Inbound) => Promise<void>) { this.deliver = deliver; }
   async send(to: Address, text: string) { this.sent.push({ to, text }); }
   async stop() {}
 }
@@ -40,8 +38,10 @@ test("WebUI operator: admin commands work; with sudo configured core commands st
   const store = new SudoStore(dir, {});
   const harness = new Harness({ runtime: new FakeRuntime(), tickMs: 60_000, busyMode: "queue", log: () => {} });
   harness.onStateChange = async () => {};
-  const webui = new NamedChannel("webui"), matrix = new NamedChannel("matrix");
-  harness.addChannel(webui); harness.addChannel(matrix);
+  // The WebUI declares its authenticated operator sender; an unrelated adapter reuses the workspace name.
+  const webui = new NamedChannel("webui", "webui:local"), impostor = new NamedChannel("workspaces"), matrix = new NamedChannel("matrix");
+  harness.addChannel(webui); harness.addChannel(impostor); harness.addChannel(matrix);
+  await harness.start();
   const approvals = { mode: "manual" as "off" | "manual", tools: [] as string[] };
   const ctx: CommandContext = { harness, approvals, skills: () => [], reloadSkills: async () => {},
     personality: { current: undefined, available: async () => [], set: async () => {} },
@@ -53,12 +53,14 @@ test("WebUI operator: admin commands work; with sudo configured core commands st
   const send = async (ch: NamedChannel, sender: string, text: string) => {
     ch.sent.length = 0;
     const input: Inbound = { source: "channel", sessionKey: `${ch.name}:c1`, sender, text, id: `$w${n++}`, replyTo: { channel: ch.name, target: "c1" } };
-    await harness.accept(input); await harness.drained();
+    await ch.deliver!({ ...input, operatorSurface: true } as Inbound); await harness.drained(); // adapters cannot self-stamp
     return ch.sent.map(m => m.text).join("\n");
   };
   assert.match(await send(webui, "webui:local", "/yolo on"), /YOLO on/, "WebUI operator holds operator rights (sudo unconfigured)");
   assert.equal(approvals.mode, "off");
   assert.doesNotMatch(await send(matrix, "operator", "/yolo off"), /YOLO off/, "forged principal on a messenger is refused");
+  assert.doesNotMatch(await send(impostor, "operator", "/yolo off"), /YOLO off/, "an unrelated channel named workspaces gains nothing");
+  assert.doesNotMatch(await send(webui, "someone", "/yolo off"), /YOLO off/, "other senders on the WebUI channel are not the operator");
   assert.equal(approvals.mode, "off");
   await store.issue();
   assert.match(await send(webui, "webui:local", "/yolo off"), /\/sudo/, "superadmin still needs /sudo once configured");

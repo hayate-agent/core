@@ -111,10 +111,11 @@ Before shared-room use, understand these **different** controls:
   free-response/participating thread rules differ.
 - `admins` / `approvers` in `hayate-agent.yaml`: privileged command / approval
   resolution identities, independent of whether someone may chat. The local
-  console and the authenticated WebUI (gateway `webui`, sender `webui:local`, and
-  its workspace channel `workspaces`, sender `operator`) are operators without
-  enrollment; the WebUI only admits loopback or identity-authenticated sessions.
-  With superadmin mode configured, they still need `/sudo` for core functions.
+  console and trusted operator surfaces are operators without enrollment: an
+  adapter that admits only authenticated operator sessions (the WebUI) declares
+  `operatorSender`, and the host stamps exactly those inputs at ingress. Channel
+  or sender names alone grant nothing. With superadmin mode configured, they
+  still need `/sudo` for core functions.
 - `MATRIX_APPROVAL_APPROVERS`: optional Matrix approver fallback, not a universal
   permission or tool-approval enable switch.
 

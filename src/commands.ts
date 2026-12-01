@@ -862,7 +862,7 @@ export function parseCommand(text: string): { name: string; args: string } | und
 
 /** Install the command layer on a harness. Unknown /words fall through to the agent. */
 export function installCommands(ctx: CommandContext): void {
-  ctx.harness.operatorBudgetActorAllowed = actor => isOperatorActor(actor, ctx.admins);
+  ctx.harness.operatorBudgetActorAllowed = actor => isOperatorActor(actor, ctx.admins, channel => ctx.harness.channels.get(channel)?.operatorSender);
   ctx.harness.commandHandler = async (input) => {
     const reset = naturalBudgetReset(input.text);
     const resetActor = input.replyTo?.channel === "console" ? "console:local" : `${input.replyTo?.channel}:${input.sender}`;
