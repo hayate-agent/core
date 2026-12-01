@@ -157,7 +157,7 @@ test("the host delivers a pending override notice to the rule's operator and ack
   assert.equal(pending.length, 0);
   await harness.stop(1000);
 });
-test("legacy operator rules without a stored address notify their own conversation, never the overriding turn", async t => {
+test("legacy operator rules without a stored address notify the operator home, never the overriding turn", async t => {
   const { Harness } = await import("../src/harness.js");
   const { FakeRuntime, MemoryChannel, ROOM } = await import("./fakes.js");
   const { rules } = await fixture(t);
@@ -196,4 +196,24 @@ test("finality survives replacement unless the operator explicitly lifts it", as
   await rules.change(input("Runbooks gehören nach Notion. Du darfst das wieder anpassen."), { key: "runbooks", text: "Runbooks gehören nach Notion.", expectedRevision: 2, final: false }, async () => true, () => true, true);
   assert.equal(rules.snapshot().rules[0].final, undefined, "explicitly lifted");
   await assert.rejects(rules.change({ ...input("x"), continuationDepth: 1 }, { key: "runbooks", text: "Git", expectedRevision: 3, final: false }, async () => true, () => true), /Only the operator/);
+});
+test("API-authored rules never route an override notice to an API run; it waits for the operator home", async t => {
+  const { Harness } = await import("../src/harness.js");
+  const { FakeRuntime, MemoryChannel, ROOM } = await import("./fakes.js");
+  const { rules } = await fixture(t);
+  const run = { channel: "api", target: "run-1" };
+  await rules.change({ ...input("Runbooks gehören nach Notion."), source: "api", operatorIngress: true, sessionKey: "api:operator", replyTo: run }, { key: "runbooks", text: "Runbooks gehören nach Notion.", expectedRevision: 0 }, async () => true, () => true, true);
+  assert.equal(rules.snapshot().rules[0].source.to, undefined, "API run address is not a durable destination");
+  await rules.change({ ...input("continue"), sessionKey: "mem:other", source: "cron" }, { key: "runbooks", text: "Git", expectedRevision: 1 }, async () => false, () => true);
+  const logs: string[] = [];
+  const harness = new Harness({ runtime: new FakeRuntime(), tickMs: 60_000, log: line => logs.push(line),
+    operatorNotices: deliver => rules.flushNotices(n => deliver({ id: `rule-${n.id.slice(0, 32)}`, sessionKey: n.sessionKey, to: n.to, text: `override ${n.key}` })) });
+  harness.sessions.set("api:operator", { ...(harness as any).state("api:operator"), replyTo: run });
+  const ch = new MemoryChannel(); harness.addChannel(ch);
+  await harness.start(); harness.releaseRestored(); await harness.drained();
+  assert.equal(ch.sent.length, 0);
+  assert.ok(logs.some(l => /operator notice retained/.test(l)), "retained without a home address");
+  harness.home = ROOM; await harness.tick(); await harness.drained();
+  assert.deepEqual(ch.sent.map(m => [m.to, m.text]), [[ROOM, "override runbooks"]]);
+  await harness.stop(1000);
 });

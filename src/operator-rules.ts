@@ -149,13 +149,13 @@ export class OperatorRules {
       const revision = book.revision + 1;
       const rules = book.rules.filter(rule => rule.key !== proposal.key);
       if (!proposal.remove) rules.push(byOperator
-        ? { key: proposal.key, text: proposal.text!, revision, ...(final ? { final: true as const } : {}), source: { id: input.id ?? `operator:${digest(input.sessionKey + "\0" + sourceText)}`, sessionKey: input.sessionKey, text: sourceText, ...(input.replyTo && validAddress(input.replyTo) ? { to: { ...input.replyTo } } : {}) } }
+        ? { key: proposal.key, text: proposal.text!, revision, ...(final ? { final: true as const } : {}), source: { id: input.id ?? `operator:${digest(input.sessionKey + "\0" + sourceText)}`, sessionKey: input.sessionKey, text: sourceText, ...(input.source === "channel" && input.replyTo && input.replyTo.channel !== "api" && validAddress(input.replyTo) ? { to: { ...input.replyTo } } : {}) } }
         : { key: proposal.key, text: proposal.text!, revision, author: "agent", source: { id: `agent:${digest(input.sessionKey + "\0" + proposal.key + "\0" + revision)}`, sessionKey: input.sessionKey, text: proposal.text! } });
       if (rules.length > 64) throw Error("Operator rule store full; reconcile superseded rules first");
       if (overridden && pending.length >= 64) throw Error("Too many undelivered operator notices; retry after delivery");
       // The notice is part of the same durable publication: no override without its pending notice.
-      // It belongs to the rule's operator conversation (legacy rules without an address: the host
-      // resolves that conversation's reply address or home), never the overriding turn.
+      // It goes to the channel address where the operator gave the rule; API runs and legacy rules have
+      // none and use the operator home address (never the overriding turn or a run that it could settle).
       const notices = overridden ? [...pending, { ...overridden, id: digest(`notice\0${revision}\0${proposal.key}\0${input.sessionKey}`),
         sessionKey: existing!.source.sessionKey, ...(existing!.source.to ? { to: existing!.source.to } : {}) }] : pending;
       const candidate: RuleBook = { version: 1, revision, rules, ...(notices.length ? { notices } : {}) };

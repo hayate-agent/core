@@ -5229,8 +5229,10 @@ export class Harness {
       await this.opts.operatorNotices?.(async (notice) => {
         const s = this.state(notice.sessionKey);
         if (!s.outbox.some((entry) => entry.id === notice.id)) {
-          const to = notice.to ?? s.replyTo ?? this.home;
-          if (!to) throw Error("no operator address for rule notice");
+          // No stored channel address (API-authored or legacy rule): only the operator home, never
+          // a session reply address that could be an API run this notice would settle.
+          const to = notice.to ?? this.home;
+          if (!to || to.channel === "api") throw Error("no operator address for rule notice");
           const entry = { ...this.outbox.create(s.key, to, notice.text), id: notice.id };
           s.outbox.push(entry);
           this.outbox.block(entry);
