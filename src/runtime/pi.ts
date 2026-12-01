@@ -213,9 +213,12 @@ export function toolEvidence(value: unknown, limit = 4000): string | undefined {
   const content = typeof value === "string" ? value : own(value, "content");
   const parts: string[] = [];
   if (typeof content === "string") parts.push(content);
-  else if (Array.isArray(content)) for (let i = 0; i < Math.min(content.length, 32); i++) {
-    const block = own(content, i), text = own(block, "text");
-    if (own(block, "type") === "text" && typeof text === "string") parts.push(text);
+  else if (Array.isArray(content)) {
+    for (let i = 0; i < Math.min(content.length, 32); i++) {
+      const block = own(content, i), text = own(block, "text");
+      if (own(block, "type") === "text" && typeof text === "string") parts.push(text);
+    }
+    if (content.length > 32) parts.push(`…[host omitted ${content.length - 32} later content blocks]…`);
   }
   return parts.length ? boundedEvidence(parts.join("\n"), limit) : undefined;
 }
@@ -237,6 +240,7 @@ export function exactToolDigest(value: unknown): string | undefined {
     if (!Array.isArray(v) && proto !== Object.prototype && proto !== null) return false;
     if (Array.isArray(v) && proto !== Array.prototype) return false;
     seen.add(v);
+    if (Array.isArray(v) && v.length > 200_000 - nodes) return false; // bound before allocating keys
     const keys = Array.isArray(v) ? [...v.keys()].map(String) : Object.keys(v).sort();
     // Every own property must be a hashed key: no symbols, hidden (non-enumerable) or extra array properties.
     if (Object.getOwnPropertySymbols(v).length || Object.getOwnPropertyNames(v).length !== keys.length + (Array.isArray(v) ? 1 : 0)) return false;
