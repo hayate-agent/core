@@ -217,3 +217,96 @@ test("API-authored rules never route an override notice to an API run; it waits 
   assert.deepEqual(ch.sent.map(m => [m.to, m.text]), [[ROOM, "override runbooks"]]);
   await harness.stop(1000);
 });
+test("superadmin rules: set while elevated, protected from operators and the agent; SOUL precedence by level", async t => {
+  const { rules } = await fixture(t);
+  const op = (text: string) => input(text);
+  await rules.apply(op("Antworte immer auf Englisch."), { key: "lang", text: "Antworte immer auf Englisch.", expectedRevision: 0 }, async () => true, () => true, true, true, true);
+  assert.equal(rules.snapshot().rules[0].superadmin, true);
+  await assert.rejects(rules.apply(op("Antworte auf Deutsch."), { key: "lang", text: "Antworte auf Deutsch.", expectedRevision: 1 }, async () => true, () => true, true, false, false), /only the superadmin/);
+  await assert.rejects(rules.apply({ ...op("x"), continuationDepth: 1 }, { key: "lang", text: "German", expectedRevision: 1 }, async () => true, () => true), /only the superadmin/);
+  await assert.rejects(rules.apply(op("x"), { key: "lang", expectedRevision: 1, remove: true }, async () => true, () => true, true, false, false), /only the superadmin/);
+  await rules.apply(op("Kurze Antworten."), { key: "style", text: "Kurze Antworten.", expectedRevision: 1 }, async () => true, () => true, true, false, false);
+  assert.equal(rules.snapshot().rules.find(r => r.key === "style")!.superadmin, undefined);
+  assert.match(rules.instructions("superadmin", true), /Only superadmin:true rules take precedence/);
+  assert.match(rules.instructions("superadmin", false), /Operator rules take precedence over conflicting SOUL/, "no sudo configured: operators hold it");
+  assert.match(rules.instructions("operator", true), /Operator rules take precedence over conflicting SOUL/);
+  assert.match(rules.instructions("off", true), /persona text takes precedence over conflicting rules/);
+  await rules.apply(op("Antworte auf Deutsch."), { key: "lang", text: "Antworte auf Deutsch.", expectedRevision: 2 }, async () => true, () => true, true, true, true);
+  assert.equal(rules.snapshot().rules.find(r => r.key === "lang")!.text, "Antworte auf Deutsch.", "superadmin can change it");
+});
+test("agent tools can't touch the sudo secret (defense in depth)", async () => {
+  const { sudoSecretAccess } = await import("../src/sudo.js");
+  const protectedPaths = ["/home/a/.agent/sudo", "/run/secrets/totp"];
+  assert.equal(sudoSecretAccess("read", { path: "/home/a/.agent/sudo/totp.json" }, protectedPaths), true);
+  assert.equal(sudoSecretAccess("bash", { command: "cat ~/.agent/sudo/totp.json" }, protectedPaths), true);
+  assert.equal(sudoSecretAccess("bash", { command: "cat $HAYATE_SUDO_TOTP_FILE" }, protectedPaths), true);
+  assert.equal(sudoSecretAccess("bash", { command: "cat /run/secrets/totp" }, protectedPaths), true);
+  assert.equal(sudoSecretAccess("bash", { command: "sudo systemctl status nginx" }, protectedPaths), false, "ordinary sudo usage is unaffected");
+  assert.equal(sudoSecretAccess("read", { path: "/home/a/project/README.md" }, protectedPaths), false);
+});
+test("the superadmin marker survives replacement while sudo is not configured", async t => {
+  const { rules } = await fixture(t);
+  await rules.apply(input("Antworte immer auf Englisch."), { key: "lang", text: "Antworte immer auf Englisch.", expectedRevision: 0 }, async () => true, () => true, true, true, true);
+  // sudo disabled: operators hold superadmin authority but are not elevated.
+  await rules.apply(input("Antworte immer auf Englisch, auch in Receipts."), { key: "lang", text: "Antworte immer auf Englisch, auch in Receipts.", expectedRevision: 1 }, async () => true, () => true, true, true, false);
+  assert.equal(rules.snapshot().rules[0].superadmin, true, "still protected once sudo is configured again");
+  await assert.rejects(rules.apply(input("Deutsch."), { key: "lang", text: "Deutsch.", expectedRevision: 2 }, async () => true, () => true, true, false, false), /only the superadmin/);
+});
+test("superadmin authority is rechecked at publication: elevation ending during authorization saves nothing", async t => {
+  const { rules } = await fixture(t);
+  let elevated = true;
+  await assert.rejects(rules.apply(input("Antworte immer auf Englisch."), { key: "lang", text: "Antworte immer auf Englisch.", expectedRevision: 0 },
+    async () => { elevated = false; return true; }, () => true, true, true, true, { check: async () => elevated, commit: () => elevated }), /Superadmin mode ended/);
+  assert.equal(rules.snapshot().rules.length, 0);
+});
+test("superadmin authority is rechecked at the commit boundary itself", async t => {
+  const { rules } = await fixture(t);
+  let checks = 0;
+  await assert.rejects(rules.apply(input("Antworte immer auf Englisch."), { key: "lang", text: "Antworte immer auf Englisch.", expectedRevision: 0 },
+    async () => true, () => true, true, true, true, { check: async () => { checks++; return true; }, commit: () => false }), /Superadmin mode ended/);
+  assert.ok(checks >= 1, "async pre-check ran; the synchronous commit check refused");
+  assert.equal(rules.snapshot().rules.length, 0);
+  const reopened = new (await import("../src/operator-rules.js")).OperatorRules((rules as any).file.replace(/\/operator-rules\/rules\.json$/, ""));
+  await reopened.load(); assert.equal(reopened.snapshot().rules.length, 0, "nothing published on disk");
+});
+test("an elevated rule change does not publish if sudo is disabled meanwhile (holds but no longer elevated)", async t => {
+  const { rules } = await fixture(t);
+  const { operatorRulesPlugin: plugin } = await import("../src/operator-rules-plugin.js");
+  const turn = input("Antworte immer auf Englisch.");
+  const h = { sessions: new Map([[turn.sessionKey, { current: turn }]]), stopping: false } as any;
+  let level = { holds: true, elevated: true }; let tool: any;
+  await plugin(h, rules, () => true, async () => { level = { holds: true, elevated: false }; return true; }, async () => level)
+    .activate({ registerTool: (v: unknown) => { tool = v; } } as any);
+  await assert.rejects(tool.execute({ action: "set", key: "lang", text: "Antworte immer auf Englisch.", expectedRevision: 0 }, { sessionKey: turn.sessionKey }), /Superadmin mode ended/);
+  assert.equal(rules.snapshot().rules.length, 0);
+});
+test("an elevated rule change does not publish under a different (newer) elevation", async t => {
+  const { rules } = await fixture(t);
+  const { operatorRulesPlugin: plugin } = await import("../src/operator-rules-plugin.js");
+  const turn = input("Antworte immer auf Englisch.");
+  const h = { sessions: new Map([[turn.sessionKey, { current: turn }]]), stopping: false } as any;
+  let level: { holds: boolean; elevated: boolean; elevation?: string } = { holds: true, elevated: true, elevation: "e1" }; let tool: any;
+  await plugin(h, rules, () => true, async () => { level = { holds: true, elevated: true, elevation: "e2" }; return true; }, async () => level)
+    .activate({ registerTool: (v: unknown) => { tool = v; } } as any);
+  await assert.rejects(tool.execute({ action: "set", key: "lang", text: "Antworte immer auf Englisch.", expectedRevision: 0 }, { sessionKey: turn.sessionKey }), /Superadmin mode ended/);
+  assert.equal(rules.snapshot().rules.length, 0);
+});
+test("the commit-boundary superadmin check is synchronous (no await before rename)", async t => {
+  const { rules } = await fixture(t);
+  let elevated = true;
+  const pending = rules.apply(input("Antworte immer auf Englisch."), { key: "lang", text: "Antworte immer auf Englisch.", expectedRevision: 0 },
+    async () => true, () => true, true, true, true, { check: async () => true, commit: () => { const ok = elevated; queueMicrotask(() => { elevated = false; }); return ok; } });
+  await pending;
+  assert.equal(rules.snapshot().rules[0].superadmin, true);
+});
+test("plugin: elevation ending right at the commit boundary (async checks pass) saves nothing", async t => {
+  const { rules } = await fixture(t);
+  const { operatorRulesPlugin: plugin } = await import("../src/operator-rules-plugin.js");
+  const turn = input("Antworte immer auf Englisch.");
+  const h = { sessions: new Map([[turn.sessionKey, { current: turn }]]), stopping: false } as any;
+  let tool: any;
+  await plugin(h, rules, () => true, async () => true, async () => ({ holds: true, elevated: true, elevation: "e1", current: () => false }))
+    .activate({ registerTool: (v: unknown) => { tool = v; } } as any);
+  await assert.rejects(tool.execute({ action: "set", key: "lang", text: "Antworte immer auf Englisch.", expectedRevision: 0 }, { sessionKey: turn.sessionKey }), /Superadmin mode ended/);
+  assert.equal(rules.snapshot().rules.length, 0);
+});

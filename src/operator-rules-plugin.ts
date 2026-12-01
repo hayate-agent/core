@@ -3,7 +3,9 @@ import type { OperatorRules } from "./operator-rules.js";
 import type { PluginModule } from "./plugins.js";
 
 export function operatorRulesPlugin(harness: Harness, rules: OperatorRules,
-  isOperator: (key: string) => boolean, authorize: (evidence: object, signal?: AbortSignal) => Promise<boolean>): PluginModule {
+  isOperator: (key: string) => boolean, authorize: (evidence: object, signal?: AbortSignal) => Promise<boolean>,
+  /** Superadmin authority of the current operator input: `elevated` = active /sudo; `holds` also without configured sudo. */
+  superadmin: (key: string) => Promise<{ holds: boolean; elevated: boolean; elevation?: string; current?: () => boolean }> = async key => ({ holds: isOperator(key), elevated: false })): PluginModule {
   return { apiVersion: 1, activate(api) {
     api.registerTool({ name: "plugin_operator_rules",
       description: "Agent-wide durable rules, independent of chat memory and skills. Organize yourself: set your own rules whenever a lasting convention helps (e.g. where runbooks go), revise or remove them when wrong; no permission needed. For an enduring operator instruction in the current operator message, save its EXACT clause (not a paraphrase or quoted assistant assertion): it becomes an operator rule with precedence; the operator may mark it final. You may override a non-final operator rule only for a concrete reason; the operator is notified and has the last word. Pass the current book revision; reuse the same key for a correction. Successful persistence is not proof a separate skill or external document was corrected.",
@@ -17,8 +19,12 @@ export function operatorRulesPlugin(harness: Harness, rules: OperatorRules,
         if (!input || state?.cancelling === input) throw Error("No active turn for this rule change");
         const stillCurrent = () => harness.sessions.get(ctx.sessionKey)?.current === input && !ctx.signal?.aborted &&
           !harness.stopping && !harness.sessions.get(ctx.sessionKey)?.stopPending && harness.sessions.get(ctx.sessionKey)?.cancelling !== input;
+        const operator = isOperator(ctx.sessionKey), level = operator ? await superadmin(ctx.sessionKey) : { holds: false, elevated: false };
         const result = await rules.apply(input, { key: args.key as string, text: args.text as string | undefined,
-          expectedRevision: args.expectedRevision as number, remove: args.action === "remove", ...(typeof args.final === "boolean" ? { final: args.final } : {}) }, evidence => authorize(evidence, ctx.signal), stillCurrent, isOperator(ctx.sessionKey));
+          expectedRevision: args.expectedRevision as number, remove: args.action === "remove", ...(typeof args.final === "boolean" ? { final: args.final } : {}) }, evidence => authorize(evidence, ctx.signal), stillCurrent, operator, level.holds, level.elevated,
+          // An elevated change needs the same active elevation at publication (not merely "sudo now disabled").
+          { check: async () => { const now = await superadmin(ctx.sessionKey); return level.elevated ? now.elevated && now.elevation === level.elevation : now.holds; },
+            commit: () => !level.elevated || !!level.current?.() });
         // The operator keeps the last word: an override's notice is published with the change and delivered by the host.
         return JSON.stringify({ ...result.book, ...(result.overridden ? { operatorNotified: result.overridden.key } : {}) });
       },

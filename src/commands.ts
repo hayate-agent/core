@@ -59,6 +59,8 @@ export interface CommandContext {
   restart: () => Promise<void>;
   /** Pinned model/reasoning benchmarking; absent when the dispatcher is not enabled. */
   benchmark?: import("./benchmark/index.js").BenchmarkService;
+  /** Optional superadmin level (/sudo, TOTP). Absent or unconfigured: every admin holds superadmin authority. */
+  sudo?: { sessions: import("./sudo.js").SudoSessions; configured: () => Promise<boolean>; timezone?: string };
 }
 
 interface Command {
@@ -66,7 +68,34 @@ interface Command {
   aliases?: string[];
   help: string;
   admin?: boolean;
+  /** Core function: when superadmin authentication is configured, requires an active /sudo elevation. */
+  superadmin?: boolean;
   run: (args: string, input: Inbound, ctx: CommandContext) => Promise<string | void>;
+}
+
+/** Superadmin authority for this input: admin plus (no configured sudo, or an active /sudo in this conversation). */
+export async function holdsSuperadmin(ctx: Pick<CommandContext, "sudo" | "admins" | "openAdmin" | "harness">, input: Inbound): Promise<boolean> {
+  if (!isAdmin(ctx as CommandContext, input)) return false;
+  if (!ctx.sudo || !await ctx.sudo.configured()) return true;
+  // Elevation is bound to authentic channel ingress: never API, host or model-produced input.
+  return ctx.harness.isAcceptingChannelInput(input) && !!await ctx.sudo.sessions.elevated(input.sessionKey, sudoActor(input));
+}
+/** Superadmin authority of a RUNNING turn (tools, e.g. rule changes): its input must be an authentic
+ * operator channel message (not API, host, cron, child or continuation) whose sender holds an active
+ * /sudo in this conversation. Channel acceptance itself ended at ingress, so it is not re-checked. */
+export async function turnSuperadmin(input: Inbound | undefined, admins: string[], sudo: CommandContext["sudo"]): Promise<{ holds: boolean; elevated: boolean; elevation?: string; current?: () => boolean }> {
+  if (!input) return { holds: false, elevated: false };
+  if (!sudo || !await sudo.configured()) return { holds: true, elevated: false };
+  const authentic = input.source === "channel" && !input.continuationDepth && !/^(dispatch|subagent|cron):/.test(input.sessionKey) &&
+    (input.replyTo?.channel === "console" || !!input.sender && admins.includes(input.sender));
+  const actor = sudoActor(input);
+  const elevation = authentic && actor ? await sudo.sessions.elevation(input.sessionKey, actor) : undefined;
+  // `current` is synchronous for commit boundaries: the very same elevation, not ended or expired.
+  return { holds: !!elevation, elevated: !!elevation, ...(elevation ? { elevation, current: () => sudo.sessions.elevationSync(input.sessionKey, actor) === elevation } : {}) };
+}
+/** The console is one local actor; remote actors are their channel identity. */
+export function sudoActor(input: Inbound): string | undefined {
+  return input.replyTo?.channel === "console" ? "console:local" : input.sender ? `${input.replyTo?.channel ?? "?"}:${input.sender}` : undefined;
 }
 
 function globalArgument(args: string): string | undefined {
@@ -159,7 +188,7 @@ export const COMMANDS: Command[] = [
     run: (args, input, ctx) => languageCommand(args, input.sessionKey, ctx.language, isAdmin(ctx, input)) },
 
   {
-    name: "model-roles", admin: true, help: "Inspect or configure persistent model roles",
+    name: "model-roles", admin: true, superadmin: true, help: "Inspect or configure persistent model roles",
     run: async (args, input, ctx) => {
       // Unlike historical openAdmin commands, this surface is never public.
       if (input.source !== "channel" || !(input.replyTo?.channel === "console" || (!!input.sender && ctx.admins.includes(input.sender)))) return "⛔ authenticated admin only";
@@ -511,7 +540,30 @@ export const COMMANDS: Command[] = [
   {
     name: "whoami",
     help: "Show your command access",
-    run: async (_a, input, ctx) => `${input.sender ?? "unknown"}: ${isAdmin(ctx, input) ? "admin" : "user"}`,
+    run: async (_a, input, ctx) => `${input.sender ?? "unknown"}: ${isAdmin(ctx, input) ? await holdsSuperadmin(ctx, input) ? "superadmin" : "admin" : "user"}`,
+  },
+  {
+    name: "sudo",
+    aliases: ["superadmin"],
+    admin: true,
+    help: "Superadmin mode for 15 minutes in this conversation: /sudo <6-digit TOTP code> | off | status",
+    run: async (args, input, ctx) => {
+      const locale = resolveLanguage(ctx.language?.get(), { kind: "conversation", sessionKey: input.sessionKey, language: input.language });
+      const arg = args.trim(), actor = sudoActor(input);
+      if (!ctx.sudo || !await ctx.sudo.configured()) return message(locale, "sudo.unconfigured");
+      // Only authentic operator channel input can elevate; the model cannot author such input.
+      if (!ctx.harness.isAcceptingChannelInput(input) || !actor) return message(locale, "sudo.channelOnly");
+      const time = (until: number) => new Date(until).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", ...(ctx.sudo?.timezone ? { timeZone: ctx.sudo.timezone } : {}) });
+      if (arg === "off") { ctx.sudo.sessions.end(input.sessionKey, actor); return message(locale, "sudo.ended"); }
+      if (!arg || arg === "status") {
+        const until = await ctx.sudo.sessions.elevated(input.sessionKey, actor);
+        return until ? message(locale, "sudo.active", { until: time(until) }) : message(locale, "sudo.inactive");
+      }
+      if (!/^\d{6}$/.test(arg)) return message(locale, "sudo.usage");
+      const result = await ctx.sudo.sessions.elevate(input.sessionKey, actor, arg);
+      if (result.ok) return message(locale, "sudo.active", { until: time(result.until) });
+      return result.reason === "locked" ? message(locale, "sudo.locked", { until: time(result.until ?? Date.now()) }) : message(locale, "sudo.invalid");
+    },
   },
   { name: "profile", help: "Show the active agent", run: async (_a, _i, ctx) => `agent: ${ctx.agent}` },
   {
@@ -588,7 +640,7 @@ export const COMMANDS: Command[] = [
   {
     name: "yolo",
     help: "on|off|status (default: status): skip manual tool approvals; does not bypass permissions or review",
-    admin: true,
+    admin: true, superadmin: true,
     run: async (args, _i, ctx) => {
       const mode = args.trim();
       if (mode && !["on", "off", "status"].includes(mode)) return "usage: /yolo on|off|status";
@@ -600,7 +652,7 @@ export const COMMANDS: Command[] = [
   {
     name: "approvals",
     help: "Tool approval details: off|manual [tool...] (same state as /yolo, not a separate mode)",
-    admin: true,
+    admin: true, superadmin: true,
     run: async (args, _i, ctx) => {
       const [mode, ...tools] = args.trim().split(/\s+/).filter(Boolean);
       if (!mode) return `approvals: ${ctx.approvals.mode}${ctx.approvals.tools.length ? ` (${ctx.approvals.tools.join(", ")})` : ""}`;
@@ -634,7 +686,7 @@ export const COMMANDS: Command[] = [
     name: "restart",
     aliases: ["reload"],
     help: "Fence new input, checkpoint work and restart within lifecycle.restartTimeoutSeconds (default 60s)",
-    admin: true,
+    admin: true, superadmin: true,
     run: async (_a, input, ctx) => {
       reply(ctx, input, message(resolveLanguage(ctx.language?.get(), { kind: "system" }), "lifecycle.restarting"));
       await ctx.restart();
@@ -652,7 +704,7 @@ export const COMMANDS: Command[] = [
   },
   {
     name: "update",
-    admin: true,
+    admin: true, superadmin: true,
     help: "Check and install updates; check downloads only; install activates a prepared update; status | apply [skills|cron|all]",
     run: async (args, _input, ctx) => {
       const [action = "update", target = "all", ...extra] = args.trim().split(/\s+/).filter(Boolean);
@@ -676,7 +728,7 @@ export const COMMANDS: Command[] = [
   {
     name: "reload-models",
     aliases: ["reload_models"],
-    admin: true,
+    admin: true, superadmin: true,
     help: "Reload provider/model configuration; preserve model choices and update idle sessions at their next turn",
     run: async (_a, _i, ctx) => {
       if (!ctx.harness.runtime.reloadModels) throw Error("This runtime does not support model catalog reload");
@@ -687,7 +739,7 @@ export const COMMANDS: Command[] = [
   },
   {
     name: "mcp",
-    admin: true,
+    admin: true, superadmin: true,
     help: "Manage MCP servers, connections, tools and OAuth: /mcp help",
     run: async (args, input, ctx) => {
       const locale = resolveLanguage(ctx.language?.get(), { kind: "system" });
@@ -857,6 +909,7 @@ export function installCommands(ctx: CommandContext): void {
     }
     let out: string | void;
     if (cmd.admin && !isAdmin(ctx, input)) out = message(resolveLanguage(ctx.language?.get(), { kind: "system" }), "command.adminOnly");
+    else if (cmd.superadmin && !await holdsSuperadmin(ctx, input)) out = message(resolveLanguage(ctx.language?.get(), { kind: "system" }), "sudo.required", { command: cmd.name });
     else {
       try {
         out = await cmd.run(parsed.args, input, ctx);
