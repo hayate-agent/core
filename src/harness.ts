@@ -32,6 +32,7 @@ import { childDeniedTools, CHILD_OUTCOME_CONTRACT } from "./child-tools.js";
 import { resolveCompletionContext } from "./completion-context.js";
 
 import { accountRepetition, repetitions } from "./repetition-budget.js";
+import { boundedEvidence } from "./completion-budget.js";
 
 export { approvalPreview };
 const CRON_BINDING_YIELD = Symbol("cron binding save deferred before prompt");
@@ -684,7 +685,7 @@ export class Harness {
     if (!validCronCheckpoint(candidate)) throw Error("Invalid bounded cron checkpoint");
     this.cronCheckpoints.set(input, structuredClone(candidate));
   }
-  private readonly taskToolEvidence = new WeakMap<Inbound, Array<{ name: string; error: boolean; result?: string }>>();
+  private readonly taskToolEvidence = new WeakMap<Inbound, Array<{ name: string; error: boolean; result?: string; omitted?: true }>>();
   taskPlanEvidence(key: string): unknown {
     const input = this.sessions.get(key)?.current;
     return input ? { tools: this.taskToolEvidence.get(input) ?? [],
@@ -4150,7 +4151,7 @@ export class Harness {
     let telemetryEvents = 0;
     let telemetryTools = 0;
     let memoryTools = 0;
-    const progressTools: Array<{ name: string; error: boolean; result?: string }> = [];
+    const progressTools: Array<{ name: string; error: boolean; result?: string; omitted?: true }> = [];
     this.taskToolEvidence.set(input, progressTools);
     let progressBytes = 0;
     const workReceipts = createHash('sha256');
@@ -4179,11 +4180,17 @@ export class Harness {
               this.cronTools.set(input, tools);
             }
             memoryTools++;
-            if (progressTools.length < 20 && progressBytes < 12000) {
-              let result: string | undefined;
-              try { result = event.detail?.slice(0, Math.min(1000, 12000 - progressBytes)); } catch { /* absent evidence */ }
-              progressBytes += result?.length ?? 0;
-              progressTools.push({ name: event.name.slice(0, 100), error: !!event.error, ...(result ? { result } : {}) });
+            // Newest evidence wins: a final readback must not be crowded out by earlier probes,
+            // and a long result keeps its tail (head + tail, explicit omission marker).
+            let result: string | undefined;
+            try { result = event.evidence ?? event.detail; } catch { /* absent evidence */ }
+            if (result && result.length > 4000) result = boundedEvidence(result, 4000);
+            progressTools.push({ name: event.name.slice(0, 100), error: !!event.error, ...(result ? { result } : {}) });
+            progressBytes += result?.length ?? 0;
+            while (progressTools.length > 20) progressBytes -= progressTools.shift()!.result?.length ?? 0;
+            for (const old of progressTools) {
+              if (progressBytes <= 12000 || old === progressTools.at(-1)) break;
+              if (old.result) { progressBytes -= old.result.length; old.result = undefined; (old as { omitted?: true }).omitted = true; }
             }
           }
           if (!typingCh?.turnEvent || (input.waitRecheck && event.type === "text")) return;
@@ -4571,10 +4578,16 @@ export class Harness {
           const repeatedWait = reply === NO_REPLY && checkpoint?.state === "waiting" &&
             previous?.proposal === "waiting" && previous.verdict === "continue" &&
             pendingWorkTools === 0 && !plan.progress?.advanced;
-          const silentTerminal = reply === NO_REPLY && (!checkpoint || checkpoint.state === "completed" || checkpoint.state === "continue") && workTools === 0 && pendingWorkTools === 0;
+          // A silent re-read whose complete tool receipt equals one this task already produced
+          // (e.g. reading back the same record again) is no new work either: it shares the one
+          // admitted recheck instead of looping until the stagnation budget runs out.
+          const repeatedReceipt = workTools > 0 && receiptsComplete && !plan.progress?.advanced &&
+            !!currentTask?.repetition?.evidence.includes(`tool:${workReceipts.copy().digest('hex')}`);
+          const silentTerminal = reply === NO_REPLY && (!checkpoint || checkpoint.state === "completed" || checkpoint.state === "continue") &&
+            (workTools === 0 || repeatedReceipt) && pendingWorkTools === 0;
           if (repeatedWait) {
             input.continuation = checkpoint;
-          } else if (silentTerminal && previous?.silentCompletionRecheck === "admitted" && workTools === 0 && pendingWorkTools === 0) {
+          } else if (silentTerminal && previous?.silentCompletionRecheck === "admitted") {
             // The first independent recheck remains valid. A second silent
             // terminal result with no work must not start another identical
             // verification cycle, and is not proof the mandate is complete.

@@ -116,7 +116,7 @@ export interface Inbound {
       /** Budget fallback metadata: names of shortened/omitted sections; absent in a full render. */
       truncated?: string[] };
     /** Bounded untrusted tool observations for the independent assessor, never grants. */
-    tools?: Array<{ name: string; error: boolean; call?: string; result?: string }>;
+    tools?: Array<{ name: string; error: boolean; call?: string; result?: string; omitted?: true }>;
     recent: Array<{ role: "user" | "assistant"; text: string }>;
     tasks: Array<{ id: string; original: string; state: string; next?: string; wait?: { reason: string; deadline: number } }>;
   };
@@ -159,7 +159,9 @@ export type TurnEvent =
   /** Known host-local capacity wait; never evidence of provider/GPU progress. */
   | { type: "model_queue"; state: "waiting" | "admitted" | "cancelled" }
   | { type: "compaction"; state: "started" | "completed" | "failed" | "cancelled"; reason: "manual" | "threshold" | "overflow" }
-  | { type: "tool"; phase: "start" | "end"; name: string; callId?: string; error?: boolean; detail?: string; locale?: string }
+  | { type: "tool"; phase: "start" | "end"; name: string; callId?: string; error?: boolean; detail?: string; locale?: string;
+      /** End only: bounded head + tail of the untrusted text result with a host omission marker; assessor evidence, never authority. */
+      evidence?: string }
   /** Host-observed use, not proof of successful application; no content or paths. */
   | { type: "resource_usage"; resource: "skill" | "memory"; action: "loaded" | "recalled" | "created" | "updated"; name?: string; locale?: string }
   /** One assistant message finished; usage is for that message only. */
