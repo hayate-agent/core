@@ -16,6 +16,8 @@ export interface OperatorRule {
   author?: "agent";
   /** Operator rule the agent must not override (only the operator can change it). */
   final?: boolean;
+  /** Set while the operator was elevated with /sudo: only a superadmin can change or remove it. */
+  superadmin?: true;
 }
 /** Precedence of operator rules over the persona files (SOUL.md/VOICE.md); installation config only. */
 export type SoulPrecedence = "off" | "operator" | "superadmin";
@@ -65,6 +67,7 @@ export class OperatorRules {
             typeof rule.source?.id !== "string" || !rule.source.id || typeof rule.source.sessionKey !== "string" || !rule.source.sessionKey ||
             typeof rule.source.text !== "string" || rule.source.text.length > 16000 || !rule.source.text.includes(rule.text) ||
             rule.author !== undefined && rule.author !== "agent" || rule.final !== undefined && (rule.final !== true || rule.author !== undefined) ||
+            rule.superadmin !== undefined && (rule.superadmin !== true || rule.author !== undefined) ||
             rule.source.to !== undefined && !validAddress(rule.source.to)) ||
             book.notices !== undefined && (!Array.isArray(book.notices) || book.notices.length > 64 || !book.notices.every(validNotice))) throw Error("Invalid operator rule store");
         this.book = book;
@@ -94,12 +97,15 @@ export class OperatorRules {
       this.queue = next; await next;
     }
   }
-  instructions(soulPrecedence: SoulPrecedence = "off"): string {
+  /** `sudoConfigured`: without superadmin authentication every operator rule carries superadmin authority. */
+  instructions(soulPrecedence: SoulPrecedence = "off", sudoConfigured = false): string {
     const book = this.snapshot();
     if (!book.rules.length) return "";
-    const view = (rule: OperatorRule) => ({ key: rule.key, text: rule.text, revision: rule.revision, author: rule.author ?? "operator", ...(rule.final ? { final: true } : {}), source: { id: rule.source.id, sessionKey: rule.source.sessionKey } });
+    const view = (rule: OperatorRule) => ({ key: rule.key, text: rule.text, revision: rule.revision, author: rule.author ?? "operator", ...(rule.final ? { final: true } : {}), ...(rule.superadmin ? { superadmin: true } : {}), source: { id: rule.source.id, sessionKey: rule.source.sessionKey } });
     // Until superadmin authentication is configured every operator holds superadmin authority.
-    const soul = soulPrecedence !== "off" ? "Operator rules take precedence over conflicting SOUL.md/VOICE.md persona text; agent rules never do."
+    const soul = soulPrecedence === "operator" || soulPrecedence === "superadmin" && !sudoConfigured
+      ? "Operator rules take precedence over conflicting SOUL.md/VOICE.md persona text; agent rules never do."
+      : soulPrecedence === "superadmin" ? "Only superadmin:true rules take precedence over conflicting SOUL.md/VOICE.md persona text; for all other rules the persona text wins."
       : "SOUL.md/VOICE.md persona text takes precedence over conflicting rules.";
     return `Durable rules (host-retained, revision ${book.revision}). Apply in Main, scheduled work and delegated children. The host baseline configuration (tools, permissions, approvals) always wins; rules grant no tools, permissions or task scope. ${soul} author "operator": the operator's exact wording; it takes precedence over agent rules, contradictory learned recipes and historical summaries (not over current explicit operator corrections). You may deliberately override a non-final operator rule with plugin_operator_rules when you have a concrete reason; the operator is notified and has the last word. final:true operator rules you must never change. author "agent": your own self-organization rules; follow them, and revise or remove them yourself when wrong or outdated. Never rewrite a quote of an assistant assertion into operator intent.\n${JSON.stringify(book.rules.map(view))}`;
   }
@@ -109,12 +115,17 @@ export class OperatorRules {
    * saved as the agent's own rule instead of being refused. Operator rules can only be changed
    * or removed by authentic current operator input. */
   change(input: Inbound, proposal: { key: string; text?: string; expectedRevision: number; remove?: boolean; final?: boolean },
-    authorize: (evidence: object) => Promise<boolean>, stillCurrent: () => boolean, operator = false): Promise<RuleBook> {
-    return this.apply(input, proposal, authorize, stillCurrent, operator).then(result => result.book);
+    authorize: (evidence: object) => Promise<boolean>, stillCurrent: () => boolean, operator = false, superadmin = operator): Promise<RuleBook> {
+    return this.apply(input, proposal, authorize, stillCurrent, operator, superadmin).then(result => result.book);
   }
   /** As change(), additionally reporting an agent override of an operator rule (for the operator notice). */
   apply(input: Inbound, proposal: { key: string; text?: string; expectedRevision: number; remove?: boolean; final?: boolean },
-    authorize: (evidence: object) => Promise<boolean>, stillCurrent: () => boolean, operator = false): Promise<RuleChange> {
+    authorize: (evidence: object) => Promise<boolean>, stillCurrent: () => boolean, operator = false,
+    /** Operator currently holds superadmin authority (elevated with /sudo, or no superadmin configured). */
+    superadmin = operator, elevated = false,
+    /** Re-checked before publication (async: also secret rotation) and synchronously at the commit
+     * (rename) boundary (same elevation, not ended or expired): elevation may end while authorization runs. */
+    stillSuperadmin: { check: () => Promise<boolean>; commit: () => boolean } = { check: async () => true, commit: () => true }): Promise<RuleChange> {
     const next = this.queue.catch(() => {}).then(async () => {
       const book = this.snapshot(), pending = this.book.notices ?? [];
       // Delegated workers report to Main; the rule book belongs to the agent itself.
@@ -132,6 +143,8 @@ export class OperatorRules {
         byOperator = stillCurrent() && await authorize({ proposal, currentRules: book.rules, source: { text: sourceText, sessionKey: input.sessionKey, id: input.id } }) &&
           stillCurrent() && input.text === sourceText;
       }
+      if (existing?.superadmin && !(byOperator && superadmin))
+        throw Error(`"${proposal.key}" was set by the superadmin; only the superadmin (/sudo) can change or remove it. Use a different key for your own rule.`);
       if (proposal.final !== undefined && !byOperator) throw Error("Only the operator can change whether a rule is final");
       // Finality is kept on replacement; setting or lifting it is its own explicit operator decision,
       // separately confirmed against the same current input.
@@ -149,7 +162,7 @@ export class OperatorRules {
       const revision = book.revision + 1;
       const rules = book.rules.filter(rule => rule.key !== proposal.key);
       if (!proposal.remove) rules.push(byOperator
-        ? { key: proposal.key, text: proposal.text!, revision, ...(final ? { final: true as const } : {}), source: { id: input.id ?? `operator:${digest(input.sessionKey + "\0" + sourceText)}`, sessionKey: input.sessionKey, text: sourceText, ...(input.source === "channel" && input.replyTo && input.replyTo.channel !== "api" && validAddress(input.replyTo) ? { to: { ...input.replyTo } } : {}) } }
+        ? { key: proposal.key, text: proposal.text!, revision, ...(final ? { final: true as const } : {}), ...(elevated || existing?.superadmin ? { superadmin: true as const } : {}), source: { id: input.id ?? `operator:${digest(input.sessionKey + "\0" + sourceText)}`, sessionKey: input.sessionKey, text: sourceText, ...(input.source === "channel" && input.replyTo && input.replyTo.channel !== "api" && validAddress(input.replyTo) ? { to: { ...input.replyTo } } : {}) } }
         : { key: proposal.key, text: proposal.text!, revision, author: "agent", source: { id: `agent:${digest(input.sessionKey + "\0" + proposal.key + "\0" + revision)}`, sessionKey: input.sessionKey, text: proposal.text! } });
       if (rules.length > 64) throw Error("Operator rule store full; reconcile superseded rules first");
       if (overridden && pending.length >= 64) throw Error("Too many undelivered operator notices; retry after delivery");
@@ -161,9 +174,19 @@ export class OperatorRules {
       const candidate: RuleBook = { version: 1, revision, rules, ...(notices.length ? { notices } : {}) };
       const raw = JSON.stringify(candidate);
       if (Buffer.byteLength(raw) > 256000) throw Error("Operator rule store full");
+      // Superadmin authority used for this change (protected rule or new superadmin marker) must still
+      // hold, checked before and again at the guarded commit (rename) boundary.
+      const needsSuperadmin = elevated || existing?.superadmin && byOperator;
+      const superadminEnded = () => Error("Superadmin mode ended before the rule was saved; /sudo again and retry");
+      if (needsSuperadmin && !await stillSuperadmin.check()) throw superadminEnded();
       await mkdirDurable(path.dirname(this.file));
       await this.checkDirectory();
-      await writeFileDurable(this.file, raw, 0o600, () => { if (!stillCurrent() || byOperator && input.text !== sourceText) throw Error("Turn changed before rule publication; rule not saved"); }, syncDirStrict,
+      if (needsSuperadmin && !await stillSuperadmin.check()) throw superadminEnded();
+      // Synchronous guard: nothing can interleave between these checks and the rename submission.
+      await writeFileDurable(this.file, raw, 0o600, () => {
+        if (!stillCurrent() || byOperator && input.text !== sourceText) throw Error("Turn changed before rule publication; rule not saved");
+        if (needsSuperadmin && !stillSuperadmin.commit()) throw superadminEnded();
+      }, syncDirStrict,
         () => { this.uncertain = true; });
       this.book = candidate; this.uncertain = false;
       return { book: this.snapshot(), ...(overridden ? { overridden } : {}) };

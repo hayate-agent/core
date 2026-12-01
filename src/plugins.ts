@@ -42,6 +42,8 @@ export interface PluginMessage {
 
 export interface PluginChannel {
   readonly name: string;
+  /** See Channel.operatorSender: declare only for an authenticated operator surface. */
+  readonly operatorSender?: string;
   readonly messaging?: import("./types.js").ChannelMessaging;
   readonly conversationPolicy?: 1;
   /** Implements SendMeta.progressId resolution, ordered edits and final replacement. */
@@ -84,6 +86,7 @@ function wrapChannel(channel: PluginChannel): Channel {
       await deliver(input);
     }),
     ...(channel.messaging ? { messaging: channel.messaging } : {}),
+    ...(typeof channel.operatorSender === "string" && channel.operatorSender ? { operatorSender: channel.operatorSender } : {}),
     ...(channel.conversationPolicy === 1 ? { conversationPolicy: 1 as const } : {}),
     editableProgress: channel.editableProgress === true,
     ...(channel.progressEnabled ? { progressEnabled: () => channel.progressEnabled!() } : {}),
