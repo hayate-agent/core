@@ -185,3 +185,15 @@ test("finality is a separate explicit operator decision", async t => {
   await rules.change(input("Runbooks gehören nach Notion. Das ist final, das darfst du nicht ändern."), { key: "runbooks", text: "Runbooks gehören nach Notion.", expectedRevision: 0, final: true }, async () => true, () => true, true);
   assert.equal(rules.snapshot().rules[0].final, true);
 });
+test("finality survives replacement unless the operator explicitly lifts it", async t => {
+  const { rules } = await fixture(t);
+  await rules.change(input("Runbooks gehören nach Notion. Das ist final."), { key: "runbooks", text: "Runbooks gehören nach Notion.", expectedRevision: 0, final: true }, async () => true, () => true, true);
+  await rules.change(input("Runbooks gehören nach Notion, Bereich Ops."), { key: "runbooks", text: "Runbooks gehören nach Notion, Bereich Ops.", expectedRevision: 1 }, async (e: any) => e.decision === undefined, () => true, true);
+  assert.equal(rules.snapshot().rules[0].final, true, "reiterating keeps finality");
+  await assert.rejects(rules.change({ ...input("x"), continuationDepth: 1 }, { key: "runbooks", text: "Git", expectedRevision: 2 }, async () => true, () => true), /final operator rule/);
+  await assert.rejects(rules.change(input("Runbooks gehören nach Notion."), { key: "runbooks", text: "Runbooks gehören nach Notion.", expectedRevision: 2, final: false }, async (e: any) => e.decision !== "unfinal", () => true, true), /lift this rule's final status/);
+  assert.equal(rules.snapshot().rules[0].final, true);
+  await rules.change(input("Runbooks gehören nach Notion. Du darfst das wieder anpassen."), { key: "runbooks", text: "Runbooks gehören nach Notion.", expectedRevision: 2, final: false }, async () => true, () => true, true);
+  assert.equal(rules.snapshot().rules[0].final, undefined, "explicitly lifted");
+  await assert.rejects(rules.change({ ...input("x"), continuationDepth: 1 }, { key: "runbooks", text: "Git", expectedRevision: 3, final: false }, async () => true, () => true), /Only the operator/);
+});

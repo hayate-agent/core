@@ -132,10 +132,15 @@ export class OperatorRules {
         byOperator = stillCurrent() && await authorize({ proposal, currentRules: book.rules, source: { text: sourceText, sessionKey: input.sessionKey, id: input.id } }) &&
           stillCurrent() && input.text === sourceText;
       }
-      if (proposal.final && !byOperator) throw Error("Only the operator can mark a rule final");
-      // Finality is its own operator decision, separately confirmed against the same current input.
-      if (proposal.final && !(stillCurrent() && await authorize({ decision: "final", proposal, source: { text: sourceText, sessionKey: input.sessionKey, id: input.id } }) &&
-          stillCurrent() && input.text === sourceText)) throw Error("The operator did not explicitly make this rule final; save it without final");
+      if (proposal.final !== undefined && !byOperator) throw Error("Only the operator can change whether a rule is final");
+      // Finality is kept on replacement; setting or lifting it is its own explicit operator decision,
+      // separately confirmed against the same current input.
+      const final = proposal.remove ? false : proposal.final ?? existing?.final === true;
+      if (proposal.final !== undefined && proposal.final !== (existing?.final === true) &&
+          !(stillCurrent() && await authorize({ decision: proposal.final ? "final" : "unfinal", proposal, source: { text: sourceText, sessionKey: input.sessionKey, id: input.id } }) &&
+          stillCurrent() && input.text === sourceText))
+        throw Error(proposal.final ? "The operator did not explicitly make this rule final; save it without final"
+          : "The operator did not explicitly lift this rule's final status; omit final to keep it");
       if (existing?.final && !byOperator)
         throw Error(`"${proposal.key}" is a final operator rule; only the operator can change or remove it. Use a different key for your own rule.`);
       if (proposal.remove && !existing) throw Error("Unknown rule");
@@ -144,7 +149,7 @@ export class OperatorRules {
       const revision = book.revision + 1;
       const rules = book.rules.filter(rule => rule.key !== proposal.key);
       if (!proposal.remove) rules.push(byOperator
-        ? { key: proposal.key, text: proposal.text!, revision, ...(proposal.final ? { final: true as const } : {}), source: { id: input.id ?? `operator:${digest(input.sessionKey + "\0" + sourceText)}`, sessionKey: input.sessionKey, text: sourceText, ...(input.replyTo && validAddress(input.replyTo) ? { to: { ...input.replyTo } } : {}) } }
+        ? { key: proposal.key, text: proposal.text!, revision, ...(final ? { final: true as const } : {}), source: { id: input.id ?? `operator:${digest(input.sessionKey + "\0" + sourceText)}`, sessionKey: input.sessionKey, text: sourceText, ...(input.replyTo && validAddress(input.replyTo) ? { to: { ...input.replyTo } } : {}) } }
         : { key: proposal.key, text: proposal.text!, revision, author: "agent", source: { id: `agent:${digest(input.sessionKey + "\0" + proposal.key + "\0" + revision)}`, sessionKey: input.sessionKey, text: proposal.text! } });
       if (rules.length > 64) throw Error("Operator rule store full; reconcile superseded rules first");
       if (overridden && pending.length >= 64) throw Error("Too many undelivered operator notices; retry after delivery");
