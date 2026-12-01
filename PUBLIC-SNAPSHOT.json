@@ -1,5 +1,5 @@
 {
-  "contentDigest": "e36888f0aae47ab6507abffa9148f63bd1ecc909c0ee94fbf9b55b2cbc032976",
+  "contentDigest": "2aa115314a5fd545c09b14fdcb96c85853f04057bf1b2c07bc2db3e1af948895",
   "files": [
     {
       "mode": "100644",
@@ -539,7 +539,7 @@
     {
       "mode": "100644",
       "path": "plugins.lock.json",
-      "sha256": "27d3f8891e8bf5bb5510709cf2767e4c6ece78337f02dac79c08cbba76c1d1d2"
+      "sha256": "110bbe2b71e6d22db36c503aa812a5a14a9f655f331e797af3d7ab4933e48bbe"
     },
     {
       "mode": "100644",
@@ -1359,7 +1359,7 @@
     {
       "mode": "100644",
       "path": "src/runtime/pi.ts",
-      "sha256": "5a62943f76da2880ce56e93fbacce5991d53cf6a15680913b92b93ab58d77001"
+      "sha256": "1de795974e973bc808eb52ae15cea9bf6ae6710e63b5d17b24377948131723e2"
     },
     {
       "mode": "100644",
@@ -2094,7 +2094,7 @@
     {
       "mode": "100644",
       "path": "test/completion-tool-evidence.test.ts",
-      "sha256": "3d437bbcb963ab3c798388075d30f68b6009b89687bdbe614129b2dd97bbbb1b"
+      "sha256": "0e80d885e7611f8c187785bbf3270ed2ee3092721f8f12ea36ddb30fdeba7378"
     },
     {
       "mode": "100644",
@@ -4958,7 +4958,7 @@
     }
   ],
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
-  "pluginSHA": "3bb06a14d057ae3756482aea07ba5d8677af0847",
+  "pluginSHA": "911c5717610042d2617374e006afd183e80e1cf9",
   "schema": 1,
-  "sourceSHA": "194b7c22c67fe72af9043c1796648dc3cfc007f1"
+  "sourceSHA": "906109229cb6c345de4c924541b63882b3452a2e"
 }
