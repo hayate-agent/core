@@ -310,8 +310,8 @@ export class RunRegistry {
   subscribe(runId: string, lastSeq: number, listener: Listener): { replay: RunEvent[]; truncated?: number; closed: boolean; unsubscribe: () => void } {
     const r = this.runs.get(runId);
     const live = this.live.get(runId);
-    if (r && !live && TERMINAL.has(r.status)) {
-      // Finished before a restart: no buffer, but the terminal event is rebuilt from the record.
+    if (r && (!live || live.events.length === 0) && TERMINAL.has(r.status)) {
+      // After restart or with zero replay capacity, rebuild the terminal event from the record.
       const seq = r.seq - 1;
       const terminal: RunEvent = { seq, data: { event: `run.${r.status}`, run_id: r.run_id, timestamp: r.updated_at, ...this.result(r) } };
       return { replay: seq > lastSeq ? [terminal] : [], truncated: seq > lastSeq + 1 ? seq : undefined, closed: true, unsubscribe: () => {} };
