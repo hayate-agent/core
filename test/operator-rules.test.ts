@@ -120,6 +120,8 @@ test("an override notice is published atomically with the change, goes to the ru
   await operatorRulesPlugin(harness, rules, () => false, async () => false).activate({ registerTool: (value: unknown) => { tool = value; } } as any);
   const out = JSON.parse(await tool.execute({ action: "set", key: "runbooks", text: "Runbooks go to Git", expectedRevision: 1 }, { sessionKey: "cron:nightly" }));
   assert.equal(out.operatorNotified, "runbooks");
+  assert.equal(Object.keys(out)[0], "changed", "the persisted change leads the result, ahead of a long rule book");
+  assert.deepEqual([out.changed.key, out.changed.text], ["runbooks", "Runbooks go to Git"]);
   assert.equal(out.notices, undefined, "pending notices are host state, not model output");
   // Crash after the change: the notice is already durable with it.
   const reopened = new OperatorRules(home); await reopened.load();

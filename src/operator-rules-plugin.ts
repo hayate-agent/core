@@ -31,7 +31,10 @@ export function operatorRulesPlugin(harness: Harness, rules: OperatorRules,
             // agent cannot run `sudo setup` (local interactive terminal only).
             commit: () => level.current ? level.current() : !level.elevated });
         // The operator keeps the last word: an override's notice is published with the change and delivered by the host.
-        return JSON.stringify({ ...result.book, ...(result.overridden ? { operatorNotified: result.overridden.key } : {}) });
+        // The persisted rule comes first: a long book must not push the readback of this change out of bounded evidence.
+        const saved = result.book.rules.find(rule => rule.key === args.key);
+        return JSON.stringify({ changed: args.action === "remove" ? { key: args.key, removed: !saved } : saved ?? { key: args.key, missing: true },
+          ...result.book, ...(result.overridden ? { operatorNotified: result.overridden.key } : {}) });
       },
     });
   } };

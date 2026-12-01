@@ -5,6 +5,7 @@ import { createBoundedReadTool } from "./bounded-read.js";
 import { boundedReadDetails, isBoundedReadResult } from "../bounded-read-result.js";
 import { checkpointNativeSession } from "./native-session-checkpoint.js";
 import { HANDOVER_SEED_BYTES } from "../recovery-evidence.js";
+import { boundedEvidence } from "../completion-budget.js";
 import { executionMetadata } from "../builtin-plugins/execution-metadata.js";
 /**
  * PI runtime adapter. The only module that imports the PI SDK.
@@ -202,8 +203,60 @@ function toolDetail(value: unknown): string {
   try { return JSON.stringify(visit(value, 0))?.slice(0, 2000) ?? ""; } catch { return "[unavailable]"; }
 }
 
-function withDetail<T extends object>(event: T, value: unknown): T {
+const own = (value: unknown, key: string | number): unknown => {
+  if (!value || typeof value !== "object") return undefined;
+  const descriptor = Object.getOwnPropertyDescriptor(value, key);
+  return descriptor && "value" in descriptor ? descriptor.value : undefined;
+};
+/** The text content of a tool result (own data properties only, never getters), bounded as head + tail. */
+export function toolEvidence(value: unknown, limit = 4000): string | undefined {
+  const content = typeof value === "string" ? value : own(value, "content");
+  const parts: string[] = [];
+  if (typeof content === "string") parts.push(content);
+  else if (Array.isArray(content)) for (let i = 0; i < Math.min(content.length, 32); i++) {
+    const block = own(content, i), text = own(block, "text");
+    if (own(block, "type") === "text" && typeof text === "string") parts.push(text);
+  }
+  return parts.length ? boundedEvidence(parts.join("\n"), limit) : undefined;
+}
+
+/** Exact digest of complete tool arguments or result (own data properties only, never getters or
+ * truncation). Undefined when not provably complete: accessors, cycles or size/depth bounds. */
+export function exactToolDigest(value: unknown): string | undefined {
+  const hash = createHash("sha256");
+  let nodes = 0;
+  const seen = new Set<object>();
+  const visit = (v: unknown, depth: number): boolean => {
+    if (++nodes > 200_000 || depth > 32) return false;
+    if (v === undefined) { hash.update("u"); return true; }
+    if (typeof v === "number" && !Number.isFinite(v)) return false;
+    if (v === null || typeof v === "boolean" || typeof v === "number" || typeof v === "string") { hash.update(JSON.stringify(v) ?? "n"); hash.update("\0"); return true; }
+    if (typeof v !== "object" || seen.has(v)) return false;
+    // Plain JSON data only: Map/Set/Date/Buffer/class state is invisible to own keys and fails closed.
+    const proto = Object.getPrototypeOf(v);
+    if (!Array.isArray(v) && proto !== Object.prototype && proto !== null) return false;
+    if (Array.isArray(v) && proto !== Array.prototype) return false;
+    seen.add(v);
+    const keys = Array.isArray(v) ? [...v.keys()].map(String) : Object.keys(v).sort();
+    // Every own property must be a hashed key: no symbols, hidden (non-enumerable) or extra array properties.
+    if (Object.getOwnPropertySymbols(v).length || Object.getOwnPropertyNames(v).length !== keys.length + (Array.isArray(v) ? 1 : 0)) return false;
+    hash.update(Array.isArray(v) ? `[${keys.length}` : `{${keys.length}`);
+    for (const key of keys) {
+      const descriptor = Object.getOwnPropertyDescriptor(v, key);
+      if (!descriptor || !("value" in descriptor)) return false;
+      hash.update(JSON.stringify(key)); if (!visit(descriptor.value, depth + 1)) return false;
+    }
+    seen.delete(v);
+    return true;
+  };
+  try { return visit(value, 0) ? hash.digest("hex") : undefined; } catch { return undefined; }
+}
+
+function withDetail<T extends object>(event: T, value: unknown, evidence = false): T {
   if (value !== undefined) Object.defineProperty(event, "detail", { enumerable: true, get: () => toolDetail(value) });
+  if (evidence && value !== undefined) Object.defineProperty(event, "evidence", { enumerable: false, get: () => toolEvidence(value) });
+  let fingerprint: string | undefined | null = null;
+  Object.defineProperty(event, "fingerprint", { enumerable: false, get: () => fingerprint === null ? fingerprint = exactToolDigest(value) : fingerprint });
   return event;
 }
 
@@ -232,7 +285,7 @@ export function toTurnEvent(event: AgentSessionEvent): TurnEvent | undefined {
   }
   if (event.type === "tool_execution_start") return withDetail({ type: "tool", phase: "start", name: event.toolName, ...(event.toolCallId ? { callId: event.toolCallId } : {}) } as const, event.args);
   if (event.type === "tool_execution_end") {
-    return withDetail({ type: "tool", phase: "end", name: event.toolName, ...(event.toolCallId ? { callId: event.toolCallId } : {}), ...(event.isError ? { error: true } : {}) } as const, event.result);
+    return withDetail({ type: "tool", phase: "end", name: event.toolName, ...(event.toolCallId ? { callId: event.toolCallId } : {}), ...(event.isError ? { error: true } : {}) } as const, event.result, true);
   }
   if (event.type === "message_end" && event.message.role === "assistant") {
     const m = event.message;
