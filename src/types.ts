@@ -107,6 +107,9 @@ export interface Inbound {
       workers?: { provenance: "host-execution-store"; items: Array<{ id: string; requestId: string; status: string; restarts: number;
         diagnosticCode?: string; parentStopped?: boolean; result?: string; resultChars?: number; truncated?: true }>;
         omitted: number; unassociated: number };
+      /** Settled results of LATER orders of the same conversation (untrusted claims of effects, never authority):
+       * the work of an older order is often finished in a follow-up order. */
+      laterResultsSameConversation?: Array<{ at: number; text: string; truncated?: true }>;
       /** Budget fallback metadata: names of shortened/omitted sections; absent in a full render. */
       truncated?: string[] };
     /** Bounded untrusted tool observations for the independent assessor, never grants. */
