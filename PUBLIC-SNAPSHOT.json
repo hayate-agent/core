@@ -1,5 +1,5 @@
 {
-  "contentDigest": "27040a9efa3920f18dbc0a45531ccd6e0bbe7405b9e93bab83c7a330ae886257",
+  "contentDigest": "51d52c2ee0b4eece2895bd0fa31e854c1bb2e0c9d8992fa837e7881f802f9488",
   "files": [
     {
       "mode": "100644",
@@ -669,7 +669,7 @@
     {
       "mode": "100644",
       "path": "src/benchmark/report.ts",
-      "sha256": "5da48dc2b6781588b7056a2c6e8e88d6acfd3ea57b8e6c97910f5dca7abbeb10"
+      "sha256": "e168a65015e8697769fc9520786fb2264a227d73218424214a6e3340a5c1c604"
     },
     {
       "mode": "100644",
@@ -679,7 +679,7 @@
     {
       "mode": "100644",
       "path": "src/benchmark/suite.ts",
-      "sha256": "53bac627cfd8089c4a881930a735aeb178405a7a7ac8e16feefc8bc363179068"
+      "sha256": "d61bd236d6bd86858fe0a5b3bb629a74cc6cae595042c0e7c019d3eba4db30ee"
     },
     {
       "mode": "100644",
@@ -1763,6 +1763,11 @@
     },
     {
       "mode": "100644",
+      "path": "test/benchmark-content-unicode.test.ts",
+      "sha256": "2546db3123b32de4efca69012531888d0aeb83bf2f7b2d6ad363042fdbda1dbb"
+    },
+    {
+      "mode": "100644",
       "path": "test/benchmark-epoch.test.ts",
       "sha256": "ee695cdd759cc9c873ba29cda3452e44b530a70b3cea9c96d381909d319303e3"
     },
@@ -1780,6 +1785,11 @@
       "mode": "100644",
       "path": "test/benchmark-metrics.test.ts",
       "sha256": "bc209ee79424c5bb2f074cace755b6362ddb306e966be6f0c0a0ced5a13be3fc"
+    },
+    {
+      "mode": "100644",
+      "path": "test/benchmark-model-column.test.ts",
+      "sha256": "5ecb12284e2a7f543d3d68125d0472f8b0732ed6e9b7b4976b70de071efb62c7"
     },
     {
       "mode": "100644",
@@ -4910,5 +4920,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "569b82731b99dd4f071211a14c169feaa94408e9",
   "schema": 1,
-  "sourceSHA": "12210cab5afa9c7f51d7589932983fc8939ffaba"
+  "sourceSHA": "c7f51f9d3e4eb2e96356e3343d790737bbceb321"
 }

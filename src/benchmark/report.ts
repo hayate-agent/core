@@ -102,7 +102,9 @@ function row(summary: BenchmarkLevelSummary): string {
     summary.timedOutRuns ? `timeout:${summary.timedOutRuns}` : "",
     summary.attempts > summary.runs ? `restarts:${summary.attempts - summary.runs}` : "",
   ].filter(Boolean).join(" ");
-  return `| ${summary.thinking.padEnd(6)} | ${String(summary.runs).padStart(3)} | ${String(summary.verified).padStart(3)} `
+  const model = summary.model.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/\\/g, "&#92;").replace(/\|/g, "&#124;").replace(/[\r\n]/g, " ");
+  return `| ${model} | ${summary.thinking.padEnd(6)} | ${String(summary.runs).padStart(3)} | ${String(summary.verified).padStart(3)} `
     + `| ${String(summary.turnsMedian).padStart(4)} | ${String(summary.outputTokensMedian).padStart(7)} `
     + `| ${String(summary.reasoningCharsMedian).padStart(8)} | ${String(summary.modelTimeMedianMs).padStart(8)} `
     + `| ${String(summary.modelTimeP95Ms).padStart(8)} | ${String(summary.wallMedianMs).padStart(8)} | ${flags || "ok"} |`;
@@ -133,8 +135,8 @@ export function renderBenchmarkReport(records: BenchmarkRunRecord[], current?: B
     const cases = new Set(record.outcomes.map(outcome => outcome.caseId));
     lines.push(`### ${record.suite} — ${record.id}`);
     lines.push(`Epoch ${record.epoch.revision}${record.epoch.version ? ` (${record.epoch.version})` : ""}, models ${record.epoch.modelsFingerprint}, settings ${record.epoch.settingsFingerprint}`);
-    lines.push(`| Level | Runs | OK | Turns | Out-Tok | Denk-Zchn | Modell-ms | p95-ms | Wall-ms | Hinweis |`);
-    lines.push(`|---|---|---|---|---|---|---|---|---|---|`);
+    lines.push(`| Model | Level | Runs | OK | Turns | Out-Tok | Denk-Zchn | Modell-ms | p95-ms | Wall-ms | Hinweis |`);
+    lines.push(`|---|---|---|---|---|---|---|---|---|---|---|`);
     for (const summary of summaries) lines.push(row(summary));
     const unverified = record.outcomes.filter(outcome => !outcome.verified);
     if (unverified.length) {

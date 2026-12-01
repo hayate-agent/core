@@ -47,6 +47,13 @@ function text(value: unknown, field: string, max: number): string {
   return value;
 }
 
+/** UTF-8 materialisation must not silently replace unpaired UTF-16 surrogates. */
+function fixtureContents(value: unknown, id: string): string {
+  const contents = typeof value === "string" ? value : "";
+  if (/[\uD800-\uDFFF]/u.test(contents)) throw Error(`Invalid benchmark contents of ${id}: unpaired surrogate`);
+  return contents;
+}
+
 /** Fixtures are materialised below the run directory; absolute or escaping paths are rejected. */
 function relativePath(value: unknown, id: string): string {
   const path = text(value, `fixture path of ${id}`, 400).replace(/\\/g, "/");
@@ -89,7 +96,7 @@ export function parseBenchmarkSuite(value: unknown): BenchmarkSuite {
       if (!file || typeof file !== "object" || Array.isArray(file)) throw Error(`Invalid benchmark fixture of ${id}`);
       const record = file as Record<string, unknown>;
       if (Object.keys(record).some(key => !["path", "contents"].includes(key))) throw Error(`Invalid benchmark fixture of ${id}: unknown setting`);
-      return { path: relativePath(record.path, id), contents: typeof record.contents === "string" ? record.contents : "" };
+      return { path: relativePath(record.path, id), contents: fixtureContents(record.contents, id) };
     });
     const paths = fixtures.map(file => file.path);
     const pathSet = new Set(paths);
@@ -112,7 +119,7 @@ export function parseBenchmarkSuite(value: unknown): BenchmarkSuite {
         if (!file || typeof file !== "object" || Array.isArray(file)) throw Error(`Invalid benchmark reference solution file of ${id}`);
         const record = file as Record<string, unknown>;
         if (Object.keys(record).some(key => !(["path", "contents"] as string[]).includes(key))) throw Error(`Invalid benchmark reference solution of ${id}: unknown setting`);
-        return { path: relativePath(record.path, id), contents: typeof record.contents === "string" ? record.contents : "" };
+        return { path: relativePath(record.path, id), contents: fixtureContents(record.contents, id) };
       });
       const refPaths = referenceSolution.map(file => file.path);
       if (new Set(refPaths).size !== refPaths.length) throw Error(`Duplicate benchmark reference solution file of ${id}`);
