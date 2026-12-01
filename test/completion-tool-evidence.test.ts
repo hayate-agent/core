@@ -82,6 +82,9 @@ test("exact tool digests are complete, order-independent and fail closed on acce
   assert.equal(exactToolDigest({ a: 1, b: "x" }), exactToolDigest({ b: "x", a: 1 }));
   assert.notEqual(exactToolDigest({ t: `${"z".repeat(5000)}1` }), exactToolDigest({ t: `${"z".repeat(5000)}2` }));
   assert.equal(exactToolDigest({ get secret() { return 1; } }), undefined);
+  for (const opaque of [new Map([["a", 1]]), new Date(0), Buffer.from("x"), new (class State { private v = 1; })()])
+    assert.equal(exactToolDigest({ r: opaque }), undefined, "non-plain state is not provably identical");
+  assert.ok(exactToolDigest(Object.assign(Object.create(null), { a: [1, { b: null }] })));
   const cyclic: any = {}; cyclic.self = cyclic;
   assert.equal(exactToolDigest(cyclic), undefined);
   const event = toTurnEvent({ type: "tool_execution_end", toolName: "x", result: { a: 1 }, isError: false } as any)!;

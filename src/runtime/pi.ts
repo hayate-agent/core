@@ -231,6 +231,10 @@ export function exactToolDigest(value: unknown): string | undefined {
     if (v === undefined) { hash.update("u"); return true; }
     if (v === null || typeof v === "boolean" || typeof v === "number" || typeof v === "string") { hash.update(JSON.stringify(v) ?? "n"); hash.update("\0"); return true; }
     if (typeof v !== "object" || seen.has(v)) return false;
+    // Plain JSON data only: Map/Set/Date/Buffer/class state is invisible to own keys and fails closed.
+    const proto = Object.getPrototypeOf(v);
+    if (!Array.isArray(v) && proto !== Object.prototype && proto !== null) return false;
+    if (Array.isArray(v) && proto !== Array.prototype) return false;
     seen.add(v);
     const keys = Array.isArray(v) ? [...v.keys()].map(String) : Object.keys(v).sort();
     hash.update(Array.isArray(v) ? `[${keys.length}` : `{${keys.length}`);
