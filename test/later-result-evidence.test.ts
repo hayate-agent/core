@@ -100,3 +100,45 @@ test("a silently exhausted completion recheck of an open order asks the operator
     assert.equal(again.sent.length, 0, "no second notice after restart");
   } finally { await restored.stop(1000); }
 });
+
+for (const verdict of ["completed", "continue"] as const) test(`a pre-fix silent stall gets one read-only closure reassessment (${verdict})`, async t => {
+  const executionStore = await store(t);
+  let turns = 0, now = 1_000_000;
+  const seen: Inbound[] = [];
+  const h = new Harness({ runtime: new FakeRuntime(() => { turns++; return "work"; }), executionStore, taskLifecycle: { enabled: true }, now: () => now,
+    completionCheck: async input => { seen.push(structuredClone(input)); return verdict === "completed" ? { state: "completed" } : { state: "continue", next: "Inspect the PROD log again" }; } });
+  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const older = await executionStore.enrollTask("mem:room1", "older", "MACHEN!", "older", "operator");
+  const later = await executionStore.enrollTask("mem:room1", "later", "Nicht geprüft: PROD-Log", "later", "operator");
+  const anchor = (id: string, task: string) => ({ id, task, receivedAt: 1, replyTo: ROOM });
+  h.restoreSessions([{ key: "mem:room1", replyTo: ROOM, tasks: [
+    { id: "older", taskRef: older, original: "MACHEN!", state: "blocked", depth: 4, recoveryEnrollment: "current", explicitBlocked: false,
+      termination: "productive_budget_exhausted", budgetAttentionId: "task-budget:x", next: "Inspect the PROD log",
+      repetition: { version: 1, repetitions: 20, attempts: 0, evidence: [] },
+      supervisorDecision: { proposal: "completed", verdict: "blocked", silentCompletionRecheck: "exhausted" },
+      completionObservations: [{ id: "task:older:prior", role: "assistant", text: "Release-117 ist auf PROD ausgerollt.", source: "archive" },
+        { id: "foreign", role: "assistant", text: "FOREIGN sibling reply of unproven ownership", source: "archive" },
+        { id: "r2", role: "assistant", text: "NO_REPLY", source: "archive" }],
+      anchor: anchor("older", "MACHEN!") },
+    { id: "later", taskRef: later, original: "Nicht geprüft: PROD-Log", state: "completed", depth: 0, recoveryEnrollment: "current",
+      lastReply: "PROD verarbeitet wieder Mails (20:24:57 processed email).", anchor: anchor("later", "Nicht geprüft: PROD-Log") }] }] as never);
+  await h.recoverTasks();
+  for (let i = 0; i < 12; i++) { now += 3_700_000; await h.tick(); await h.drained(); }
+  const task = h["tasks"](h.sessions.get("mem:room1")!).find((item: { id: string }) => item.id === "older")!;
+  assert.equal(turns, 0, "closure reassessment is read-only: never a work turn");
+  assert.ok(seen.length >= 1);
+  assert.match(JSON.stringify(seen[0]!.completionContext?.retained?.laterResultsSameConversation), /processed email/);
+  assert.equal(seen[0]!.completionContext?.retained?.priorReply, "Release-117 ist auf PROD ausgerollt.", "only the order's own provable result is restored");
+  if (verdict === "completed") {
+    assert.equal(executionStore.taskIsOpen(older), false, "evidenced order closes");
+    assert.equal(task.state, "completed");
+  } else {
+    assert.ok(executionStore.taskIsOpen(older));
+    assert.equal(task.state, "blocked");
+    assert.ok(seen.length <= 3, `bounded (${seen.length})`);
+    assert.equal(channel.sent.filter(m => m.text.includes("/orders done")).length, 1, JSON.stringify(channel.texts()));
+  }
+  const reassessments = seen.length;
+  await h.recoverTasks(); for (let i = 0; i < 3; i++) { now += 3_700_000; await h.tick(); await h.drained(); }
+  assert.equal(seen.length, reassessments, "once per order generation");
+});

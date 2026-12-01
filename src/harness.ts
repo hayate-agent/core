@@ -1565,6 +1565,18 @@ export class Harness {
     return kept.length ? { laterResultsSameConversation: kept } : {};
   }
 
+  /** The order's own last substantive result (its NO_REPLY rechecks clear lastReply): the
+   * retained result a closure reassessment judges. Untrusted evidence, never authority. */
+  private retainLastResult(task: DurableTask): void {
+    if (task.lastReply?.trim() && task.lastReply !== NO_REPLY) return;
+    // Ownership must be provable: only the host-created `task:<id>:prior` entries carry THIS
+    // order's own lastReply; other observations may stem from conversation-wide context.
+    const own = `task:${task.id}:prior`;
+    const last = [...task.completionObservations ?? []].reverse().find(entry => entry.id === own && entry.role === "assistant" && !entry.truncated &&
+      entry.text.trim() && entry.text.trim() !== NO_REPLY && entry.text.length <= 8000);
+    if (last) task.lastReply = last.text;
+  }
+
   private laterOperatorEvidence(key: string, ref: TaskRef, input?: Inbound): { laterOperatorMessagesSameConversation?: Array<{ at: number; text: string; truncated?: true }> } {
     if (!this.opts.taskLifecycle?.enabled) return {};
     if (input) this.operatorSnapshot.set(input, this.opts.executionStore?.operatorMark(key) ?? "");
@@ -2813,6 +2825,22 @@ export class Harness {
       for (const task of this.tasks(s)) if (task.closureOnly && task.evidenceStalled && task.evidencePolicy !== EVIDENCE_POLICY && this.rearmStalled(task)) {
         task.evidencePolicy = EVIDENCE_POLICY; if (task.taskRef) task.evidenceQuestion = task.taskRef.generation; s.unsaved = true;
       }
+      // Pre-fix silent stalls: an open order parked as "could not make progress" only because its
+      // Main twice had nothing left to do (silent completion recheck exhausted). The assessor
+      // could not see later sibling results then. One read-only CLOSURE reassessment (a continue
+      // verdict never admits work; it ends in the single question), once per order generation.
+      for (const task of this.tasks(s)) if (task.state === "blocked" && task.termination === "productive_budget_exhausted" &&
+          task.supervisorDecision?.silentCompletionRecheck === "exhausted" && !task.evidenceStalled && !task.refusal && !task.recoveryAttentionId &&
+          task.taskRef && task.evidenceReconciled !== task.taskRef.generation && this.opts.taskLifecycle?.enabled &&
+          this.opts.executionStore?.taskIsOpen(task.taskRef) && !this.opts.executionStore.coreTask(task.taskRef.id)?.scheduled &&
+          !/^(dispatch|subagent):/.test(s.key) && !s.key.startsWith("cron:") && this.taskAllowed(task)) {
+        task.evidenceReconciled = task.taskRef.generation;
+        task.termination = undefined; task.repetition = undefined; task.budgetAttentionId = undefined;
+        task.closureOnly = true;
+        this.retainLastResult(task);
+        this.retainForReassessment(task, s);
+        s.unsaved = true;
+      }
       for (const task of [...this.tasks(s)].sort((a, b) => priorityRank(this.committedPriority(b)) - priorityRank(this.committedPriority(a)))) {
       if (task.recoveryEnrollment === "held-legacy" || !this.taskAllowed(task) || this.apiRunGone(s, task)) continue;
       // Older turn finalization persisted a missing decision as an explicit
@@ -3921,6 +3949,7 @@ export class Harness {
             // instead of a misleading "could not make progress" stall. Never ratified, no work.
             task.state = "blocked"; task.explicitBlocked = false;
             task.next ??= retainedNext;
+            this.retainLastResult(task);
             this.askEvidenceQuestion(s, task);
             s.unsaved = true;
           } else if (this.supervisorDecisions.get(input)?.silentCompletionRecheck === "exhausted") {
