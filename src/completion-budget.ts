@@ -165,6 +165,7 @@ export function renderCompletionPrompt(strategy: CompletionPrompt, input: Inboun
     ...(retained.savedNext !== undefined ? { savedNext: "" } : {}),
     ...(retained.parentReconciliation !== undefined ? { parentReconciliation: "" } : {}),
     recentMessages: [] as NonNullable<typeof retained.recentMessages>,
+    laterResultsSameConversation: undefined as NonNullable<typeof retained>["laterResultsSameConversation"],
     ...(retained.workers ? { workers: { ...retained.workers, items: [] as typeof retained.workers.items } } : {}) };
   if (retained && kept) {
     projected.completionContext!.retained = kept;
@@ -194,6 +195,15 @@ export function renderCompletionPrompt(strategy: CompletionPrompt, input: Inboun
       if (!fit(Math.min(1000, result.length), size => { record.result = prefix(result, size); if (size < result.length) record.truncated = true; else delete record.truncated; })) {
         kept.workers!.items.pop(); kept.workers!.omitted++; mark("workers");
       } else if (record.truncated) mark("workers");
+    }
+    // Later sibling results (newest first): optional evidence, shortened or omitted to fit.
+    for (const item of [...retained.laterResultsSameConversation ?? []].reverse()) {
+      const record: typeof item = { at: item.at, text: "" };
+      const list = kept.laterResultsSameConversation ??= [];
+      list.unshift(record);
+      if (!fit(Math.min(1000, item.text.length), size => { record.text = prefix(item.text, size); if (size < item.text.length || item.truncated) record.truncated = true; else delete record.truncated; })) {
+        list.shift(); if (!list.length) delete kept.laterResultsSameConversation; mark("laterResults");
+      } else if (record.truncated) mark("laterResults");
     }
     for (const message of [...retained.recentMessages ?? []].reverse()) {
       const record: typeof message = { role: message.role, text: "" };
