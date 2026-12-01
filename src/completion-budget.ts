@@ -107,9 +107,13 @@ export function losslessMandate(text: string, minimum = 160): string {
 export function hostTimeContext(input: Inbound, authorization: CompletionAuthorization, clock: number): string {
   const zone = authorization.timezone;
   if (!zone) return "";
+  let formatter: Intl.DateTimeFormat | undefined;
   const local = (ms: unknown) => {
     if (typeof ms !== "number" || !Number.isSafeInteger(ms) || ms <= 0) return undefined;
-    try { return new Intl.DateTimeFormat("en-CA", { timeZone: zone, weekday: "short", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(ms).replace(/,/g, ""); } catch { return undefined; }
+    try {
+      formatter ??= new Intl.DateTimeFormat("en-CA", { timeZone: zone, weekday: "short", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+      return formatter.format(ms).replace(/,/g, "");
+    } catch { return undefined; }
   };
   const now = local(clock);
   if (!now) return "";
