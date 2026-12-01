@@ -235,3 +235,41 @@ test("elevationSync re-reads the secret: rotation ends it synchronously", async 
   await store.issue();
   assert.equal(sessions.elevationSync("k", "@a"), undefined);
 });
+
+test("a deleted secret after setup fails closed until setup or disable (enrollment marker)", async t => {
+  const dir = await home(t);
+  const store = new SudoStore(dir, {});
+  await store.issue();
+  await rm(store.file, { force: true });
+  await rm(path.join(dir, "sudo"), { recursive: true, force: true });
+  assert.equal(await store.configured(), true, "missing secret stays configured");
+  assert.equal(store.configuredSync(), true);
+  assert.equal(await new SudoSessions(store).elevate("k", "@a", "123456").then(r => r.ok), false);
+  const { sudoCommand } = await import("../src/sudo-cli.js");
+  const out: string[] = [];
+  const io = { interactive: true, ask: async () => "000000", print: (x: string) => { out.push(x); }, qr: async () => "" };
+  assert.equal(await sudoCommand(["show"], dir, io), 1);
+  assert.match(out.at(-1)!, /stay locked/);
+  assert.equal(await sudoCommand(["disable"], dir, io), 0);
+  assert.equal(await store.configured(), false, "only disable returns to unconfigured");
+});
+
+test("an enrollment from before the marker is migrated at startup and then fails closed", async t => {
+  const dir = await home(t);
+  const store = new SudoStore(dir, {});
+  await store.issue();
+  await rm(store.enrolledFile, { force: true });
+  await store.migrateEnrollment();
+  await rm(store.file, { force: true });
+  assert.equal(await store.configured(), true, "missing secret after migration stays configured");
+});
+
+test("enrollment migration failure is an error (startup does not continue fail-open)", async t => {
+  const dir = await home(t);
+  const store = new SudoStore(dir, {});
+  await store.issue();
+  await rm(store.enrolledFile, { force: true });
+  if (process.getuid?.() === 0) return; // root ignores directory permissions
+  await chmod(dir, 0o500); // marker cannot be written
+  try { await assert.rejects(store.migrateEnrollment()); } finally { await chmod(dir, 0o700); }
+});

@@ -44,6 +44,12 @@ export async function sudoCommand(args: string[], home: string, io?: Partial<Io>
     terminal.print(await terminal.qr(uri));
     terminal.print(`Secret: ${secret}\nURI:    ${uri}\nScan the QR code or enter the secret in your authenticator app. Then use /sudo <code> in any operator chat.`);
   };
+  if (!existing && await store.broken()) {
+    // Fail closed until a person at the local terminal recovers: setup issues a new secret, disable removes it.
+    if (action === "setup") terminal.print("⚠️ The superadmin secret is missing although superadmin mode is set up; core functions stay locked. Issuing a new secret.");
+    else if (action === "disable") { await store.disable(); terminal.print("Superadmin mode disabled. Every admin holds superadmin authority again."); return 0; }
+    else { terminal.print("⛔ The superadmin secret is missing although superadmin mode is set up; core functions stay locked. Run 'hayate-agent sudo setup' to issue a new secret or 'hayate-agent sudo disable'."); return 1; }
+  }
   if (action === "setup") {
     if (existing) { terminal.print("Superadmin mode is already set up. Use 'show' to display it again or 'rotate' to issue a new secret."); return 1; }
     const issued = await store.issue();

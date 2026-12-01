@@ -244,7 +244,13 @@ The TOTP secret (RFC 6238, SHA-1, 6 digits, 30 s) is stored in
 existing but unreadable or unsafe secret, or a configured `HAYATE_SUDO_TOTP_FILE`
 that is missing (e.g. not mounted), fails closed: no elevation, and admins do not
 silently regain superadmin authority. Kubernetes Secret volume symlinks are
-supported for the external file.
+supported for the external file. Setup also writes `<home>/sudo-enrolled`; while
+it exists, a missing `<home>/sudo/totp.json` (deleted or lost) keeps core
+functions locked instead of handing superadmin authority back to every admin.
+Recover with `hayate-agent sudo setup` (new secret) or `hayate-agent sudo disable`.
+Residual risk: a process with the agent's OS rights that deliberately removes both
+the marker and the secret disables the mode; for full protection mount the secret
+read-only via `HAYATE_SUDO_TOTP_FILE` (a missing mounted file always stays locked).
 
 In any operator chat: `/sudo <code>` elevates the sender in that conversation for
 15 minutes, `/sudo off` ends it and `/sudo status` shows it. Codes are single-use;

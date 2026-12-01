@@ -77,9 +77,17 @@ export class SudoStore {
     this.external = !!configured;
     this.file = configured ? path.resolve(configured) : path.join(home, "sudo", "totp.json");
     this.usedFile = path.join(home, "sudo", "used.json");
+    this.enrolledFile = path.join(home, "sudo-enrolled");
+  }
+  /** Enrollment marker, outside the secret directory: written by setup, removed only by `sudo disable`.
+   * A missing secret while it exists means "configured but broken" - fail closed, not open. */
+  readonly enrolledFile: string;
+  private enrolledSync(): boolean {
+    try { lstatSync(this.enrolledFile); return true; }
+    catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOENT"; }
   }
   /** Directory that agent tools must never read (defense in depth; elevation is ingress-bound). */
-  get protectedPaths(): string[] { return [...new Set([path.join(this.home, "sudo"), this.file])]; }
+  get protectedPaths(): string[] { return [...new Set([path.join(this.home, "sudo"), this.file, this.enrolledFile])]; }
   async read(): Promise<SudoSecret | undefined> {
     let handle;
     // Kubernetes Secret volume entries are symlinks into ..data; only the internal file refuses links.
@@ -101,7 +109,7 @@ export class SudoStore {
   }
   /** Synchronous, fail-closed "configured" for commit boundaries: anything but a missing internal file counts. */
   configuredSync(): boolean {
-    if (this.external) return true;
+    if (this.external || this.enrolledSync()) return true;
     try { lstatSync(this.file); return true; }
     catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOENT"; }
   }
@@ -120,10 +128,20 @@ export class SudoStore {
   /** Fail closed: an existing but unreadable/unsafe secret counts as configured (no elevation possible),
    * so a corrupted file never silently hands superadmin authority to every operator. */
   async configured(): Promise<boolean> {
+    if (this.enrolledSync()) return true;
     try { return !!await this.read(); }
     // An explicitly configured external secret that is missing (e.g. unmounted) is configured, not absent.
     catch { return true; }
   }
+  /** Migration for enrollments from before the marker: writes it when a valid internal secret exists.
+   * Throws on failure - the caller (agent startup) must not continue without the fail-closed marker. */
+  async migrateEnrollment(): Promise<void> {
+    if (this.external || this.enrolledSync()) return;
+    if (!await this.read()) return;
+    await writeFileDurable(this.enrolledFile, `${new Date().toISOString()}\n`, 0o600, undefined, syncDirStrict);
+  }
+  /** Set up, but the secret is missing (deleted or lost): locked until recovered or disabled. */
+  async broken(): Promise<boolean> { return !this.external && this.enrolledSync() && !await this.read().catch(() => ({} as SudoSecret)); }
   /** Create or replace the secret; old authenticator entries stop working immediately. */
   async issue(): Promise<SudoSecret> {
     if (this.external) throw Error("The sudo secret is managed externally (HAYATE_SUDO_TOTP_FILE); rotate it there");
@@ -131,6 +149,8 @@ export class SudoStore {
     await mkdirDurable(path.dirname(this.file));
     const dir = await lstat(path.dirname(this.file));
     if (!dir.isDirectory() || dir.isSymbolicLink() || dir.mode & 0o077) throw Error("Unsafe sudo directory");
+    // Marker first: from now on a missing secret fails closed.
+    await writeFileDurable(this.enrolledFile, `${new Date().toISOString()}\n`, 0o600, undefined, syncDirStrict);
     await writeFileDurable(this.file, `${JSON.stringify(secret)}\n`, 0o600, undefined, syncDirStrict);
     await this.dropClaims(secretBinding(secret));
     await rm(this.usedFile, { force: true });
@@ -141,6 +161,8 @@ export class SudoStore {
     if (this.external) throw Error("The sudo secret is managed externally (HAYATE_SUDO_TOTP_FILE); remove it there");
     await rm(this.file, { force: true }); await this.dropClaims(); await rm(this.usedFile, { force: true });
     await rm(path.join(this.home, "sudo", "failures"), { recursive: true, force: true });
+    // Marker last: only a completed disable returns to "every operator is superadmin".
+    await rm(this.enrolledFile, { force: true }); await syncDirStrict(this.home);
   }
   /** Accepts the current code (±1 step clock skew) once; a used or older step is rejected. */
   async verify(code: string, now = Date.now()): Promise<SudoSecret | undefined> {

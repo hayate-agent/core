@@ -344,6 +344,9 @@ async function main(argv: string[]): Promise<void> {
   await operatorRules.load();
   const sudoStore = new SudoStore(config.home);
   const sudo = { sessions: new SudoSessions(sudoStore), configured: () => sudoStore.configured(), timezone: config.timezone };
+  // Startup migration: existing enrollments get their marker (fail closed if the secret vanishes later).
+  // A failure stops startup rather than running without that protection.
+  await sudoStore.migrateEnrollment();
   let sudoConfigured = await sudoStore.configured();
   const workingMemory = new WorkingMemory(config.home, plugins.memoryOrchestration,
     () => ({ ...config.memory, enabled: config.memory.enabled && plugins.memoryOrchestration.active !== "none" }), log);
