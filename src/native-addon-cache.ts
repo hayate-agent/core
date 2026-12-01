@@ -15,9 +15,9 @@ const relative = "node_modules/@matrix-org/matrix-sdk-crypto-nodejs";
 export async function restoreVerifiedMatrixAddon(targetCore: string, sourceCores: readonly string[]): Promise<boolean> {
   if (process.platform !== "linux" || process.arch !== "x64" || !(process.report.getReport() as { header?: { glibcVersionRuntime?: string } }).header?.glibcVersionRuntime) return false;
   const target = path.join(targetCore, relative);
-  let pkg: { version?: string };
+  let pkg: { version?: string } | null;
   try { pkg = JSON.parse(await readFile(path.join(target, "package.json"), "utf8")); } catch { return false; }
-  if (pkg.version !== version) return false;
+  if (pkg?.version !== version) return false;
   for (const core of sourceCores) {
     try {
       const source = path.join(core, relative);
