@@ -1,5 +1,5 @@
 {
-  "contentDigest": "2aa115314a5fd545c09b14fdcb96c85853f04057bf1b2c07bc2db3e1af948895",
+  "contentDigest": "f39f1cbeeca72dc1cac9128bdc0558c5feff37bd0a91daa8ad2ee588150914e1",
   "files": [
     {
       "mode": "100644",
@@ -744,7 +744,7 @@
     {
       "mode": "100644",
       "path": "src/commands.ts",
-      "sha256": "99f7067ac72c7f02edf2edc146d6443b2527838942c19f0a9c0f32581051ff02"
+      "sha256": "23e89609c664df90f18ee5dbce27ad7c8344f56e54587112ab348a5714a6aa8e"
     },
     {
       "mode": "100644",
@@ -969,7 +969,7 @@
     {
       "mode": "100644",
       "path": "src/harness.ts",
-      "sha256": "223e38d89269e218d5b17cd88c8b898ce57e4499f6665f61a2af600fd70e0328"
+      "sha256": "a95ebe96fad5eac41e1bc675fcc7073aca234fd5dd04206f34ad841ee0e02aff"
     },
     {
       "mode": "100644",
@@ -4298,6 +4298,11 @@
     },
     {
       "mode": "100644",
+      "path": "test/steer-command-ledger.test.ts",
+      "sha256": "9fc7fe4d53c8a87e191252d6931fd99c6cf2425717adea73cd33d53449622889"
+    },
+    {
+      "mode": "100644",
       "path": "test/step-authority-context.test.ts",
       "sha256": "9566fae99bf8627d61d38cfe90d7c0aa37eb5c545c7e6e308d89fd0a069345fb"
     },
@@ -4960,5 +4965,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "911c5717610042d2617374e006afd183e80e1cf9",
   "schema": 1,
-  "sourceSHA": "906109229cb6c345de4c924541b63882b3452a2e"
+  "sourceSHA": "3ee1bf4d30de89b8c01d576f04310d3a7270e555"
 }

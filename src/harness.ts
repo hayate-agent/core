@@ -2261,7 +2261,12 @@ export class Harness {
 
   /** Persistable seen ids (a command still executing stays out: its redelivery must run it). */
   seenIds(): string[] {
-    return this.seen.ids(this.inbox.inflightIds());
+    // A running command whose instruction already sits in the inbox under the same delivery
+    // id (/steer's copy) is durable through that copy: persist the id as seen so a crash does
+    // not replay the instruction twice. Same synchronous snapshot as pendingInputs().
+    const inflight = this.inbox.inflightIds();
+    for (const input of this.pendingInputs()) for (const id of idsOf(input)) inflight.delete(id);
+    return this.seen.ids(inflight);
   }
 
   restoreSeen(ids: string[]): void {
@@ -2375,7 +2380,9 @@ export class Harness {
     if (input.replyTo && input.source !== "api" && input.source !== "host") s.replyTo = input.replyTo;
     s.lastActivity = this.now();
     // Slash commands are a chat feature; API run input is always a turn (never privileged).
-    if (input.source !== "api" && input.source !== "host" && (input.text.trimStart().startsWith("/") || !!naturalBudgetReset(input.text)) && this.commandHandler) {
+    // Steered text is a literal message, never another command or budget phrase: the
+    // /steer command already consumed command parsing for this operator input.
+    if (input.source !== "api" && input.source !== "host" && !this.forcedSteer.has(input) && (input.text.trimStart().startsWith("/") || !!naturalBudgetReset(input.text)) && this.commandHandler) {
       this.inbox.runningCommands.add(input);
       let handled: boolean;
       try {
@@ -2407,7 +2414,7 @@ export class Harness {
     const separateApiTurn = input.source === "api" || s.current?.source === "api" ||
       !!input.attachments?.length || !!s.current?.attachments?.length;
     if (s.running && !input.recurringSource && !separateApiTurn && !this.maintenanceForeground.has(input) && (yieldToOperator || (input.source !== "host" && s.current?.source !== "host"))) {
-      if ((yieldToOperator || this.busyMode === "steer") && s.session && s.current) {
+      if ((yieldToOperator || this.busyMode === "steer" || this.forcedSteer.has(input)) && s.session && s.current) {
         const turn = s.current;
         // Durable before the runtime sees it: held in `handoff` (part of every inbox snapshot)
         // until it is attached to the running turn or moved to the queue — no gap in between.
@@ -2694,6 +2701,25 @@ export class Harness {
    * Enqueue without command parsing (used by commands, cron, tick). Replayable inputs
    * (cron, API, …) only start once they are in the saved inbox; ticks are ephemeral.
    */
+  /** `/steer <text>`: the operator's text joins the running prompt through the same admission
+   * as every other steered channel input (own order in the task book, operator watermark,
+   * fail-closed ledger write, queued as the next turn when no prompt can take it). Never a
+   * direct runtime steer: that left the message outside every order, so the running
+   * continuation kept working under its old mandate and later turns could not find it. */
+  async steerChannel(command: Inbound, text: string): Promise<void> {
+    // The command stays in flight (redelivered after a crash) until the steered copy, which
+    // carries its delivery id, is itself in the durable inbox: seenIds() suppresses an
+    // in-flight id only together with that copy, never before and never twice.
+    const steer: Inbound = { ...command, text, completionAnchor: undefined, outputTags: undefined };
+    if (steer.source === "channel") {
+      try { await this.prepareTopic(steer); }
+      catch { this.log("automatic topic labeling unavailable; steered input queued as its own turn"); return this.enqueueChannel(steer); }
+    }
+    this.forcedSteer.add(steer);
+    return this.withForegroundWork(() => this.submitForeground(steer));
+  }
+  private readonly forcedSteer = new WeakSet<Inbound>();
+
   /** Host command expansion: assign metadata without parsing the expanded text as another command. */
   async enqueueChannel(input: Inbound, retainAssignment = false): Promise<void> {
     if (input.source === "channel" && retainAssignment) this.labeledInputs.add(input);

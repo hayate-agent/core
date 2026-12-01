@@ -402,8 +402,9 @@ export const COMMANDS: Command[] = [
         await ctx.harness.enqueueChannel({ ...input, text: args.trim() });
         return;
       }
-      await s.session.steer(args.trim());
-      return "↪️ steered";
+      // Same admission as any steered operator message: ledgered as its own order first.
+      await ctx.harness.steerChannel(input, args.trim());
+      return s.steered?.some(item => item.id === input.id && item.text === args.trim()) ? "↪️ steered" : `queued (#${s.queue.length})`;
     },
   },
   {
