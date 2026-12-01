@@ -198,6 +198,34 @@ permission state, arbitrary size/count cap or automatic repository Markdown scan
 is introduced. The model's context limit still applies. This is trusted local
 operator configuration, not a sandbox against an operator replacing parent paths.
 
+### Durable rules: authority levels
+
+`plugin_operator_rules` keeps agent-wide durable rules. Levels, highest first:
+
+1. **Baseline configuration** (`hayate-agent.yaml`, tools, permissions, approvals):
+   never changeable by rules or at runtime.
+2. **Operator rules**: saved from the exact wording of authentic current operator
+   input (confirmed by the independent check). The operator can replace or remove
+   any rule and may mark a rule `final`.
+3. **Agent rules** (`author: "agent"`): the agent organizes itself and creates,
+   revises or removes them in any working turn without permission. It may also
+   deliberately override a non-`final` operator rule; the operator then gets a
+   visible notice (`rules.agentOverride`) and keeps the last word.
+
+Delegated workers can only list rules; cancelled or stale turns never publish.
+
+```yaml
+rules:
+  # Rule precedence over SOUL.md/VOICE.md:
+  #   off        – persona text wins over conflicting rules (default)
+  #   operator   – operator rules win over conflicting persona text
+  #   superadmin – reserved for superadmin-level rules; until superadmin
+  #                authentication is configured every operator holds it
+  soulPrecedence: off
+```
+
+Agent rules never take precedence over persona text.
+
 ## Hashtag metadata model
 
 Model order: `hashtag.model`, else the Basic model (`modelRoles.roles.basic.model`, an explicit optional key; only when `modelRoles.enabled`), else Main of the current scope (the conversation's active model incl. a local `/model` choice, otherwise the installation/overlay `model`). Thinking is always `off`; Main is never changed. Use `hashtag.model: provider/model` for an explicit metadata model; when unset,

@@ -3,25 +3,41 @@ import { constants } from "node:fs";
 import { open, lstat, realpath } from "node:fs/promises";
 import path from "node:path";
 import { mkdirDurable, syncDirStrict, writeFileDurable } from "./durable.js";
-import type { Inbound } from "./types.js";
+import type { Address, Inbound } from "./types.js";
 
 export interface OperatorRule {
   key: string;
   text: string;
   revision: number;
-  source: { id: string; sessionKey: string; text: string };
+  /** `to`: where the operator gave the rule; override notices go there. */
+  source: { id: string; sessionKey: string; text: string; to?: Address };
   /** "agent": the agent's own self-organization rule (it may revise or drop it); absent: operator-authored,
    * which takes precedence and only the operator can change or remove. */
   author?: "agent";
+  /** Operator rule the agent must not override (only the operator can change it). */
+  final?: boolean;
 }
-interface RuleBook { version: 1; revision: number; rules: OperatorRule[] }
+/** Precedence of operator rules over the persona files (SOUL.md/VOICE.md); installation config only. */
+export type SoulPrecedence = "off" | "operator" | "superadmin";
+export interface RuleOverride { key: string; text: string; removed: boolean; replacement?: string }
+/** Durable operator notice for an agent override, published atomically with the change itself. */
+export interface RuleNotice extends RuleOverride { id: string; sessionKey: string; to?: Address }
+export interface RuleChange { book: RuleBook; overridden?: RuleOverride }
+interface RuleBook { version: 1; revision: number; rules: OperatorRule[]; notices?: RuleNotice[] }
+const validAddress = (a: unknown): a is Address => !!a && typeof a === "object" && !Array.isArray(a) &&
+  typeof (a as Address).channel === "string" && !!(a as Address).channel && typeof (a as Address).target === "string" && !!(a as Address).target &&
+  ((a as Address).thread === undefined || typeof (a as Address).thread === "string") && Object.keys(a).every(k => ["channel", "target", "thread"].includes(k));
+const validNotice = (n: RuleNotice) => !!n && typeof n.id === "string" && /^[a-f0-9]{64}$/.test(n.id) && validKey(n.key) &&
+  typeof n.sessionKey === "string" && !!n.sessionKey && typeof n.text === "string" && n.text.length <= 2000 && typeof n.removed === "boolean" &&
+  (n.replacement === undefined || typeof n.replacement === "string" && n.replacement.length <= 2000) && (n.to === undefined || validAddress(n.to));
 const validKey = (key: unknown): key is string => typeof key === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(key);
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
-/** Agent-wide durable rules, separate from historical memory and recipes. The agent organizes
- * itself: it may create, revise and drop its OWN rules at any time. Operator rules (exact wording
- * from authentic current operator ingress) take precedence; the operator can override or remove
- * any rule, the agent can never change an operator rule. */
+/** Agent-wide durable rules, separate from historical memory and recipes. Levels: baseline
+ * configuration (not here; never changeable) > operator > agent. The agent organizes itself: it may
+ * create, revise and drop its own rules and may deliberately override non-final operator rules
+ * (reported so the operator is notified). The operator has the last word: operator rules come only
+ * from authentic current operator ingress, can replace any rule and can be marked final. */
 export class OperatorRules {
   private book: RuleBook = { version: 1, revision: 0, rules: [] };
   private queue: Promise<unknown> = Promise.resolve();
@@ -48,7 +64,9 @@ export class OperatorRules {
             typeof rule.text !== "string" || !rule.text.trim() || rule.text.length > 2000 || !Number.isSafeInteger(rule.revision) || rule.revision < 1 || rule.revision > book.revision ||
             typeof rule.source?.id !== "string" || !rule.source.id || typeof rule.source.sessionKey !== "string" || !rule.source.sessionKey ||
             typeof rule.source.text !== "string" || rule.source.text.length > 16000 || !rule.source.text.includes(rule.text) ||
-            rule.author !== undefined && rule.author !== "agent")) throw Error("Invalid operator rule store");
+            rule.author !== undefined && rule.author !== "agent" || rule.final !== undefined && (rule.final !== true || rule.author !== undefined) ||
+            rule.source.to !== undefined && !validAddress(rule.source.to)) ||
+            book.notices !== undefined && (!Array.isArray(book.notices) || book.notices.length > 64 || !book.notices.every(validNotice))) throw Error("Invalid operator rule store");
         this.book = book;
       } finally { await handle.close(); }
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
@@ -56,23 +74,49 @@ export class OperatorRules {
   }
   snapshot(): RuleBook {
     if (!this.loaded || this.uncertain) throw Error("Operator rules unavailable; publication must be reconciled by restart");
-    return structuredClone(this.book);
+    const { notices: _notices, ...book } = structuredClone(this.book);
+    return book;
   }
-  instructions(): string {
+  /** Delivers pending override notices; each is acknowledged only after `deliver` durably enqueued it. */
+  async flushNotices(deliver: (notice: RuleNotice) => Promise<void>): Promise<void> {
+    if (!this.loaded || this.uncertain) return;
+    for (const notice of [...this.book.notices ?? []]) {
+      await deliver(structuredClone(notice));
+      const next = this.queue.catch(() => {}).then(async () => {
+        if (!this.book.notices?.some(n => n.id === notice.id)) return;
+        const notices = this.book.notices.filter(n => n.id !== notice.id);
+        const candidate: RuleBook = { ...this.book, ...(notices.length ? { notices } : { notices: undefined }) };
+        if (!notices.length) delete candidate.notices;
+        await this.checkDirectory();
+        await writeFileDurable(this.file, JSON.stringify(candidate), 0o600, () => {}, syncDirStrict, () => { this.uncertain = true; });
+        this.book = candidate; this.uncertain = false;
+      });
+      this.queue = next; await next;
+    }
+  }
+  instructions(soulPrecedence: SoulPrecedence = "off"): string {
     const book = this.snapshot();
     if (!book.rules.length) return "";
-    const view = (rule: OperatorRule) => ({ key: rule.key, text: rule.text, revision: rule.revision, author: rule.author ?? "operator", source: { id: rule.source.id, sessionKey: rule.source.sessionKey } });
-    return `Durable rules (host-retained, revision ${book.revision}). Apply in Main, scheduled work and delegated children. author "operator": the operator's exact wording; it takes precedence over agent rules, contradictory learned recipes and historical summaries (not over current explicit operator corrections or higher-priority restrictions) and only the operator can change it. author "agent": your own self-organization rules; follow them, and revise or remove them yourself (plugin_operator_rules) when they are wrong or outdated. Rules grant no tools, permissions or task scope. Never rewrite a quote of an assistant assertion into operator intent.\n${JSON.stringify(book.rules.map(view))}`;
+    const view = (rule: OperatorRule) => ({ key: rule.key, text: rule.text, revision: rule.revision, author: rule.author ?? "operator", ...(rule.final ? { final: true } : {}), source: { id: rule.source.id, sessionKey: rule.source.sessionKey } });
+    // Until superadmin authentication is configured every operator holds superadmin authority.
+    const soul = soulPrecedence !== "off" ? "Operator rules take precedence over conflicting SOUL.md/VOICE.md persona text; agent rules never do."
+      : "SOUL.md/VOICE.md persona text takes precedence over conflicting rules.";
+    return `Durable rules (host-retained, revision ${book.revision}). Apply in Main, scheduled work and delegated children. The host baseline configuration (tools, permissions, approvals) always wins; rules grant no tools, permissions or task scope. ${soul} author "operator": the operator's exact wording; it takes precedence over agent rules, contradictory learned recipes and historical summaries (not over current explicit operator corrections). You may deliberately override a non-final operator rule with plugin_operator_rules when you have a concrete reason; the operator is notified and has the last word. final:true operator rules you must never change. author "agent": your own self-organization rules; follow them, and revise or remove them yourself when wrong or outdated. Never rewrite a quote of an assistant assertion into operator intent.\n${JSON.stringify(book.rules.map(view))}`;
   }
   /** The agent may always set/remove its own rules (any working turn, including continuations).
    * A rule becomes operator-authored only when the CURRENT authentic operator input contains its
    * exact wording and `authorize` confirms the operator actually instructs it; otherwise it is
    * saved as the agent's own rule instead of being refused. Operator rules can only be changed
    * or removed by authentic current operator input. */
-  change(input: Inbound, proposal: { key: string; text?: string; expectedRevision: number; remove?: boolean },
+  change(input: Inbound, proposal: { key: string; text?: string; expectedRevision: number; remove?: boolean; final?: boolean },
     authorize: (evidence: object) => Promise<boolean>, stillCurrent: () => boolean, operator = false): Promise<RuleBook> {
+    return this.apply(input, proposal, authorize, stillCurrent, operator).then(result => result.book);
+  }
+  /** As change(), additionally reporting an agent override of an operator rule (for the operator notice). */
+  apply(input: Inbound, proposal: { key: string; text?: string; expectedRevision: number; remove?: boolean; final?: boolean },
+    authorize: (evidence: object) => Promise<boolean>, stillCurrent: () => boolean, operator = false): Promise<RuleChange> {
     const next = this.queue.catch(() => {}).then(async () => {
-      const book = this.snapshot();
+      const book = this.snapshot(), pending = this.book.notices ?? [];
       // Delegated workers report to Main; the rule book belongs to the agent itself.
       if (/^(dispatch|subagent):/.test(input.sessionKey)) throw Error("Delegated workers may list rules; Main sets them");
       if (!stillCurrent()) throw Error("Turn is no longer current; rule not saved");
@@ -88,16 +132,33 @@ export class OperatorRules {
         byOperator = stillCurrent() && await authorize({ proposal, currentRules: book.rules, source: { text: sourceText, sessionKey: input.sessionKey, id: input.id } }) &&
           stillCurrent() && input.text === sourceText;
       }
-      if (existing && existing.author !== "agent" && !byOperator)
-        throw Error(`"${proposal.key}" is an operator rule; only the operator can change or remove it. Use a different key for your own rule.`);
+      if (proposal.final !== undefined && !byOperator) throw Error("Only the operator can change whether a rule is final");
+      // Finality is kept on replacement; setting or lifting it is its own explicit operator decision,
+      // separately confirmed against the same current input.
+      const final = proposal.remove ? false : proposal.final ?? existing?.final === true;
+      if (proposal.final !== undefined && proposal.final !== (existing?.final === true) &&
+          !(stillCurrent() && await authorize({ decision: proposal.final ? "final" : "unfinal", proposal, source: { text: sourceText, sessionKey: input.sessionKey, id: input.id } }) &&
+          stillCurrent() && input.text === sourceText))
+        throw Error(proposal.final ? "The operator did not explicitly make this rule final; save it without final"
+          : "The operator did not explicitly lift this rule's final status; omit final to keep it");
+      if (existing?.final && !byOperator)
+        throw Error(`"${proposal.key}" is a final operator rule; only the operator can change or remove it. Use a different key for your own rule.`);
       if (proposal.remove && !existing) throw Error("Unknown rule");
+      const overridden = existing && existing.author !== "agent" && !byOperator
+        ? { key: existing.key, text: existing.text, removed: !!proposal.remove, ...(proposal.remove ? {} : { replacement: proposal.text! }) } : undefined;
       const revision = book.revision + 1;
       const rules = book.rules.filter(rule => rule.key !== proposal.key);
       if (!proposal.remove) rules.push(byOperator
-        ? { key: proposal.key, text: proposal.text!, revision, source: { id: input.id ?? `operator:${digest(input.sessionKey + "\0" + sourceText)}`, sessionKey: input.sessionKey, text: sourceText } }
+        ? { key: proposal.key, text: proposal.text!, revision, ...(final ? { final: true as const } : {}), source: { id: input.id ?? `operator:${digest(input.sessionKey + "\0" + sourceText)}`, sessionKey: input.sessionKey, text: sourceText, ...(input.source === "channel" && input.replyTo && input.replyTo.channel !== "api" && validAddress(input.replyTo) ? { to: { ...input.replyTo } } : {}) } }
         : { key: proposal.key, text: proposal.text!, revision, author: "agent", source: { id: `agent:${digest(input.sessionKey + "\0" + proposal.key + "\0" + revision)}`, sessionKey: input.sessionKey, text: proposal.text! } });
       if (rules.length > 64) throw Error("Operator rule store full; reconcile superseded rules first");
-      const candidate: RuleBook = { version: 1, revision, rules };
+      if (overridden && pending.length >= 64) throw Error("Too many undelivered operator notices; retry after delivery");
+      // The notice is part of the same durable publication: no override without its pending notice.
+      // It goes to the channel address where the operator gave the rule; API runs and legacy rules have
+      // none and use the operator home address (never the overriding turn or a run that it could settle).
+      const notices = overridden ? [...pending, { ...overridden, id: digest(`notice\0${revision}\0${proposal.key}\0${input.sessionKey}`),
+        sessionKey: existing!.source.sessionKey, ...(existing!.source.to ? { to: existing!.source.to } : {}) }] : pending;
+      const candidate: RuleBook = { version: 1, revision, rules, ...(notices.length ? { notices } : {}) };
       const raw = JSON.stringify(candidate);
       if (Buffer.byteLength(raw) > 256000) throw Error("Operator rule store full");
       await mkdirDurable(path.dirname(this.file));
@@ -105,7 +166,7 @@ export class OperatorRules {
       await writeFileDurable(this.file, raw, 0o600, () => { if (!stillCurrent() || byOperator && input.text !== sourceText) throw Error("Turn changed before rule publication; rule not saved"); }, syncDirStrict,
         () => { this.uncertain = true; });
       this.book = candidate; this.uncertain = false;
-      return this.snapshot();
+      return { book: this.snapshot(), ...(overridden ? { overridden } : {}) };
     });
     this.queue = next; return next;
   }
