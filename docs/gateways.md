@@ -1,9 +1,10 @@
-# Start using Hayate: terminal, WebUI and Matrix
+# Start using Hayate: terminal, WebUI, Matrix and Slack
 
-All three interfaces use the **same Harness**, command routing, model runtime and
-persistent delivery. The WebUI and Matrix transports are plugins, not separate
-agents. Enable one or both in a single background instance; the terminal remains
-available as a separate interactive entry point.
+The interfaces use Hayate's **Harness**, command routing, model runtime and
+persistent delivery. Their transports are plugins, not separate agents. Matrix
+is bundled; the WebUI backend and Slack gateway are installed separately. Enable
+the desired transports in a background instance; the terminal remains available
+as a separate interactive entry point. Use a separate home for a second process.
 
 ## 1. Create a profile and connect a provider
 
@@ -137,6 +138,24 @@ metadata disclosure. [Progress](gateway-progress.md) and [E2EE limitations](matr
 If Matrix was explicitly disabled in the overlay, `/gateway-plugin baseline matrix`
 removes that override and reselects the bundled factory (credentials still needed).
 WebUI has no bundled baseline; install and select its module explicitly.
+
+## Optional Slack gateway
+
+The [Slack Socket Mode gateway](https://github.com/hayate-agent/plugins/blob/main/docs/slack-gateway.md)
+is implemented in Plugins and installed explicitly as a trusted local module.
+It supports DMs, mention-engaged channel threads, inbound files/images and
+outbound messages/files. Socket Mode opens an outbound connection, so no public
+webhook endpoint is needed. It does not import history or implement group-DM
+handling, reactions or interactive approvals.
+
+Follow that guide for the app manifest, compatible Core capabilities, the exact
+module files and `/gateway-plugin use slack <module-path>` activation. Provide
+`SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN` through the process environment or secret
+manager, not chat or a committed file. Workspace/channel restrictions are
+optional additional boundaries; configure conversation and operator policy
+explicitly. Slack administrative status is not Hayate administrator authority.
+One workspace is supported per process; preserve the gateway's durable state
+across restarts and use the guide's verification steps before shared-channel use.
 
 ## 4. Optional background delegation: enable the dispatcher
 
