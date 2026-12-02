@@ -78,6 +78,9 @@ export function resolveDelivery(job: CronJob, home?: Address): Address | undefin
   return undefined;
 }
 
+/** One scheduled job as a work view shows it (display only). */
+export interface CronView { name: string; schedule: string; scope: "chat" | "agent"; enabled: boolean; running: boolean; next?: string; prompt?: string; script?: string }
+
 export interface SchedulerOptions {
   /** Resolve once when admitting each occurrence, not when delivering its report. */
   language?: (job: CronJob) => string;
@@ -215,6 +218,24 @@ export class Scheduler {
 
   find(name: string): CronJob | undefined {
     return this.jobs.find((j) => j.name === name);
+  }
+
+  /** Read-only view of the scheduled jobs for a work view: the jobs created from `sessionKey` (scope "chat") and the jobs that belong to
+   * no conversation (scope "agent"). Jobs of OTHER conversations are never shown. Bounded; grants nothing (pause/resume/run stay `/cron`). */
+  view(sessionKey: string): CronView[] {
+    const origin = (job: CronJob) => job.origin?.platform && job.origin.chat_id ? `${job.origin.platform}:${job.origin.chat_id}${job.origin.thread_id ? `:${job.origin.thread_id}` : ""}` : undefined;
+    const clip = (text: unknown, n: number) => String(text ?? "").replace(/\s+/g, " ").trim().slice(0, n);
+    const out: CronView[] = [];
+    this.jobs.forEach((job, i) => {
+      const from = origin(job);
+      if (from !== undefined && from !== sessionKey) return;
+      out.push({ name: clip(job.name, 120), schedule: clip(job.schedule, 120), scope: from === undefined ? "agent" : "chat",
+        enabled: !!this.crons[i]?.isRunning(), running: (this.active.get(job.name)?.size ?? 0) > 0,
+        // A paused job promises no run (the timer still computes one).
+        ...(this.crons[i]?.isRunning() && this.crons[i]?.nextRun() ? { next: this.crons[i]!.nextRun()!.toISOString() } : {}),
+        ...(job.prompt ? { prompt: clip(job.prompt, 300) } : {}), ...(job.script ? { script: clip(job.script, 120) } : {}) });
+    });
+    return out.slice(0, 50);
   }
 
   /** Same-UID owner path: exact enabled prompt job, idempotent durable admission. */
