@@ -28,7 +28,7 @@ import { PolicyManager } from "./policy-manager.js";
 import { policyManagerPlugin } from "./builtin-plugins/policy-manager-plugin.js";
 import { ExtensionManager } from "./extension-manager.js";
 import { extensionManagerPlugin } from "./builtin-plugins/extension-manager-plugin.js";
-import { RunRegistry } from "./api/runs.js";
+import { RunRegistry, apiRunAlive } from "./api/runs.js";
 import { API_CHANNEL, ApiChannel } from "./api/server.js";
 import { resolveApiKey } from "./api/credential.js";
 import { CompactionSelection, type CompactionStrategy } from "./compaction.js";
@@ -581,10 +581,6 @@ async function main(argv: string[]): Promise<void> {
       ? !!subagents.resultExecution(input) : !!dispatchRuntime?.hostEventAllowed(input)),
     nativeSubagentExecution: input => subagents.resultExecution(input),
     pendingNativeSubagent: (key, taskId) => subagents.pending(key, taskId),
-    pendingNativeResult: (key, taskId) => subagents.resultPending(key, taskId),
-    nativeOwned: (key, taskId) => subagents.owned(key, taskId),
-    nativeLiveForTask: taskId => subagents.liveForTask(taskId),
-    nativeResultTask: (key, executionId) => subagents.resultTask(key, executionId),
     // Reserve this namespace even with dispatch disabled: stale opaque turns
     // must be reconciled through the ledger, not replayed by Harness startup.
     externallyRecoveredSession: key => key.startsWith("dispatch:"),
@@ -823,10 +819,9 @@ async function main(argv: string[]): Promise<void> {
   await persist();
   if (apiKey) {
     // A run whose turn never made it into the inbox (crash between record and accept) is over.
-    const pendingIds = new Set((saved?.pending ?? []).map((i) => i.id));
-    const outboxRuns = new Set((saved?.outbox ?? []).filter((e) => e.to.channel === API_CHANNEL).map((e) => e.to.target));
-    const heldRuns = new Set(harness.heldApiRuns());
-    const lost = await runs.reconcile((r) => pendingIds.has(r.input_id) || outboxRuns.has(r.run_id) || heldRuns.has(r.run_id));
+    // The restored live outbox counts (also answers migrated from a retired per-task API hold).
+    // Restored live inbox and outbox: inputs dropped or answered during migration are accounted for.
+    const lost = await runs.reconcile(apiRunAlive(harness.pendingInputs(), harness.outboxEntries()));
     if (lost.length) console.error(`[api] ${lost.length} run(s) interrupted by the restart`);
   }
   await scheduler.load();
@@ -846,7 +841,7 @@ async function main(argv: string[]): Promise<void> {
     },
   });
   let requestRestart: () => Promise<void> = async () => { throw Error("Lifecycle startup not complete; retry restart"); };
-  await plugins.load(config.plugins ?? [], { agent: config.agent, home: config.home, cwd: config.cwd, executionContexts: executionContextCapability, foregroundWork: work => harness.withForegroundWork(work), mcpTools: mcp.dashboardHost(config.cwd), orders: orderViews(executions, id => harness.orderRuntime(id)) }, [...builtinCommandNames, "sessions", "resume", ...skills.map((s) => s.name)], ["console", "api", "dispatch", ...Object.keys(bundledGatewayModules()), ...harness.channels.keys()], [...(config.typeSafeDecisions ? [typeSafeDecisionPlugin, createTypeSafeAPIPlugin(config.typeSafeDecisions)] : []), languageService(() => settings.effective().language ?? {}), hashtag.plugin, cronCheckpointPlugin(harness), operatorRulesPlugin(harness, operatorRules, key => {
+  await plugins.load(config.plugins ?? [], { agent: config.agent, home: config.home, cwd: config.cwd, executionContexts: executionContextCapability, foregroundWork: work => harness.withForegroundWork(work), mcpTools: mcp.dashboardHost(config.cwd), orders: orderViews(executions, id => harness.orderRuntime(id)), models: { list: async () => (await runtime.modelChoices?.()) ?? [] } }, [...builtinCommandNames, "sessions", "resume", ...skills.map((s) => s.name)], ["console", "api", "dispatch", ...Object.keys(bundledGatewayModules()), ...harness.channels.keys()], [...(config.typeSafeDecisions ? [typeSafeDecisionPlugin, createTypeSafeAPIPlugin(config.typeSafeDecisions)] : []), languageService(() => settings.effective().language ?? {}), hashtag.plugin, cronCheckpointPlugin(harness), operatorRulesPlugin(harness, operatorRules, key => {
     const input = harness.sessions.get(key)?.current;
     return !!input && (input.source === "api" && input.operatorIngress === true || input.source === "channel" &&
       isOperatorInput(input, admins));
@@ -995,7 +990,7 @@ async function main(argv: string[]): Promise<void> {
     }, error => log(`[dispatcher] ${String(error)}`), key => harness.dependencyCheckpoint(key), undefined, () => harness.updateFenced || harness.stopping,
     // Built-ins stay registered so tasks queued before a strategy switch are not stranded.
     [dispatchRuntime.strategy, dispatchRuntime.sequential], sessionEnabled, parallelAdmission, key => harness.dispatchOrigin(key),
-    task => harness.taskPriority(task.parent, task.dependency?.taskId), task => harness.apiExecutionRunnable(task));
+    task => harness.taskPriority(task.parent, task.dependency?.taskId));
   }
   plugins.memoryOrchestration.select(config.memory.enabled ? config.memory.orchestration ?? "default" : "none");
   const memoryProvider = new MemoryProviderLifecycle(async () => {
@@ -1276,9 +1271,10 @@ async function main(argv: string[]): Promise<void> {
   await startupStage("stopped child revocations", () => harness.reconcileStoppedTasks());
   await startupStage("subagent reconciliation", () => subagents.reconcile(sessionEnabled));
   await startupStage("dispatcher structure", async () => { await dispatcher?.start({ schedule: false }); });
-  if (saved?.pending?.length || saved?.outbox?.length || harness.pendingInputs().length) {
+  // The live outbox also holds answers migrated from a retired per-task API hold.
+  if (saved?.pending?.length || saved?.outbox?.length || harness.outboxEntries().length || harness.pendingInputs().length) {
     const pending = (saved?.pending ?? []).filter(input => sessionEnabled(input.sessionKey)).length;
-    const replies = (saved?.outbox ?? []).filter(entry => sessionEnabled(entry.sessionKey)).length;
+    const replies = harness.outboxEntries().filter(entry => sessionEnabled(entry.sessionKey)).length;
     if (pending || replies) console.error(`[harness] replaying ${pending} unfinished input(s), ${replies} undelivered reply(ies) for selected/remote conversations`);
     // Replay counters (and abandoned inputs' failure replies) are durable before anything runs.
     await persist();

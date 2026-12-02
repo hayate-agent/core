@@ -204,13 +204,8 @@ export class ExecutionStore {
   private queue: Promise<unknown> = Promise.resolve();
   private loaded = false;
   private seqFloor = 0;
-  /** Host admission check, run inside the serialized submission (never on a stale checkpoint). */
-  submitGuard?: (parent: string, dependency: Execution["dependency"], origin: Execution["origin"]) => void;
   /** Resolves once every already queued mutation (e.g. a submission) has committed or failed. */
   quiesce(): Promise<void> { return this.queue.then(() => undefined, () => undefined); }
-  /** Task ids of submissions admitted by submitGuard whose ledger write has not finished yet. */
-  private readonly inflightTasks = new Map<string, number>();
-  submissionInFlight(taskId: string): boolean { return (this.inflightTasks.get(taskId) ?? 0) > 0; }
   private readonly storage: PartitionedJson;
   private readonly dependencies: ExecutionDependencyStorage;
   private readonly taskBooks: TaskBookStorage;
@@ -743,6 +738,14 @@ export class ExecutionStore {
   /** Identity watermark of all authentic operator sources of the conversation's non-scheduled
    * orders: any new operator source changes it, independent of clock resolution. */
   operatorMark(sessionKey: string): string { return operatorMarkOf(this.data.taskBook, sessionKey); }
+  /** Highest ingress sequence of the operator's own input in one conversation (0: none sequenced). Monotonic: ledger
+   * retention may lower it, never raise it without new input. Unsequenced legacy sources never count. */
+  operatorSeqHigh(sessionKey: string): number {
+    const book = this.data.taskBook; if (!book) return 0;
+    const ids = new Set(book.bindings.filter(b => b.sessionKey === sessionKey).map(b => b.ref.id));
+    return Math.max(0, ...book.tasks.filter(t => ids.has(t.id) && !t.scheduled)
+      .flatMap(t => t.sources.filter(src => src.kind === "operator" && Number.isSafeInteger(src.seq)).map(src => src.seq!)));
+  }
   laterOperatorInput(sessionKey: string, ref: TaskRef): Array<{ at: number; text: string; truncated?: true }> {
     return this.data.taskBook ? laterOperatorInput(this.data.taskBook, sessionKey, ref) : [];
   }
@@ -817,7 +820,6 @@ export class ExecutionStore {
     });
   }
   submit(parent: string, requestId: string, input: string, strategy: string, strategyVersion = 1, dependency?: Execution["dependency"], pinned?: Execution["pinned"], origin?: Execution["origin"]): Promise<Execution> {
-    let admitted: string | undefined;
     return this.mutate(async draft => {
       if (![parent, requestId, input, strategy].every(value => typeof value === "string" && value.trim()) || input.length > 1024 * 1024 ||
           !Number.isSafeInteger(strategyVersion) || strategyVersion < 1) throw Error("Invalid execution submission");
@@ -833,19 +835,11 @@ export class ExecutionStore {
         return old;
       }
       if (draft.executions.length >= 2000) throw Error("Retained execution limit reached; archive only after reconciliation");
-      this.submitGuard?.(parent, dependency, origin);
-      // Visible synchronously from admission until the write finished (see finally below).
-      if (dependency?.taskId) { const id = dependency.taskId; this.inflightTasks.set(id, (this.inflightTasks.get(id) ?? 0) + 1);
-        admitted = id; }
       if (origin !== undefined && !validAddress(origin)) throw Error("Invalid execution origin");
       const task: Execution = { recoveryEnrollment: "current", dependency: structuredClone(dependency), ...(origin ? { origin: structuredClone(origin) } : {}), pinned: structuredClone(pinned), id: randomUUID(), parent, requestId, input, strategy, strategyVersion, status: "ready", restarts: 0 };
       draft.executions.push(task);
       this.event(draft, task, "accepted", "Auftrag angenommen");
       return task;
-    }).finally(() => {
-      if (!admitted) return;
-      const n = (this.inflightTasks.get(admitted) ?? 1) - 1;
-      if (n > 0) this.inflightTasks.set(admitted, n); else this.inflightTasks.delete(admitted);
     });
   }
   /** Persist before dispatcher startup: accepted/interrupted work stays current;
