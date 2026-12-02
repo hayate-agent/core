@@ -253,8 +253,12 @@ budget after the owner has reached needs-attention.
 
 After a successful maintenance boundary and saved state, Harness queues a short
 separate completion notice to the originating reply destination: `♻️ Kontext kompaktiert.` or
-`🔄 Neue Sitzung übernommen; Rückschau gespeichert.`. Recovered older handovers
-without an archive announce only the session switch. A normally silent `NO_REPLY`
+`🔄 Neue Sitzung übernommen; Rückschau gespeichert, Verlauf archiviert.`. The handover notice
+reflects the recorded `summaryStatus`: only when no retrospective was generated (timeout,
+invalid, failed or unavailable summary) does it say that the new session continues from a
+basic checkpoint and reads the archive as needed. Recovered older handovers without an
+archive announce only the session switch. Notices use the conversation's language
+(`language.conversations` / `language.default`, English if unset). A normally silent `NO_REPLY`
 turn still delivers the notice through the normal reply destination/durable outbox.
 No-op checks and cooldowns do not announce success. Failures report that maintenance
 has not fully completed, without exposing model/runtime exception details or claiming
