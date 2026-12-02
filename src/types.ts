@@ -33,6 +33,8 @@ export interface Inbound {
   /** Host-stamped at channel ingress: the receiving adapter declared this sender as its authenticated
    * operator (`Channel.operatorSender`). Any adapter-supplied value is stripped first. */
   operatorSurface?: true;
+  /** Host-stamped at ingress of a literal-input channel: the text is a turn, never a command. */
+  literal?: true;
   /** Explicitly admitted loop occurrence, durably retained independently of timer ticks. */
   explicitLoopRun?: boolean;
   /** Host event identity for authority checks; event data never grants continuation. */
@@ -311,6 +313,9 @@ export interface SendMeta {
   progressId?: string;
   /** Message is an approval prompt; channels may resolve it via reactions (→ /approve|/deny <id>). */
   approvalId?: string;
+  /** The text answers an operator COMMAND (e.g. "Auftrag erledigt"), it is not the agent's own output: a surface may show it set apart
+   * (italic, marked) so it cannot be taken for an answer of the agent. Never changes delivery or turn semantics. */
+  notice?: true;
   /** Stable delivery id: retries of the same reply reuse it (channels derive idempotency keys). */
   deliveryId?: string;
   /** The turn behind this reply failed or was cancelled (text is the error/partial output). */
@@ -338,6 +343,12 @@ export interface ChannelMessaging {
     destinations: Array<{ target: string; name?: string; kind?: string }>; nextCursor?: string }>;
 }
 
+/** Host controls offered to a channel for its OWN inputs. */
+export interface ChannelControl {
+  /** Cancel one accepted input of this channel: queued inputs are dropped, a running turn is aborted. */
+  cancel(sessionKey: string, inputId: string): Promise<"queued" | "running" | false>;
+}
+
 /** A messaging channel (Matrix, console, ...). */
 export interface Channel {
   readonly name: string;
@@ -351,8 +362,11 @@ export interface Channel {
   readonly conversationPolicy?: 1;
   /** Resolved global/per-gateway policy, applied before start. */
   configureGateway?(settings: import("./gateway-settings.js").GatewaySettings): void;
+  /** Inputs are always literal turns: never slash commands or budget phrases. For external
+   * programmatic clients (e.g. an MCP gateway) that are not the operator. */
+  readonly literalInput?: true;
   /** `deliverInbound` resolves once the input is durably accepted (safe to acknowledge upstream). */
-  start(deliverInbound: (input: Inbound) => Promise<void>, dedup?: DedupPins): Promise<void>;
+  start(deliverInbound: (input: Inbound) => Promise<void>, dedup?: DedupPins, control?: ChannelControl): Promise<void>;
   send(to: Address, text: string, meta?: SendMeta): Promise<void>;
   /** Supports stable logical progress IDs and final replacement through send(). */
   editableProgress?: boolean;
