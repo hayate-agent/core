@@ -145,25 +145,6 @@ export class Subagents {
       requestId: r.id, input: r.handover.task, strategy: "native-subagent", strategyVersion: 1,
       status: "completed", restarts: 0, result: r.result };
   }
-  /** Terminal child whose durable result has not yet reached Main's inbox. */
-  resultPending(parent: string, taskId: string): boolean {
-    return [...this.records.values()].some(r => r.parent === parent && r.parentTaskId === taskId &&
-      !!r.dependency && !r.parentStopped && r.resultEvent === "pending");
-  }
-  /** Parent task a native child belongs to (its result input carries only the execution id). */
-  resultTask(parent: string, executionId: string): string | undefined {
-    const r = this.records.get(executionId);
-    return r && r.parent === parent && !r.parentStopped ? r.parentTaskId : undefined;
-  }
-  /** Live native work for a task from ANY parent session (running, queued or result undelivered). */
-  liveForTask(taskId: string): boolean {
-    return [...this.records.values()].some(r => r.parentTaskId === taskId && !r.parentStopped &&
-      (["queued", "running"].includes(r.state) || r.resultEvent === "pending"));
-  }
-  /** Any native child ever started for this parent task (also settled ones). */
-  owned(parent: string, taskId: string): boolean {
-    return [...this.records.values()].some(r => r.parent === parent && r.parentTaskId === taskId);
-  }
   pending(parent: string, taskId?: string): boolean {
     return [...this.records.values()].some(r => r.parent === parent && (!taskId || r.parentTaskId === taskId) &&
       !!r.dependency && !r.parentStopped && !r.ownershipHold &&

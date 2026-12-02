@@ -72,7 +72,7 @@ export function projectObservation(text: string, role: string, limit: number): {
   return result(accepted, true);
 }
 
-/** Lossless authority compaction: wake prompts (e.g. Paperclip) embed the same
+/** Lossless authority compaction: wake prompts of external issue trackers may embed the same
  * issue text verbatim several times, raw and JSON-escaped. A later exact repeat
  * of a long line is replaced by a reference to its first, retained occurrence.
  * Nothing unique is removed, nothing is shortened; text without repeats is

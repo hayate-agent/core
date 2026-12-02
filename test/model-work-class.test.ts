@@ -1,7 +1,7 @@
 import test from'node:test';import assert from'node:assert/strict';import{localModelWorkHeaders,modelWorkClass}from'../src/model-work-class.js';
 test('human gateway/local requests versus machine/delegated/maintenance, no authority inferred',()=>{
  for(const k of['matrix:room','webui:conversation','slack:room','local-fixture','console:local'])assert.equal(modelWorkClass(k),'interactive');
- for(const k of['dispatch:one:claim','subagent:one','cron:job','api:paperclip:issue','api:operator-unknown','unregistered'])assert.equal(modelWorkClass(k),'background');
+ for(const k of['dispatch:one:claim','subagent:one','cron:job','api:tracker:issue','api:operator-unknown','unregistered'])assert.equal(modelWorkClass(k),'background');
  assert.equal(modelWorkClass('matrix:room',true),'background');
 });
 test('local-only headers preserve auth and explicit background; canonical casing and model switches',()=>{
