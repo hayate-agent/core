@@ -140,6 +140,9 @@ export interface OrderView {
   steps: Array<{ id: string; title: string; status: "open" | "running" | "waiting" | "done" | "omitted" }>;
 }
 export interface HostOrders { list(sessionKey: string): OrderView[] }
+/** The scheduled jobs (cron) that wake the agent up, as seen from ONE conversation: its own jobs and the agent-wide ones. Read-only; pausing,
+ * resuming and running stay with the operator command (`/cron`). */
+export interface HostCron { list(sessionKey: string): import("./scheduler.js").CronView[] }
 /** One model the operator may pick for a chat: its `provider/model` ref and the reasoning levels it supports ("off" only = no reasoning). */
 export interface ModelChoice { ref: string; reasoning: string[] }
 /** The models this agent can use, read-only (for a model picker). Choosing one stays with the operator command (`/model`, `/reasoning`). */
@@ -158,6 +161,8 @@ export interface PluginAPI {
   readonly mcpTools?: import("./mcp-management.js").DashboardToolHost;
   /** The operator's orders of ONE conversation, read-only (for a work view). Changing an order stays with the operator command. */
   readonly orders?: HostOrders;
+  /** The scheduled jobs of ONE conversation (plus agent-wide ones), read-only (for a work view). */
+  readonly cron?: HostCron;
   /** The usable models with their reasoning levels, read-only (for a model picker in the chat header). */
   readonly models?: HostModels;
   readonly services: PluginServices;
@@ -218,7 +223,7 @@ export class PluginHost {
   private loading?: Promise<void>;
   private stopping?: Promise<void>;
 
-  load(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "orders" | "models">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
+  load(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "orders" | "models" | "cron">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
     if (this.closed || this.closing) return Promise.reject(new Error("Plugin host is closed"));
     if (this.loading) return Promise.reject(new Error("Plugin activation already in progress"));
     const loading = this.activate(files, context, reserved, reservedChannels, bundled, optionalModules);
@@ -227,7 +232,7 @@ export class PluginHost {
     return loading;
   }
 
-  private async activate(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "orders" | "models">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
+  private async activate(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "orders" | "models" | "cron">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
     if (this.closed) throw new Error("Plugin host is closed");
     const names = new Set([...reserved, ...this.commands.keys()]);
     const channelNames = new Set([...reservedChannels, ...this.channels.keys()]);
