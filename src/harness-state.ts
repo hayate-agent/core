@@ -108,6 +108,9 @@ export interface DurableTask {
   wait?: { reason: string; nextAt: number; deadline: number; operatorMark?: string };
   /** Paused after the single evidence-stalled question; the next operator message re-arms one reassessment. */
   evidenceStalled?: true;
+  /** Highest ledgered operator ingress sequence of the conversation when the order paused. Newer operator input that
+   * never re-armed it was lost on its way: the host re-arms it itself, once per such input. */
+  evidenceStalledSeq?: number;
   /** Order generation for which the single evidence-stalled question was already issued (never repeated). */
   evidenceQuestion?: number;
   /** This stalled order carries the conversation's one unanswered question (others pause silently). */
