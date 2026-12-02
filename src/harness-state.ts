@@ -111,6 +111,9 @@ export interface DurableTask {
   /** Highest ledgered operator ingress sequence of the conversation when the order paused. Newer operator input that
    * never re-armed it was lost on its way: the host re-arms it itself, once per such input. */
   evidenceStalledSeq?: number;
+  /** Consecutive host-continued turns of this task that ended silently (NO_REPLY) without any work, whichever
+   * assessment path admitted them. The second one stops automatic work like an exhausted silent recheck. */
+  silentTurns?: number;
   /** Order generation for which the single evidence-stalled question was already issued (never repeated). */
   evidenceQuestion?: number;
   /** This stalled order carries the conversation's one unanswered question (others pause silently). */

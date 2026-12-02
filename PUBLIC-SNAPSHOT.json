@@ -1,5 +1,5 @@
 {
-  "contentDigest": "407e141f74cc0149d2b6c437e8e7814a827163370496ceb3dd5a0ab1645e7703",
+  "contentDigest": "2087cee0f12ef60195a85dbd384b9596025c96bfb7874cc36525fd3c5fb75eb7",
   "files": [
     {
       "mode": "100644",
@@ -29,7 +29,7 @@
     {
       "mode": "100644",
       "path": "README.md",
-      "sha256": "0fd41889b5c8f33784c418173963688441c1a4142983f8f3e0fde129a3896760"
+      "sha256": "27696883786639bb348e1f8ca086a4bd89b1a30b324e5ffa04ce4ba956af7a55"
     },
     {
       "mode": "100644",
@@ -189,7 +189,7 @@
     {
       "mode": "100644",
       "path": "docs/gateways.md",
-      "sha256": "f137d8d2f51cc3199cca9eeb8ab406b5b7bd0fe133e85d5d526cdbb0f014f25a"
+      "sha256": "d3a9637667cf457dbd0d0b2220d0f799991d0523e641998447c88056e60f4471"
     },
     {
       "mode": "100644",
@@ -594,7 +594,7 @@
     {
       "mode": "100644",
       "path": "scripts/test.mjs",
-      "sha256": "ea4a301a7786f6effd1e8ae8cdb483416ed9e93208e623093fe5b40bc713581f"
+      "sha256": "2cb5a39e1cc1aaf8499d27caa342a5e98dfd3430c5ba9ed5b472d3b7d3c69019"
     },
     {
       "mode": "100644",
@@ -964,12 +964,12 @@
     {
       "mode": "100644",
       "path": "src/harness-state.ts",
-      "sha256": "cff6fabfd2fd1e7dac167aca9efbbdd6107b75bacfe2729da3c113c6f2c93bce"
+      "sha256": "c627b257f3d5ab0a88859dd9662d15529d5827027853d59d8bba8a79ad60ffff"
     },
     {
       "mode": "100644",
       "path": "src/harness.ts",
-      "sha256": "978b87c514bf05497e0fb2127cae590abc1e4a7bf9e703918a0840391175d30a"
+      "sha256": "8002db491ab985d5cd42f8b4f7d4e798bca2a79b113709d691bca34a6450dc86"
     },
     {
       "mode": "100644",
@@ -4188,6 +4188,11 @@
     },
     {
       "mode": "100644",
+      "path": "test/silent-order-loop.test.ts",
+      "sha256": "a5ec6e25f1ca605a8531f10dc916ac101c21136602fe72d79d4548e790305f84"
+    },
+    {
+      "mode": "100644",
       "path": "test/skill-catalog.test.ts",
       "sha256": "b47139b254546d0beac20fd83c2c3bde12456254546b1822b836c9d150eea80b"
     },
@@ -4990,5 +4995,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "6adac5b373e2ea41ce025e18c35b9fe939cd71c9",
   "schema": 1,
-  "sourceSHA": "7c34bb02a9716fbecd0ee4438b5fc541b12a78e8"
+  "sourceSHA": "5906bb268215c7a27be6e50f8e83efc655371524"
 }
