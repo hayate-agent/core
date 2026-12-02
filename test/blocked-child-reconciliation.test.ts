@@ -117,14 +117,15 @@ test("worker winning the claim race leaves the parent queued until a tick after 
  f.runtime.open = async (...args) => { opens++; return open(...args); };
  f.h.resume();
  await f.h.tick();
- await new Promise(resolve => setTimeout(resolve, 20));
+ // The rejected parent attempt must finish before the worker is failed and
+ // the retry tick is sent; otherwise the tick can race the still-running pump.
+ await f.h.waitForSessionIdle("mem:room1");
  assert.equal(opens, 0);
  assert.equal(f.h.pendingInputs().some(input => input.taskId === "parent"), true);
  await f.store.fail(f.child.id, claimed.token!, "worker-failed");
  await f.h.tick();
- for (let i = 0; i < 100 && !opens; i++) await new Promise(resolve => setTimeout(resolve, 2));
- assert.equal(opens, 1);
  await f.h.waitForSessionIdle("mem:room1");
+ assert.equal(opens, 1);
 });
 
 test("completed worker result turn fences retry of an inactive sibling", async t => {
