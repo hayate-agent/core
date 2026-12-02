@@ -1,5 +1,6 @@
 {
-  "context.handoverArchived": "🔄 Neue Sitzung übernommen; Verlauf archiviert. Die Rückschau kann unvollständig sein.",
+  "context.handoverArchived": "🔄 Neue Sitzung übernommen; Rückschau gespeichert, Verlauf archiviert.",
+  "context.handoverCheckpoint": "🔄 Neue Sitzung übernommen; Verlauf archiviert. Es konnte keine Rückschau erzeugt werden, die neue Sitzung setzt deshalb an einem einfachen Checkpoint an und liest bei Bedarf im Archiv nach.",
   "context.handover": "🔄 Neue Sitzung übernommen.",
   "context.compacted": "♻️ Kontext kompaktiert.",
   "task.cancelled": "⏹️ Abgebrochen.",
