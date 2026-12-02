@@ -1,5 +1,5 @@
 {
-  "contentDigest": "148accd85c6645161bfa01968a96dadf835a00d2cdf4deed4da32ca8399e64e5",
+  "contentDigest": "bc3d3a65ca03d99c4663e8c3ac90496dd87421b74287a2ce8054e952403b2e8d",
   "files": [
     {
       "mode": "100644",
@@ -354,7 +354,7 @@
     {
       "mode": "100644",
       "path": "docs/plugins.md",
-      "sha256": "3f87a9c6a6461440ad193c177cfe8dd7079b9d5c41e18c4cb1451592570dc9be"
+      "sha256": "b20582ce071c923478b08080c769f84a4a18f2ef839b1e82ee7bb08197c07a86"
     },
     {
       "mode": "100644",
@@ -739,7 +739,7 @@
     {
       "mode": "100644",
       "path": "src/commands.ts",
-      "sha256": "23e89609c664df90f18ee5dbce27ad7c8344f56e54587112ab348a5714a6aa8e"
+      "sha256": "6d54e95410b12b606263ee3b0e19218849c13420383a1eddb71d4c5bf0a7cd6d"
     },
     {
       "mode": "100644",
@@ -834,7 +834,7 @@
     {
       "mode": "100644",
       "path": "src/delivery/outbox.ts",
-      "sha256": "b3851f1fb970c98613489b575e6bbbb0ddcfcf7f47268131beaa4ee420ae8f0c"
+      "sha256": "a0e2c5670a9993dd9def5a4b7f30460904c1f0d6b697ea9960c1bebd2ae24d61"
     },
     {
       "mode": "100644",
@@ -964,7 +964,7 @@
     {
       "mode": "100644",
       "path": "src/harness.ts",
-      "sha256": "6f4545882285d46fedace82317bbeeca8d81cb8cc94efbae55ec9d3b56f0bd0c"
+      "sha256": "4c7d16d472de8a2b0db5f5242d1c5ab7aad75bb2180ca7508f4800dbc70465e3"
     },
     {
       "mode": "100644",
@@ -1179,7 +1179,7 @@
     {
       "mode": "100644",
       "path": "src/operator-identity.ts",
-      "sha256": "e566f8c8a27b9e97aa218027847c73467ead0bd9204e5ff441cd2330f2283a19"
+      "sha256": "ca2d6c161322bed1542eaf47c6e930c826326a4b7015733e5b30b2d67bc5adbc"
     },
     {
       "mode": "100644",
@@ -1234,7 +1234,7 @@
     {
       "mode": "100644",
       "path": "src/plugins.ts",
-      "sha256": "35165ead8702bac23575e6b48cd6c8db480617a70df38439d9361dc6daedbe29"
+      "sha256": "56d9fa2174d5a0705c304b3d5afab8062aa20b3d176c5622bc475f8e3af25d4d"
     },
     {
       "mode": "100644",
@@ -1549,7 +1549,7 @@
     {
       "mode": "100644",
       "path": "src/types.ts",
-      "sha256": "a2aaf7705323fd275996f15008198f0ba2b3ff6e595be13121b44a2415ddaedd"
+      "sha256": "b04ecf613c94499a2437c1cabb05d869fbad9fbd8888933c44a035e37beaea17"
     },
     {
       "mode": "100644",
@@ -3534,7 +3534,7 @@
     {
       "mode": "100644",
       "path": "test/orders-start-stop.test.ts",
-      "sha256": "af524fd7cafec3a3aacaa2b4c99d263bf7caed00da033eee786f335dc4589961"
+      "sha256": "ec323e44642dd18d49ebd5bb7995f35942ddd4a727868f9e31931fd92bb1d194"
     },
     {
       "mode": "100644",
@@ -3639,7 +3639,7 @@
     {
       "mode": "100644",
       "path": "test/plugin-channels.test.ts",
-      "sha256": "9a11c26aac2b8a90599af417fea32a6d626d39e20ad96664cfd7522574d7bf04"
+      "sha256": "49706044ba812d8e8ab0ccaf246ae68b4844abaffb0c768edd4bfdf2bfdfcd27"
     },
     {
       "mode": "100644",
@@ -4995,5 +4995,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "3e7391f0eaaab97b3c20ef1d23688c148ca0e3a9",
   "schema": 1,
-  "sourceSHA": "11995f1f894f1d998052a08cf33845ceeca2e832"
+  "sourceSHA": "b0e85fe1f754f09f433751f6425e6d29b55e77c4"
 }

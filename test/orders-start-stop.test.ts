@@ -13,11 +13,11 @@ import type { Address, Channel, Inbound } from "../src/types.js";
 import { FakeRuntime } from "./fakes.js";
 
 class NamedChannel implements Channel {
-  sent: Array<{ to: Address; text: string }> = [];
+  sent: Array<{ to: Address; text: string; meta?: import("../src/types.js").SendMeta }> = [];
   deliver?: (input: Inbound) => Promise<void>;
   constructor(readonly name: string, readonly operatorSender?: string) {}
   async start(deliver: (input: Inbound) => Promise<void>) { this.deliver = deliver; }
-  async send(to: Address, text: string) { this.sent.push({ to, text }); }
+  async send(to: Address, text: string, meta?: import("../src/types.js").SendMeta) { this.sent.push({ to, text, meta }); }
   async stop() {}
 }
 const key = "webui:c1";
@@ -47,7 +47,7 @@ async function fixture(t: import("node:test").TestContext, patch: Partial<Durabl
     await harness.drained(); return webui.sent.map(m => m.text).join("\n");
   };
   const task = () => harness.taskBudgetStatus(key, "t1").task;
-  return { harness, store, ref, send, task, prompts, checks: () => checks };
+  return { harness, store, ref, send, task, prompts, checks: () => checks, webui };
 }
 
 test("/orders shows a stalled order's runtime state and /orders start resumes it through a fresh independent check", async t => {
@@ -266,4 +266,23 @@ test("a failed stop save keeps input that arrived while the save was pending", a
   f.harness.onStateChange = async () => { s.queue.push(arrived); throw Error("disk full"); };
   await assert.rejects(f.harness.operatorOrderControl(f.ref.id, "stop", "s1", "op"), /disk full/);
   assert.deepEqual(s.queue.map(input => input.id), ["c1", "n1"], "the removed input is back and the new one is kept");
+});
+
+test("the answer to an operator command is marked as a notice, so a surface can set it apart from the agent's own output", async t => {
+  const f = await fixture(t);
+  await f.send(`/orders done ${f.ref.id}`);
+  const answers = f.webui.sent.filter(m => /Auftrag erledigt/.test(m.text));
+  assert.equal(answers.length, 1, JSON.stringify(f.webui.sent.map(m => m.text)));
+  assert.equal(answers[0].meta?.notice, true, "command replies carry notice");
+  assert.equal(answers[0].meta?.outcome, undefined, "a notice is not a turn outcome");
+  f.webui.sent.length = 0;
+  await f.send("/orders");
+  assert.ok(f.webui.sent.length > 0 && f.webui.sent.every(m => m.meta?.notice === true), "listing orders is a command reply too");
+});
+
+test("the agent's own reply to a normal message is NOT marked as a notice", async t => {
+  const f = await fixture(t);
+  await f.send("Hallo, wie geht es?");
+  assert.ok(f.webui.sent.length > 0, "the agent answered");
+  assert.ok(f.webui.sent.every(m => m.meta?.notice !== true), JSON.stringify(f.webui.sent.map(m => [m.text, m.meta])));
 });

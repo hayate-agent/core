@@ -362,10 +362,28 @@ export class Harness {
   /** Channel ingress provenance: strip any adapter-supplied operator stamp, then stamp only inputs that
    * this adapter delivers for its own reply channel with its declared operator sender. */
   private channelIngress(channel: Channel, input: Inbound): Inbound {
-    const { operatorSurface: _forged, ...clean } = input;
-    void _forged;
+    const { operatorSurface: _forged, literal: _literal, ...clean } = input;
+    void _forged; void _literal;
+    // A literal-input channel (external programmatic clients) is never an operator surface and
+    // its text never runs as a command or budget phrase.
+    if (channel.literalInput) return { ...clean, literal: true };
     return channel.operatorSender && clean.source === "channel" && clean.replyTo?.channel === channel.name &&
       clean.sender === channel.operatorSender ? { ...clean, operatorSurface: true } : clean;
+  }
+  /** Cancel scoped to the channel's own sessions: an input is addressed only in a session that
+   * this channel's inputs reply to. */
+  private channelControl(channel: Channel): import("./types.js").ChannelControl {
+    return Object.freeze({
+      cancel: async (sessionKey: string, inputId: string) => {
+        const s = this.sessions.get(sessionKey);
+        if (!s) return false;
+        // Check ownership of exactly the input cancel() selects (same selection order), so a
+        // colliding id of another channel's input is never cancelled through this channel.
+        const target = s.current?.id === inputId && s.running ? s.current : s.queue.find(q => q.id === inputId);
+        if (!target || target.replyTo?.channel !== channel.name) return false;
+        return this.cancel(sessionKey, inputId);
+      },
+    });
   }
   addChannel(channel: Channel): void {
     applyGatewaySettings(channel, this.opts.gateways);
@@ -402,12 +420,12 @@ export class Harness {
     try {
       if (candidate) {
         applyGatewaySettings(candidate, this.opts.gateways);
-        await candidate.start((input) => this.accept(this.channelIngress(candidate, input)), pins);
+        await candidate.start((input) => this.accept(this.channelIngress(candidate, input)), pins, this.channelControl(candidate));
         this.channels.set(name, candidate);
       }
     } catch (err) {
       await candidate?.stop(10000).catch(() => {});
-      if (old) { await old.start((input) => this.accept(this.channelIngress(old, input)), pins); this.channels.set(name, old); }
+      if (old) { await old.start((input) => this.accept(this.channelIngress(old, input)), pins, this.channelControl(old)); this.channels.set(name, old); }
       throw err;
     }
     } finally { this.gatewayChanging = false; }
@@ -415,7 +433,7 @@ export class Harness {
 
   async start(): Promise<void> {
     const pins = { pin: (ids: Iterable<string>) => this.pinSeen(ids), unpin: (ids: Iterable<string>) => this.unpinSeen(ids) };
-    for (const ch of this.channels.values()) await ch.start((input) => this.accept(this.channelIngress(ch, input)), pins);
+    for (const ch of this.channels.values()) await ch.start((input) => this.accept(this.channelIngress(ch, input)), pins, this.channelControl(ch));
     await this.flushMaintenanceNotices();
     this.timer = setInterval(() => void this.tick(), this.opts.tickMs);
     this.timer.unref?.();
@@ -2359,7 +2377,7 @@ export class Harness {
     // Slash commands are a chat feature; API run input is always a turn (never privileged).
     // Steered text is a literal message, never another command or budget phrase: the
     // /steer command already consumed command parsing for this operator input.
-    if (input.source !== "api" && input.source !== "host" && !this.forcedSteer.has(input) && (input.text.trimStart().startsWith("/") || !!naturalBudgetReset(input.text)) && this.commandHandler) {
+    if (input.source !== "api" && input.source !== "host" && !input.literal && !this.forcedSteer.has(input) && (input.text.trimStart().startsWith("/") || !!naturalBudgetReset(input.text)) && this.commandHandler) {
       this.inbox.runningCommands.add(input);
       let handled: boolean;
       try {
@@ -2388,7 +2406,9 @@ export class Harness {
     // overrides and progress. Never merge it into another prompt, nor steer or
     // interrupt another input into an API prompt and consume that input with the
     // API's reply. Queued API requests still receive foreground queue priority.
-    const separateApiTurn = input.source === "api" || s.current?.source === "api" ||
+    // Same for a literal-input channel (external clients): each request is its own turn with its
+    // own result and its own cancel target, never steered into or interrupting another.
+    const separateApiTurn = input.source === "api" || s.current?.source === "api" || !!input.literal || !!s.current?.literal ||
       !!input.attachments?.length || !!s.current?.attachments?.length;
     if (s.running && !input.recurringSource && !separateApiTurn && !this.maintenanceForeground.has(input) && (yieldToOperator || (input.source !== "host" && s.current?.source !== "host"))) {
       if ((yieldToOperator || this.busyMode === "steer" || this.forcedSteer.has(input)) && s.session && s.current) {
@@ -4811,14 +4831,14 @@ export class Harness {
    * accepted, the reply is saved together with the command's effect and seen id, and delivered
    * (with retries, never re-running the command) once that save succeeded.
    */
-  post(input: Inbound, text: string): void {
+  post(input: Inbound, text: string, options: { notice?: true } = {}): void {
     const s = this.state(input.sessionKey);
     const dest = input.replyTo ?? s.replyTo ?? this.home;
     if (!dest) {
       this.log(`no address for reply, handled locally: ${text.slice(0, 80)}`);
       return;
     }
-    const entry = this.outbox.create(s.key, dest, text);
+    const entry = { ...this.outbox.create(s.key, dest, text), ...(options.notice ? { notice: true as const } : {}) };
     s.outbox.push(entry);
     // Persistence barrier: no flush path sends it before a save that includes the command's
     // effect. accept() awaits that save itself; other callers get it here (tick retries).
