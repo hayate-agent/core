@@ -386,3 +386,10 @@ export class RunRegistry {
     }
   }
 }
+
+/** Startup: a run is alive while its input is pending or an answer for it is in the restored outbox. */
+export function apiRunAlive(pending: readonly { id?: string }[], outbox: readonly { to: { channel: string; target: string } }[]): (run: RunRecord) => boolean {
+  const pendingIds = new Set(pending.map(input => input.id));
+  const answered = new Set(outbox.filter(entry => entry.to.channel === "api").map(entry => entry.to.target));
+  return run => pendingIds.has(run.input_id) || answered.has(run.run_id);
+}
