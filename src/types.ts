@@ -313,6 +313,9 @@ export interface SendMeta {
   progressId?: string;
   /** Message is an approval prompt; channels may resolve it via reactions (→ /approve|/deny <id>). */
   approvalId?: string;
+  /** The text answers an operator COMMAND (e.g. "Auftrag erledigt"), it is not the agent's own output: a surface may show it set apart
+   * (italic, marked) so it cannot be taken for an answer of the agent. Never changes delivery or turn semantics. */
+  notice?: true;
   /** Stable delivery id: retries of the same reply reuse it (channels derive idempotency keys). */
   deliveryId?: string;
   /** The turn behind this reply failed or was cancelled (text is the error/partial output). */
