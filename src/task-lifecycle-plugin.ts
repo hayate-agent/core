@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Harness } from "./harness.js";
 import type { PluginModule } from "./plugins.js";
 import { renderTask, type TaskTodo } from "./task-lifecycle.js";
@@ -10,11 +10,14 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
     const store = harness.opts.executionStore;
     if (!store) throw Error("Task lifecycle store required");
     api.registerCommand({ name: "orders", admin: true,
-      help: "Orders: /orders [all|show <id>|done <id>|reopen <id>]. In a WebUI/workspace chat the list shows that chat's orders; /orders all and messengers show all. Operator completion overrides technical validation.",
+      help: "Orders: /orders [all|show <id>|start <id>|stop <id>|done <id>|reopen <id>]. In a WebUI/workspace chat the list shows that chat's orders; /orders all and messengers show all. start continues a paused order (fresh independent check), stop ends its work but keeps it open. Operator completion overrides technical validation.",
       async run(args, ctx) {
         if (!ctx.operatorAuthorized || ctx.source !== "channel") throw Error("Authentic operator command ingress required");
         const [action, id, ...extra] = args.trim().split(/\s+/);
-        const list = (tasks: ReturnType<typeof store.tasks>) => tasks.slice(-20).map(t => `${t.id} · ${t.operatorStatus} · ${t.original.slice(0, 140)}`).join("\n");
+        const list = (tasks: ReturnType<typeof store.tasks>) => tasks.slice(-20).map(t => {
+          const runtime = t.operatorStatus === "open" ? harness.orderRuntime(t.id) : undefined;
+          return `${t.id} · ${t.operatorStatus}${runtime ? ` · ${runtime}` : ""} · ${t.original.slice(0, 140)}`;
+        }).join("\n");
         if (action === "all" && id === undefined) return list(store.tasks()) || "Keine gespeicherten Aufträge.";
         if (!args.trim()) {
           // A WebUI/workspace chat is one of many conversations: list only its own orders. Messengers list all.
@@ -23,9 +26,11 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
           return list(store.tasks().filter(t => own.has(t.id))) || "Keine Aufträge in diesem Chat. /orders all zeigt alle.";
         }
         const task = store.coreTask(id);
-        if (!task || extra.length) throw Error("Use /orders show|done|reopen <exact-id>");
-        if (action === "show") return renderTask(task);
-        if (action !== "done" && action !== "reopen") throw Error("Use /orders show|done|reopen <exact-id>");
+        if (!task || extra.length) throw Error("Use /orders show|start|stop|done|reopen <exact-id>");
+        if (action === "show") { const runtime = harness.orderRuntime(id); return renderTask(task) + (runtime ? `\nLaufzeit: ${runtime}` : ""); }
+        if (action === "start" || action === "stop")
+          return harness.operatorOrderControl(id, action, `command:${createHash("sha256").update(ctx.inputId ?? randomUUID()).digest("hex").slice(0, 40)}`, (ctx.sender ?? "operator").slice(0, 256));
+        if (action !== "done" && action !== "reopen") throw Error("Use /orders show|start|stop|done|reopen <exact-id>");
         return harness.operatorTaskDecision(id, action === "done" ? "close" : "reopen", `command:${ctx.inputId ?? randomUUID()}`, args, ctx.sessionKey, undefined, ctx.operatorSeq);
       },
     });

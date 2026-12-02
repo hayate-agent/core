@@ -743,6 +743,14 @@ export class ExecutionStore {
   /** Identity watermark of all authentic operator sources of the conversation's non-scheduled
    * orders: any new operator source changes it, independent of clock resolution. */
   operatorMark(sessionKey: string): string { return operatorMarkOf(this.data.taskBook, sessionKey); }
+  /** Highest ingress sequence of the operator's own input in one conversation (0: none sequenced). Monotonic: ledger
+   * retention may lower it, never raise it without new input. Unsequenced legacy sources never count. */
+  operatorSeqHigh(sessionKey: string): number {
+    const book = this.data.taskBook; if (!book) return 0;
+    const ids = new Set(book.bindings.filter(b => b.sessionKey === sessionKey).map(b => b.ref.id));
+    return Math.max(0, ...book.tasks.filter(t => ids.has(t.id) && !t.scheduled)
+      .flatMap(t => t.sources.filter(src => src.kind === "operator" && Number.isSafeInteger(src.seq)).map(src => src.seq!)));
+  }
   laterOperatorInput(sessionKey: string, ref: TaskRef): Array<{ at: number; text: string; truncated?: true }> {
     return this.data.taskBook ? laterOperatorInput(this.data.taskBook, sessionKey, ref) : [];
   }
