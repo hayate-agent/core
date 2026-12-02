@@ -120,7 +120,8 @@ const BUSY_MODES: BusyMode[] = ["queue", "steer", "interrupt"];
 
 /** Command replies go through the durable outbox: delivery retries never re-run the command. */
 function reply(ctx: CommandContext, input: Inbound, text: string): void {
-  ctx.harness.post(input, text);
+  // The answer to an operator command: marked, so a surface can set it apart from the agent's own output.
+  ctx.harness.post(input, text, { notice: true });
 }
 
 function recurringCommand(kind: "heartbeat" | "loop"): Command["run"] {
