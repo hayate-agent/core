@@ -29,8 +29,8 @@
     "matrix-sync.ts": "32a217a65dc5f05f0c0940e2f52426c1ab2044688513befb282af7376943b5c1",
     "memory-orchestration-plugin.ts": "c796ff18def036016ac47095d18a490fab0d15ff8eaff342e463babc16bf78ea",
     "memory-plugin.ts": "a73c9c479e9665472732db1648059991430386fe5d764ad5417dbc553acdb104",
-    "memory-service.ts": "83e0202810ddb172976caba9fbff2df9131c12e245746c33e0a3622b79d173db",
-    "native-activity.ts": "881bb43183c892702b096d320e4c4d7f68d76d5a647e6ec7988d8f9bbc8d0a3d",
+    "memory-service.ts": "bc4b59fd268af9b66ffbbfdb999f623ea427f0bedc622d47a191630cff8ad926",
+    "native-activity.ts": "93e64d839e142fd03cff20d3c1e3499ef04276b079efbbabc9c73209f99313a0",
     "nightly-default.ts": "e2669a2947bc9060d68f1dd8d4f903c4646b37ea91ca96ff492ecfb0c012b79f",
     "nightly-strategy-plugin.ts": "f2307c66003387167318055b7e49ce84e115ffd5d8e7d1a21ae8106318dbc0a8",
     "output-language.ts": "7ddc3dbeb169dfdb168b0b63fe5129c998b368cb51d2621613a2cf5f00ff652a",
@@ -56,6 +56,6 @@
     "wasm-tools-plugin.ts": "438c6ac8899e283e4268f51ef451275bf16a37b584db84ee8302a26200cc70de"
   },
   "repository": "https://git.vanillacore.net/harness/plugins",
-  "revision": "86d54f7d5bd8bf7d9ab3aedf5bf2f0ad353afd28",
+  "revision": "fb85022d545d2d2ddb0175d20b38f7887c258cf6",
   "schema": 1
 }
