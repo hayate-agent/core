@@ -191,3 +191,30 @@ test("literal client requests stay separate turns under steer and interrupt busy
     } finally { await harness.stop(0); for (const key of ['testPluginReplies','testPluginDeliver','testPluginControl']) delete (globalThis as any)[key]; }
   }
 });
+
+test("cancel ownership binds to the exact input cancel would select, also for colliding ids", async () => {
+  const runtime = new FakeRuntime();
+  const harness = new Harness({ runtime, tickMs: 60000, log: () => {} });
+  try {
+    await fixture(literalTransport, async (host) => {
+      for (const channel of host.channels.values()) harness.addChannel(channel);
+      const mem = new MemoryChannel(); harness.addChannel(mem);
+      await harness.start();
+      const control = (globalThis as any).testPluginControl, deliver = (globalThis as any).testPluginDeliver;
+      await harness.sessionFor("plugin:clients:c1");
+      const release = runtime.sessions.get("plugin:clients:c1")!.hold();
+      // A foreign input runs; this channel's own input is queued behind it. Then both carry the same
+      // id (ids are transport-supplied; a collision must never let one channel cancel the other).
+      await harness.accept({ sessionKey: "plugin:clients:c1", text: "foreign", source: "channel", id: "mem:foreign", replyTo: { channel: "mem", target: "r" } });
+      while (!harness.state("plugin:clients:c1").running) await new Promise(r => setImmediate(r));
+      await deliver({ session: "c1", target: "own", text: "own", id: "dup" });
+      const state = harness.state("plugin:clients:c1");
+      assert.equal(state.queue.at(-1)!.id, "plugin:clients:dup");
+      state.current!.id = "plugin:clients:dup";
+      assert.equal(await control.cancel("c1", "dup"), false, "the selected (running) input is foreign");
+      assert.equal(runtime.sessions.get("plugin:clients:c1")!.aborted, 0, "the foreign running input was not aborted");
+      assert.equal(state.queue.length, 1, "the queued own input was not touched either");
+      release();
+    });
+  } finally { await harness.stop(0); delete (globalThis as any).testPluginControl; delete (globalThis as any).testPluginDeliver; delete (globalThis as any).testPluginReplies; }
+});

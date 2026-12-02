@@ -376,8 +376,11 @@ export class Harness {
     return Object.freeze({
       cancel: async (sessionKey: string, inputId: string) => {
         const s = this.sessions.get(sessionKey);
-        const own = (input?: Inbound) => !!input && input.id === inputId && input.replyTo?.channel === channel.name;
-        if (!s || !(own(s.current) || s.queue.some(own))) return false;
+        if (!s) return false;
+        // Check ownership of exactly the input cancel() selects (same selection order), so a
+        // colliding id of another channel's input is never cancelled through this channel.
+        const target = s.current?.id === inputId && s.running ? s.current : s.queue.find(q => q.id === inputId);
+        if (!target || target.replyTo?.channel !== channel.name) return false;
         return this.cancel(sessionKey, inputId);
       },
     });
