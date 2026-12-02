@@ -1,5 +1,5 @@
 {
-  "contentDigest": "cf67923b9c0d0c99ee0e12470dad5978fa87ab04db380eaef746b7fb05dd7ddb",
+  "contentDigest": "407e141f74cc0149d2b6c437e8e7814a827163370496ceb3dd5a0ab1645e7703",
   "files": [
     {
       "mode": "100644",
@@ -739,7 +739,7 @@
     {
       "mode": "100644",
       "path": "src/cli.ts",
-      "sha256": "9f3e9a9ce418a4a15497c7ec3eceacc2d65a425934c471eed420d3455590688a"
+      "sha256": "00d153ccfd59f74a56e66ebb81540d3136c9a0f4587486991b0b13ebfe2fa651"
     },
     {
       "mode": "100644",
@@ -1239,7 +1239,7 @@
     {
       "mode": "100644",
       "path": "src/plugins.ts",
-      "sha256": "3ab5d9abc16381642f7c2452fb5e8f6b9f907410cd23d2a9efddb46291ad6655"
+      "sha256": "5806276764fbcbd937ad67db7115c06fdf6ad27073ed9b63c384a967c0e7a7e3"
     },
     {
       "mode": "100644",
@@ -1364,7 +1364,7 @@
     {
       "mode": "100644",
       "path": "src/runtime/pi.ts",
-      "sha256": "1de795974e973bc808eb52ae15cea9bf6ae6710e63b5d17b24377948131723e2"
+      "sha256": "62193a8ec58ee1c2d5babb79ced1f45c0cc30a09c2f24cbb000302c6ca1aa5a1"
     },
     {
       "mode": "100644",
@@ -1554,7 +1554,7 @@
     {
       "mode": "100644",
       "path": "src/types.ts",
-      "sha256": "c8fa80c90965b0ee69183e63f93ee2a9e8f38a03d072d22ff888598b995356c1"
+      "sha256": "c64d49f44e0de4c2be837b083602fc861452fd3711eb5f3342d2b73ffa73d66f"
     },
     {
       "mode": "100644",
@@ -3255,6 +3255,11 @@
       "mode": "100644",
       "path": "test/model-catalog-reload.test.ts",
       "sha256": "11712d75f7c9958e222af274078d8bd2b6ca42d39bbe0f8e3b9057407e1c97ad"
+    },
+    {
+      "mode": "100644",
+      "path": "test/model-choices.test.ts",
+      "sha256": "9841540a05476cfbec2c99206a04280ec0dcddd77e399836c3c4a55013c36827"
     },
     {
       "mode": "100644",
@@ -4985,5 +4990,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "6adac5b373e2ea41ce025e18c35b9fe939cd71c9",
   "schema": 1,
-  "sourceSHA": "f926cd530dcf21bee311768ee9d0c9d8a2619e91"
+  "sourceSHA": "7c34bb02a9716fbecd0ee4438b5fc541b12a78e8"
 }
