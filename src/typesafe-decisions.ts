@@ -17,7 +17,7 @@ export const typeSafeDecisionPlugin: PluginModule = { apiVersion: 1, activate(ho
 } };
 
 /** Operator-tunable classifier floor. The pinned transport rejects every answer
- * below a hardcoded 0.9 as "unknown", which on real Paperclip reports turned
+ * below a hardcoded 0.9 as "unknown", which on real issue reports turned
  * well-supported 0.75-0.89 verdicts into Main questions. Core re-admits a
  * transport-validated answer at or above this floor. Below it the answer stays
  * "uncertain", and the configured model validator cross-checks once. */

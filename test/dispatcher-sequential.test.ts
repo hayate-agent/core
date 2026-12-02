@@ -521,7 +521,7 @@ test("Minerva: an uncertain TypeSafe step verdict is cross-checked by the model 
   assert.equal(task.question, undefined, "no Main clarification for a routine verdict");
 });
 
-test("Minerva: Paperclip-sized original mandate is assessed losslessly instead of failing closed as unavailable", async t => {
+test("Minerva: issue-tracker-sized original mandate is assessed losslessly instead of failing closed as unavailable", async t => {
   const validators = new ValidatorRegistry(); let assessments = 0; let seen = "";
   validators.register({ apiVersion: 1, name: "bounded", version: 1, requiresModel: false, maxPromptBytes: 24000, maxAuthorityPromptBytes: 56000,
     async assess(request) { assessments++; seen = request.promptText; return { state: "completed" }; } });
@@ -530,7 +530,7 @@ test("Minerva: Paperclip-sized original mandate is assessed losslessly instead o
   // Real shape: the issue body appears as description, objective JSON and wake payload JSON.
   const rules = Array.from({ length: 40 }, (_, i) => `RULE ${i}: standing operator rule number ${i} with its exact wording, recipients and approval gates. `.repeat(4).trim());
   const body = rules.join("\n");
-  const mandate = `Paperclip runtime identity\nIssue description:\n${body}\nObjective JSON: ${JSON.stringify({ objective: body })}\nWake payload JSON: ${JSON.stringify({ wake: { objective: body } })}\nFINAL RULE: never send mail externally.`;
+  const mandate = `Issue tracker runtime identity\nIssue description:\n${body}\nObjective JSON: ${JSON.stringify({ objective: body })}\nWake payload JSON: ${JSON.stringify({ wake: { objective: body } })}\nFINAL RULE: never send mail externally.`;
   assert.ok(Buffer.byteLength(mandate) > 45000, String(Buffer.byteLength(mandate)));
   const assignedRule = 'ASSIGNED RULE: reconcile internal records only, never contact "external" recipients. '.repeat(4).trim();
   const assigned = `Reconcile SHR-21329 and post the summary\n${assignedRule}\nAssigned wake: ${JSON.stringify({ objective: assignedRule })}`;
