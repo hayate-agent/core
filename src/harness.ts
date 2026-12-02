@@ -4831,14 +4831,14 @@ export class Harness {
    * accepted, the reply is saved together with the command's effect and seen id, and delivered
    * (with retries, never re-running the command) once that save succeeded.
    */
-  post(input: Inbound, text: string): void {
+  post(input: Inbound, text: string, options: { notice?: true } = {}): void {
     const s = this.state(input.sessionKey);
     const dest = input.replyTo ?? s.replyTo ?? this.home;
     if (!dest) {
       this.log(`no address for reply, handled locally: ${text.slice(0, 80)}`);
       return;
     }
-    const entry = this.outbox.create(s.key, dest, text);
+    const entry = { ...this.outbox.create(s.key, dest, text), ...(options.notice ? { notice: true as const } : {}) };
     s.outbox.push(entry);
     // Persistence barrier: no flush path sends it before a save that includes the command's
     // effect. accept() awaits that save itself; other callers get it here (tick retries).
