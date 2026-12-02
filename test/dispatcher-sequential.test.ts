@@ -1724,17 +1724,22 @@ test("Matrix status delivery failure cannot pause a persisted sequential plan", 
 test("manual pause after five continuations prevents further worker turns and successor", async t => {
   let env!: Awaited<ReturnType<typeof setup>>;
   let reviews = 0;
+  let pause!: Promise<unknown>;
   env = await setup(t, { plan: steps(["only", "simple"], ["two", "simple"]), worker: () => "x\nSTEP-STATUS: blocked: x",
     toolEvents: () => [{ name: "read", detail: "receipt", result: `verified receipt ${reviews}` }],
     verdict: () => {
-      if (++reviews > 5) { const id = env.store.list()[0]!.id; void env.dispatcher.control("parent", id, "pause"); }
+      if (++reviews > 5) { const id = env.store.list()[0]!.id; pause = env.dispatcher.control("parent", id, "pause"); }
       return JSON.stringify({ state: "continue", next: `inspect remaining item ${reviews}` });
     } });
   await env.dispatcher.start();
-  await env.dispatcher.submit("parent", "req", "two");
-  // Pause with an open unsafe intent is held as "blocked" by ExecutionStore.control (execution.ts:487).
-  for (let i = 0; i < 300 && !["paused", "blocked"].includes(env.store.list()[0]!.status); i++) await new Promise(r => setTimeout(r, 10));
-  await new Promise(r => setTimeout(r, 100));
+  const task = await env.dispatcher.submit("parent", "req", "two");
+  // Wait for this execution and its actual pause write, not a 3s wall-clock
+  // guess that expires before six durable continuations on a loaded CI runner.
+  await env.dispatcher.waitForExecution(task.id);
+  assert.ok(pause, "the sixth assessment requested the manual pause");
+  await pause;
+  await env.dispatcher.flushEvents();
+  // Pause with an open unsafe intent is held as "blocked" by ExecutionStore.control.
   assert.ok(["paused", "blocked"].includes(env.store.list()[0]!.status));
   assert.equal(env.calls.worker.length, 6);
   assert.equal(reviews, 6);
