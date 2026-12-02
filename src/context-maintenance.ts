@@ -358,6 +358,12 @@ export class ContextMaintenance {
       }
     }
   }
+  /** Says what actually happened: a generated retrospective, only a basic checkpoint, or (older recovered handovers) no archive. */
+  private handoverNotice(key: string, handover: NonNullable<ContextRecord["handover"]>): string {
+    const locale = this.noticeLanguage(key);
+    if (!handover.archiveId) return message(locale, "context.handover");
+    return message(locale, handover.summaryStatus === "generated" ? "context.handoverArchived" : "context.handoverCheckpoint");
+  }
   private recordNotice(key: string, state: ContextRecord, text: string): void {
     if (state.noticeTarget) (state.notices ??= []).push({ id: randomUUID(), sessionKey: key, to: state.noticeTarget, text, maintenance: this.recoveryHold(state) ?? { state: "notice" } });
   }
@@ -534,9 +540,7 @@ export class ContextMaintenance {
           if (state.handover.archiveId) await maintenanceStep("archive-link", () => this.archives.link(key, state.handover!.archiveId!, id));
           state.handover.phase = "switched";
           this.finishHandover(state, id);
-          state.completionNotice = state.handover.archiveId
-            ? message(this.noticeLanguage(key), "context.handoverArchived")
-            : message(this.noticeLanguage(key), "context.handover");
+          state.completionNotice = this.handoverNotice(key, state.handover);
           this.recordNotice(key, state, state.completionNotice);
           if (state.noticeTarget) state.completionNotice = undefined;
           state.sessionId = id;
@@ -684,9 +688,7 @@ export class ContextMaintenance {
         state.handover.phase = "switched";
         state.sessionId = state.handover.to;
         this.finishHandover(state, state.handover.to!);
-        const notice = state.handover.archiveId
-          ? message(this.noticeLanguage(key), "context.handoverArchived")
-          : message(this.noticeLanguage(key), "context.handover");
+        const notice = this.handoverNotice(key, state.handover);
         this.recordNotice(key, state, notice);
         await this.save(key, state);
         return state.noticeTarget ? undefined : notice;
@@ -791,7 +793,7 @@ export class ContextMaintenance {
           await maintenanceStep("archive-link", () => this.archives.link(key, prepared.archiveId, state.sessionId!));
           state.handover.phase = "switched";
           this.finishHandover(state, state.sessionId!);
-          notice = message(this.noticeLanguage(key), "context.handoverArchived");
+          notice = this.handoverNotice(key, state.handover);
         } else {
           await maintenanceStep("compact", () => this.modelStep(key, signal => session.compact(instructions, signal)));
           state.pressureSinceCompaction = true;

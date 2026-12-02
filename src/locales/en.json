@@ -1,5 +1,6 @@
 {
-  "context.handoverArchived": "🔄 Switched to a new session; history archived. The retrospective may be incomplete.",
+  "context.handoverArchived": "🔄 Switched to a new session; retrospective saved, history archived.",
+  "context.handoverCheckpoint": "🔄 Switched to a new session; history archived. No retrospective could be generated, so the new session continues from a basic checkpoint and reads the archive as needed.",
   "context.handover": "🔄 Switched to a new session.",
   "context.compacted": "♻️ Context compacted.",
   "task.cancelled": "⏹️ Cancelled.",
