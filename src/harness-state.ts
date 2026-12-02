@@ -152,6 +152,8 @@ export interface DurableTask {
   /** Queue namespace after reset; accepted IDs are never erased. */
   budgetEpoch?: string;
   explicitBlocked?: boolean;
+  /** Explicit operator start/stop of this order's work (/orders start|stop, host control); bounded audit, idempotent by request. */
+  operatorControl?: Array<{ request: string; action: "start" | "stop"; actor: string; at: number }>;
   budgetReceipts?: Array<{ request: string; action: "reset" | "resume" | "reset-resume"; actor: string; at: number;
     expected: string; before: { depth: number; repetition?: RepetitionBudget; recoveryRetry?: DurableTask["recoveryRetry"];
       recoveryAssessment?: DurableTask["recoveryAssessment"]; recoveryAttentionId?: string;
