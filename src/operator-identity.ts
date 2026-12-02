@@ -7,12 +7,15 @@ import type { Inbound } from "./types.js";
  * (`Channel.operatorSender`). Channel names alone grant nothing. Configured admin senders remain
  * operators. Superadmin authority still requires /sudo when it is configured.
  */
-export function operatorSurface(input: Pick<Inbound, "replyTo" | "source" | "operatorSurface">): boolean {
+export function operatorSurface(input: Pick<Inbound, "replyTo" | "source" | "operatorSurface" | "literal">): boolean {
+  if (input.literal) return false;
   return input.replyTo?.channel === "console" || input.source === "channel" && input.operatorSurface === true;
 }
 
 /** Operator identity of an input: console, a declared operator surface, or a configured admin sender. */
-export function isOperatorInput(input: Pick<Inbound, "replyTo" | "source" | "operatorSurface" | "sender">, admins: readonly string[]): boolean {
+export function isOperatorInput(input: Pick<Inbound, "replyTo" | "source" | "operatorSurface" | "sender" | "literal">, admins: readonly string[]): boolean {
+  // External programmatic clients (literal-input channels) are never the operator, whatever sender they name.
+  if (input.literal) return false;
   return operatorSurface(input) || !!input.sender && admins.includes(input.sender);
 }
 
