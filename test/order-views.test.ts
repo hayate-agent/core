@@ -22,3 +22,14 @@ test("orders and steps are bounded and cut", () => {
   assert.equal(views.length, 12); assert.equal(views[0].id, "t18", "the newest twelve");
   assert.equal(views[0].original.length, 300); assert.equal(views[0].steps.length, 60); assert.equal(views[0].steps[0].title.length, 300);
 });
+
+test("open orders carry their runtime state and the applicable operator command; closed ones none", () => {
+  const states: Record<string, string> = { a: "angehalten (Rückfrage offen) – /orders start", b: "läuft", c: "läuft" };
+  const views = orderViews(store([task("a"), task("b"), task("c", { operatorStatus: "done" }), task("d")], { k: ["a", "b", "c", "d"] }), id => states[id]).list("k");
+  assert.deepEqual(views.map(v => [v.id, v.runtime, v.actions]), [["a", "angehalten (Rückfrage offen)", ["start"]], ["b", "läuft", ["stop"]], ["c", undefined, undefined], ["d", undefined, undefined]]);
+});
+
+test("a failing runtime probe hides only that order's state", () => {
+  const views = orderViews(store([task("a"), task("b")], { k: ["a", "b"] }), id => { if (id === "a") throw Error("boom"); return "gestoppt"; }).list("k");
+  assert.deepEqual(views.map(v => [v.id, v.runtime, v.actions]), [["a", undefined, undefined], ["b", "gestoppt", ["start"]]]);
+});

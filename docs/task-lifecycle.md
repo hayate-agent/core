@@ -26,11 +26,30 @@ and remain unusable. Task state is not stored solely in model/session history.
 /orders show <exact-order-id>
 /orders done <exact-order-id>
 /orders reopen <exact-order-id>
+/orders start <exact-order-id>
+/orders stop <exact-order-id>
 ```
 
 On an authenticated WebUI/workspace chat (an input the host stamped as operator
 surface), `/orders` lists only the orders bound to that chat. Messengers and the
 console list every order. `/orders all` lists every order on every surface.
+Open orders show what the agent is doing with them right now: `läuft`,
+`eingereiht`, `wartet`, `aktiv`, `gestoppt` or `angehalten … – /orders start`
+(open question, repetition hold, legacy hold).
+
+`/orders start <id>` is a fresh operator authorization for exactly that open
+order: it lifts the repetition/stall hold and the pending question and hands the
+order to the ordinary independent assessment, which decides whether and what to
+work next. No step is replayed; closed orders, expired deadlines and live workers
+stay binding. `/orders stop <id>` ends the order's work (queued continuation,
+running turn, its workers) but keeps the order open and visible; start continues
+it, `done` closes it. Stop covers every chat carrying the order; if the order's
+instruction was steered into another order's running turn, stop is refused
+without change (use `/stop` for that turn). Both are idempotent per message,
+serialized per order and audited on the task.
+The same actions exist for the host owner on the private operator-control socket:
+`{"op":"order-status","order":"<id>"}`,
+`{"op":"order-start"|"order-stop","order":"<id>","requestId":"<unique>"}`.
 `show`, `done` and `reopen` accept an exact ID from any chat; only the list is scoped.
 
 These commands use the existing authenticated admin command path. `/tasks` retains

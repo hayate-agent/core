@@ -108,6 +108,9 @@ export interface DurableTask {
   wait?: { reason: string; nextAt: number; deadline: number; operatorMark?: string };
   /** Paused after the single evidence-stalled question; the next operator message re-arms one reassessment. */
   evidenceStalled?: true;
+  /** Highest ledgered operator ingress sequence of the conversation when the order paused. Newer operator input that
+   * never re-armed it was lost on its way: the host re-arms it itself, once per such input. */
+  evidenceStalledSeq?: number;
   /** Order generation for which the single evidence-stalled question was already issued (never repeated). */
   evidenceQuestion?: number;
   /** This stalled order carries the conversation's one unanswered question (others pause silently). */
@@ -152,6 +155,8 @@ export interface DurableTask {
   /** Queue namespace after reset; accepted IDs are never erased. */
   budgetEpoch?: string;
   explicitBlocked?: boolean;
+  /** Explicit operator start/stop of this order's work (/orders start|stop, host control); bounded audit, idempotent by request. */
+  operatorControl?: Array<{ request: string; action: "start" | "stop"; actor: string; at: number }>;
   budgetReceipts?: Array<{ request: string; action: "reset" | "resume" | "reset-resume"; actor: string; at: number;
     expected: string; before: { depth: number; repetition?: RepetitionBudget; recoveryRetry?: DurableTask["recoveryRetry"];
       recoveryAssessment?: DurableTask["recoveryAssessment"]; recoveryAttentionId?: string;

@@ -989,6 +989,153 @@ export class Harness {
   }
 
   /** Explicit authenticated command path only; no model tool calls this method. */
+  /** Session task currently carrying an order (newest generation, any conversation). */
+  /** Every retained conversation task carrying an order (an order can be bound in several chats). */
+  private orderCarriers(orderId: string): Array<{ s: SessionState; task: DurableTask }> {
+    const found: Array<{ s: SessionState; task: DurableTask }> = [];
+    for (const s of this.sessions.values()) {
+      if (/^(dispatch|subagent):/.test(s.key)) continue;
+      for (const task of this.tasks(s)) if (task.taskRef?.id === orderId) found.push({ s, task });
+    }
+    return found;
+  }
+  /** The carrier of the order's newest generation (the one a start continues). */
+  private orderSessionTask(orderId: string): { s: SessionState; task: DurableTask } | undefined {
+    let found: { s: SessionState; task: DurableTask } | undefined;
+    for (const carrier of this.orderCarriers(orderId)) if (!found || carrier.task.taskRef!.generation >= found.task.taskRef!.generation) found = carrier;
+    return found;
+  }
+
+  /** Operator-visible runtime state of an order (what the agent is doing with it right now). */
+  orderRuntime(orderId: string): string | undefined {
+    const carriers = this.orderCarriers(orderId);
+    if (!carriers.length) return undefined;
+    // Live work in ANY chat carrying the order wins over the newest carrier's held state.
+    if (carriers.some(({ s, task }) => s.current?.taskId === task.id)) return "läuft";
+    if (carriers.some(({ s, task }) => s.queue.some(input => input.taskId === task.id))) return "eingereiht";
+    if (carriers.some(({ s, task }) => this.hasPendingDependency(s.key, task.id))) return "Worker aktiv";
+    const { task } = this.orderSessionTask(orderId)!;
+    if (task.state === "stopped") return "gestoppt";
+    if (task.state === "completed") return "fertig";
+    if (task.state === "waiting") return "wartet";
+    if (task.recoveryEnrollment === "held-legacy") return "angehalten (Altbestand) – /orders start";
+    if (task.state === "blocked" || task.closureOnly || repetitions(task) >= 20)
+      return task.evidenceStalled || task.closureOnly ? "angehalten (Rückfrage offen) – /orders start" :
+        repetitions(task) >= 20 ? "angehalten (Wiederholungssperre) – /orders start" : "angehalten – /orders start";
+    return "aktiv";
+  }
+
+
+  /** Idempotent completion of a durably recorded order stop: running turn and children. */
+  private async finishOrderStop(s: SessionState, task: DurableTask): Promise<void> {
+    if (s.current?.taskId === task.id) {
+      if (this.budgetChanging) throw Error("Host control in progress; retry stop");
+      await this.cancelRunning(s, s.current);
+    }
+    this.stoppedChildrenReconciled.delete(task);
+    await this.revokeTaskChildren(s.key, task);
+  }
+
+  /** Explicit operator start/stop of one order's work. Host command/control only, never a model
+   * tool. Start is a fresh operator authorization for THIS order: it lifts the repetition/stall
+   * hold and re-enrolls it for the ordinary independent assessment, which still decides whether
+   * and what to work (no step is replayed, deadlines, closed orders and live workers stay binding).
+   * Stop ends its work (queued continuations, running turn, children); the order stays open and
+   * visible and can be started again. Idempotent per request id. */
+  private readonly orderControlChain = new Map<string, Promise<unknown>>();
+  async operatorOrderControl(orderId: string, action: "start" | "stop", request: string, actor: string): Promise<string> {
+    // One control operation per order at a time: a start never observes a half-finished stop.
+    const prior = this.orderControlChain.get(orderId) ?? Promise.resolve();
+    const run = prior.catch(() => undefined).then(() => this.orderControlOnce(orderId, action, request, actor));
+    this.orderControlChain.set(orderId, run);
+    try { return await run; } finally { if (this.orderControlChain.get(orderId) === run) this.orderControlChain.delete(orderId); }
+  }
+
+  private async orderControlOnce(orderId: string, action: "start" | "stop", request: string, actor: string): Promise<string> {
+    if (!/^[A-Za-z0-9_:.-]{1,200}$/.test(request) || !actor || actor.length > 256) throw Error("Invalid request ID or actor");
+    if (!this.onStateChange) throw Error("Durable persistence required");
+    const store = this.opts.executionStore, order = store?.coreTask(orderId);
+    if (!this.opts.taskLifecycle?.enabled || !store || !order) throw Error("Unknown order");
+    const found = this.orderSessionTask(orderId);
+    if (!found) throw Error("Order has no retained conversation task; give a new instruction instead");
+    const { s, task } = found;
+    const prior = task.operatorControl?.find(r => r.request === request);
+    if (prior && prior.action !== action) throw Error("Request ID conflict");
+    // A stop retry (also after a crash between receipt and revocation) completes the revocation
+    // again before it is acknowledged; a start retry is a no-op.
+    if (prior && action === "start") return `Bereits ausgeführt: start ${orderId}`;
+    const receipt = { request, action, actor, at: this.now() };
+    const carriers = this.orderCarriers(orderId);
+    if (action === "stop" && prior && task.state !== "stopped") return `Bereits ausgeführt: stop ${orderId}; der Auftrag wurde danach wieder gestartet.`;
+    if (action === "stop" && !prior && carriers.some(c => c.s.current?.taskId !== c.task.id && c.s.steered?.some(input => input.taskId === c.task.id)))
+      // Its instruction is already inside ANOTHER order's running prompt; it cannot be withdrawn
+      // from there without breaking that order. Refused before any change (fail closed).
+      throw Error("This order is being worked inside another order's running turn; use /stop for that turn, or retry when it ends");
+    if (action === "stop") {
+      // Stop fences EVERY carrier of the order (all chats it is bound in), durably in one save,
+      // then completes cancellation and child revocation for each; a retry repeats the latter.
+      const live = carriers.filter(c => c.task.state !== "stopped" && c.task.state !== "completed");
+      if (!live.length && !carriers.some(c => c.task.state === "stopped")) throw Error("Order work already finished; use /orders done to close it");
+      const undo = carriers.map(({ s, task }) => ({ s, task, before: structuredClone(task), queued: s.queue }));
+      const unsavedDropped: Inbound[] = [], droppedAll = new Set<Inbound>();
+      for (const { s, task } of live) {
+        const dropped = s.queue.filter(input => input.taskId === task.id && !input.started && input !== s.current);
+        for (const input of dropped) droppedAll.add(input);
+        s.queue = s.queue.filter(input => !dropped.includes(input));
+        for (const input of dropped) if (this.inbox.unsaved.delete(input)) unsavedDropped.push(input);
+        task.state = "stopped"; task.recoveryAdmission = undefined; task.recoveryAssessment = undefined; task.recoveryRetry = undefined;
+        s.unsaved = true;
+      }
+      for (const { task } of carriers) if (!task.operatorControl?.some(r => r.request === request) && task.state === "stopped")
+        task.operatorControl = [...(task.operatorControl ?? []), receipt].slice(-16);
+      try { await this.onStateChange(); }
+      catch (error) {
+        // Put back only what the stop removed, in its old order; keep input that arrived (or was
+        // consumed) while the save was pending.
+        for (const { s, task, before, queued } of undo) { const now = new Set(s.queue);
+          s.queue = [...queued.filter(input => droppedAll.has(input) || now.has(input)), ...s.queue.filter(input => !queued.includes(input))];
+          for (const k of Object.keys(task)) delete (task as unknown as Record<string, unknown>)[k]; Object.assign(task, before); }
+        // Restored inputs stay held until a durable save, exactly as before the stop.
+        for (const input of unsavedDropped) this.inbox.unsaved.add(input);
+        throw error;
+      }
+      for (const c of carriers) if (c.task.state === "stopped") await this.finishOrderStop(c.s, c.task);
+      return prior ? `Gestoppt: ${orderId} (bereits ausgeführt).`
+        : `Gestoppt: ${orderId} (Auftrag bleibt offen; /orders start ${orderId} setzt ihn fort, /orders done ${orderId} schließt ihn).`;
+    }
+    if (order.operatorStatus !== "open") throw Error(`Order is ${order.operatorStatus}; /orders reopen ${orderId} first`);
+    if (!task.taskRef || task.taskRef.generation !== order.generation || !this.taskAllowed(task)) throw Error("Order generation changed; inspect with /orders show");
+    if (task.state === "completed") throw Error("Order work finished; give a new instruction or /orders reopen");
+    // The earliest deadline of any carrier of this generation binds the restart; an expired one refuses it.
+    const deadlines = carriers.filter(c => c.task.taskRef?.generation === order.generation && c.task.expiresAt !== undefined).map(c => c.task.expiresAt!);
+    if (deadlines.some(at => !Number.isSafeInteger(at) || at <= this.now())) throw Error("Order deadline expired; give a new instruction");
+    const deadline = deadlines.length ? Math.min(...deadlines) : undefined;
+    // A stopped order is restarted only after its stop fully reconciled (turn cancelled, children
+    // revoked) — also a stop interrupted by a failure or restart. Failure refuses the start.
+    for (const c of carriers) if (c.task.state === "stopped") {
+      await this.finishOrderStop(c.s, c.task);
+      if (c.s.current && (c.s.current.taskId === c.task.id || c.s.steered?.some(input => input.taskId === c.task.id))) throw Error("The stopped turn is still finishing; start again in a moment");
+    }
+    if (carriers.some(c => c.s.current?.taskId === c.task.id || c.s.queue.some(input => input.taskId === c.task.id))) return `Läuft bereits: ${orderId}`;
+    if (this.stopping || this.updateFenced || this.stoppingHostParents.has(s.key) || s.stopPending || s.resetPending) throw Error("Conversation is stopping or resetting; retry later");
+    if (carriers.some(c => this.hasPendingDependency(c.s.key, c.task.id))) throw Error("Workers of this order are still active; they report back by themselves");
+    const before = structuredClone(task);
+    task.recoveryEnrollment = "current"; task.state = "active"; task.explicitBlocked = false;
+    task.termination = undefined; task.closureOnly = undefined;
+    task.evidenceStalled = undefined; task.evidenceAsked = undefined; task.evidenceQuestion = undefined; task.evidenceStalledSeq = undefined;
+    task.recoveryAdmission = undefined; task.recoveryAssessment = undefined; task.recoveryRetry = undefined;
+    task.supervisorDecision = undefined; task.refusal = undefined; task.budgetAttentionId = undefined;
+    task.repetition = { version: 1, repetitions: 0, attempts: task.repetition?.attempts ?? 0, evidence: task.repetition?.evidence ?? [] };
+    task.budgetEpoch = randomUUID();
+    if (deadline !== undefined) task.expiresAt = deadline;
+    task.operatorControl = [...(task.operatorControl ?? []), receipt].slice(-16);
+    s.unsaved = true;
+    try { await this.onStateChange(); }
+    catch (error) { for (const k of Object.keys(task)) delete (task as unknown as Record<string, unknown>)[k]; Object.assign(task, before); throw error; }
+    if (!s.running && !this.paused) void this.tick().catch(error => this.log(`order start assessment deferred: ${error instanceof Error ? error.message : error}`));
+    return `Gestartet: ${orderId} – die unabhängige Prüfung entscheidet jetzt über den nächsten Schritt.`;
+  }
+
   async resumeHeldTask(key: string, id: string): Promise<string> {
     const s = this.state(key), task = this.tasks(s).find(t => t.id === id);
     if (!this.onStateChange) throw Error("Durable state owner required");
@@ -2644,27 +2791,30 @@ export class Harness {
     finally { this.inputCancellations.delete(input); }
   }
 
+  /** Cancel the running turn by its exact input identity (also inputs without a delivery ID). */
+  private async cancelRunning(s: SessionState, input: Inbound): Promise<"running" | false> {
+    const sessionKey = s.key;
+    if (!s.running || s.current !== input) return false;
+    if (s.prompted === input && s.cancelling !== input) return false; // prompt already returned
+    s.cancelling = input;
+    // An API run's task with delegated work: raise the durable revocation fence before
+    // the first await, so no reply ends the run before its workers are revoked.
+    const apiTask = input.taskId && input.replyTo?.channel === "api" ? this.apiTaskFor(s, input) : undefined;
+    if (apiTask && apiTask.apiRunDeadline !== undefined && this.apiHoldMs() > 0) {
+      apiTask.apiRevokingRun ??= input.replyTo!.target;
+      await this.closeApiWindow(s, apiTask, input);
+    } else await this.revokeCancelledTask(s, input);
+    if (s.current !== input) return "running";
+    this.turnAbort.get(sessionKey)?.abort();
+    // Before the prompt (session still opening) runTurn sees `cancelling` and never starts it.
+    if (s.prompting && s.session) await s.session.abort();
+    return "running";
+  }
   async cancel(sessionKey: string, id: string): Promise<"queued" | "running" | false> {
     if (this.budgetChanging) throw Error("Host control in progress; retry cancel");
     const s = this.sessions.get(sessionKey);
     if (!s) return false;
-    if (s.current?.id === id && s.running) {
-      const input = s.current;
-      if (s.prompted === input && s.cancelling !== input) return false; // prompt already returned
-      s.cancelling = input;
-      // An API run's task with delegated work: raise the durable revocation fence before
-      // the first await, so no reply ends the run before its workers are revoked.
-      const apiTask = input.taskId && input.replyTo?.channel === "api" ? this.apiTaskFor(s, input) : undefined;
-      if (apiTask && apiTask.apiRunDeadline !== undefined && this.apiHoldMs() > 0) {
-        apiTask.apiRevokingRun ??= input.replyTo!.target;
-        await this.closeApiWindow(s, apiTask, input);
-      } else await this.revokeCancelledTask(s, input);
-      if (s.current !== input) return "running";
-      this.turnAbort.get(sessionKey)?.abort();
-      // Before the prompt (session still opening) runTurn sees `cancelling` and never starts it.
-      if (s.prompting && s.session) await s.session.abort();
-      return "running";
-    }
+    if (s.current?.id === id && s.running) return this.cancelRunning(s, s.current);
     const i = s.queue.findIndex((q) => q.id === id);
     const held = i < 0 ? this.tasks(s).find(task => task.apiHold && `api:${task.apiHold.entry.to.target}` === id) : undefined;
     if (held) {
@@ -3445,7 +3595,7 @@ export class Harness {
    * most one open per conversation. The operator's next message re-arms one reassessment. */
   private askEvidenceQuestion(s: SessionState, task: DurableTask): void {
       if (task.taskRef && this.opts.taskLifecycle?.enabled) {
-        task.evidenceStalled = true; task.evidencePolicy = EVIDENCE_POLICY;
+        task.evidenceStalled = true; task.evidencePolicy = EVIDENCE_POLICY; this.markStalled(s, task);
         const to = task.anchor?.replyTo ?? s.replyTo ?? this.home, id = `evidence-stalled:${task.taskRef.id}:${task.taskRef.generation}`;
         // Exactly one question per order generation, durable beyond its outbox delivery, and at
         // most one per conversation while the operator has not answered: further stalled orders of
@@ -3470,7 +3620,7 @@ export class Harness {
     if (!task.taskRef || !this.opts.taskLifecycle?.enabled || !this.taskAllowed(task)) return;
     task.state = "blocked"; task.explicitBlocked = false;
     task.recoveryAdmission = undefined; task.recoveryAssessment = undefined; task.recoveryRetry = undefined;
-    task.evidenceStalled = true; task.evidencePolicy = EVIDENCE_POLICY;
+    task.evidenceStalled = true; task.evidencePolicy = EVIDENCE_POLICY; this.markStalled(s, task);
     const to = task.anchor?.replyTo ?? s.replyTo ?? this.home, id = `assessment-question:${task.taskRef.id}:${task.taskRef.generation}`;
     const askedInSession = this.tasks(s).some(other => other !== task && other.evidenceStalled &&
       (other.evidenceAsked || !!other.taskRef && other.evidenceQuestion === other.taskRef.generation));
@@ -3512,9 +3662,39 @@ export class Harness {
     }
   }
 
+  private markStalled(s: SessionState, task: DurableTask): void {
+    const seq = this.opts.executionStore?.operatorSeqHigh(s.key);
+    task.evidenceStalledSeq = Number.isSafeInteger(seq) ? seq : undefined;
+  }
+
+  /** Lost operator input: an order paused for the operator, but the conversation's ledger holds operator input
+   * issued after the pause that never re-armed it (the message took a path without the re-arm). The host does what
+   * the delivered message would have done (recheckOrdersAfterOperatorInput -> rearmStalled), nothing more: ONE
+   * ordinary independent reassessment that sees the ledgered input. Its verdict decides as on that path (a closure-
+   * only order stays read-only; otherwise an independent "continue" may admit the assessed next step, as after any
+   * operator answer). Fail closed: only with a ledger and only for a strictly newer ingress sequence; a pause from
+   * before this marker records the current sequence first (older input never counts); once per input (the re-pause
+   * records the new sequence). Repetition guard, deadlines and held-legacy custody stay binding. */
+  private rearmLostOperatorInput(s: SessionState): boolean {
+    const store = this.opts.executionStore;
+    if (!store || !this.opts.taskLifecycle?.enabled || /^(dispatch|subagent):/.test(s.key) || s.key.startsWith("cron:")) return false;
+    const high = store.operatorSeqHigh(s.key);
+    let changed = false;
+    for (const task of this.tasks(s)) {
+      if (!task.evidenceStalled || task.state !== "blocked" || task.recoveryEnrollment === "held-legacy" || !task.taskRef || !store.taskIsOpen(task.taskRef)) continue;
+      if (task.evidenceStalledSeq === undefined) { task.evidenceStalledSeq = high; changed = true; continue; }
+      if (high <= task.evidenceStalledSeq || !this.rearmStalled(task)) continue;
+      this.log(`order ${task.taskRef.id}: operator input after its pause did not reach it; re-armed one reassessment`);
+      changed = true;
+    }
+    if (changed) s.unsaved = true;
+    return changed;
+  }
+
   /** One fresh read-only reassessment of a paused (stalled) order. Never a reminder, never work. */
   private rearmStalled(task: DurableTask): boolean {
     if (!task.evidenceStalled || task.state !== "blocked" || !task.taskRef || !this.taskAllowed(task)) return false;
+    task.evidenceStalledSeq = undefined;
     task.evidenceStalled = undefined; task.evidenceAsked = undefined; task.explicitBlocked = false; // diagnostic marker kept: no second notice; closureOnly kept (the reply runs as its own turn/order)
     task.recoveryAdmission = undefined; task.recoveryAssessment = undefined; task.recoveryRetry = undefined;
     task.state = "active";
@@ -3714,7 +3894,8 @@ export class Harness {
                 ? "operator" : freshHostWork ? "schedule" : "legacy", input.operatorSeq);
             input.taskRef ??= structuredClone(task.taskRef);
             input.taskRevision ??= this.opts.executionStore!.coreTask(input.taskRef.id)?.revision;
-            if (!this.taskAllowed(task, input)) {
+            // An operator-stopped order never runs a (restored or queued) turn; /orders start resumes it.
+            if (!this.taskAllowed(task, input) || task.state === "stopped" && task.operatorControl?.at(-1)?.action === "stop") {
               s.current = undefined; s.unsaved = true;
               await this.onStateChange?.(); continue;
             }
@@ -5342,6 +5523,7 @@ export class Harness {
       let recovered = false;
       recovered = this.recoverEvidenceClosures(s) || recovered;
       if (recovered) { void this.pump(s); continue; }
+      if (this.rearmLostOperatorInput(s)) { void this.pump(s); continue; }
       for (const task of this.tasks(s)) {
       if (task.recoveryEnrollment === "held-legacy" || !this.taskAllowed(task) || this.apiRunGone(s, task)) continue;
       // Reconcile pre-upgrade exhausted checkpoints without a model nudge.
