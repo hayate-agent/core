@@ -26,7 +26,9 @@ async function fixture(t: test.TestContext, options: Partial<ConstructorParamete
 }
 const background = (): Inbound => ({ id: 'original-background', executionTurnId: 'same-background-turn', sessionKey: 'mem:room1', source: 'cron', text: 'original background step', replyTo: { channel: 'mem', target: 'room1' } });
 
-for (const source of ['channel', 'api'] as const) test(`${source} accepted during background beforeTurn runs first; original step/hook run once`, { timeout: 5000 }, async t => {
+// Durable fixture/setup and cleanup share this test deadline; loaded two-CPU
+// compatibility runners need headroom without changing any ordering barrier.
+for (const source of ['channel', 'api'] as const) test(`${source} accepted during background beforeTurn runs first; original step/hook run once`, { timeout: 30000 }, async t => {
   const entered = gate(), release = gate(); let preparations = 0;
   const f = await fixture(t, { taskLifecycle: { enabled: true }, beforeTurn: async input => { if (input.id === 'original-background') { preparations++; entered.resolve(); await release.promise; } } });
   f.releases.push(release.resolve);

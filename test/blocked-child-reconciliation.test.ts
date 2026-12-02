@@ -95,8 +95,9 @@ test("parent runtime failure settles and releases its takeover for a worker", as
  };
  await f.h.recoverTasks(true);
  f.h.resume();
- for (let i = 0; i < 100 && (!observed || f.store.parentTakeoverActive(f.store.list()[0]!)); i++)
-  await new Promise(resolve => setTimeout(resolve, 2));
+ // Await the admitted parent turn and durable failure cleanup, not a 200ms
+ // scheduling guess that expires under full-suite CI load.
+ await f.h.waitForSessionIdle("mem:room1");
  assert.equal(observed, true);
  assert.equal(f.store.parentTakeoverActive(f.store.list()[0]!), false);
  assert.equal((await f.store.claim(f.child.id)).status, "running");
