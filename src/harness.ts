@@ -1122,7 +1122,7 @@ export class Harness {
     const before = structuredClone(task);
     task.recoveryEnrollment = "current"; task.state = "active"; task.explicitBlocked = false;
     task.termination = undefined; task.closureOnly = undefined;
-    task.evidenceStalled = undefined; task.evidenceAsked = undefined; task.evidenceQuestion = undefined; task.evidenceStalledSeq = undefined;
+    task.evidenceStalled = undefined; task.evidenceAsked = undefined; task.evidenceQuestion = undefined; task.evidenceStalledSeq = undefined; task.silentTurns = undefined;
     task.recoveryAdmission = undefined; task.recoveryAssessment = undefined; task.recoveryRetry = undefined;
     task.supervisorDecision = undefined; task.refusal = undefined; task.budgetAttentionId = undefined;
     task.repetition = { version: 1, repetitions: 0, attempts: task.repetition?.attempts ?? 0, evidence: task.repetition?.evidence ?? [] };
@@ -1288,6 +1288,7 @@ export class Harness {
           task.repetition = { version: 1, repetitions: 0, attempts: task.repetition?.attempts ?? 0, evidence: task.repetition?.evidence ?? [] };
           task.budgetAttentionId = undefined;
           task.refusal = undefined; // the operator re-authorized: one fresh clean re-ask again
+          task.silentTurns = undefined;
         }
         if ((task.recoveryRetry?.attempts ?? 0) >= 3) {
           task.recoveryRetry = undefined; task.recoveryAssessment = undefined; task.recoveryAttentionId = undefined;
@@ -3694,7 +3695,7 @@ export class Harness {
   /** One fresh read-only reassessment of a paused (stalled) order. Never a reminder, never work. */
   private rearmStalled(task: DurableTask): boolean {
     if (!task.evidenceStalled || task.state !== "blocked" || !task.taskRef || !this.taskAllowed(task)) return false;
-    task.evidenceStalledSeq = undefined;
+    task.evidenceStalledSeq = undefined; task.silentTurns = undefined;
     task.evidenceStalled = undefined; task.evidenceAsked = undefined; task.explicitBlocked = false; // diagnostic marker kept: no second notice; closureOnly kept (the reply runs as its own turn/order)
     task.recoveryAdmission = undefined; task.recoveryAssessment = undefined; task.recoveryRetry = undefined;
     task.state = "active";
@@ -4160,7 +4161,13 @@ export class Harness {
           // A repeated tool-free silent continuation is a host-detected stall,
           // not an operator or semantic block. Reuse the existing durable,
           // operator-resumable stall path rather than starting another loop.
-          if (this.supervisorDecisions.get(input)?.silentCompletionRecheck === "exhausted" && task.taskRef && this.opts.taskLifecycle?.enabled &&
+          // Count consecutive silent no-work turns durably: a reassessment between them (which keeps no per-turn
+          // recheck state) must not reopen an endless sequence of identical empty turns.
+          task.silentTurns = this.silentNoWork.get(input) ? (task.silentTurns ?? 0) + 1 : undefined;
+          const silentExhausted = this.supervisorDecisions.get(input)?.silentCompletionRecheck === "exhausted" || (task.silentTurns ?? 0) >= 2;
+          // The stall replaces this turn's continue proposal: no further turn is queued for it below.
+          if (silentExhausted && plan?.state === "continue") input.continuation = { ...plan, state: "blocked" };
+          if (silentExhausted && task.taskRef && this.opts.taskLifecycle?.enabled &&
               this.opts.executionStore?.taskIsOpen(task.taskRef)) {
             // An open order whose Main twice had nothing left to do while the assessor still
             // wants more: most likely finished, so ask the operator once ("is it finished?")
@@ -4173,7 +4180,7 @@ export class Harness {
             this.retainLastResult(task);
             this.askEvidenceQuestion(s, task);
             s.unsaved = true;
-          } else if (this.supervisorDecisions.get(input)?.silentCompletionRecheck === "exhausted") {
+          } else if (silentExhausted) {
             task.repetition = { version: 1, repetitions: 20, attempts: task.repetition?.attempts ?? 0, evidence: task.repetition?.evidence ?? [] };
             task.explicitBlocked = false;
           }
@@ -4224,7 +4231,7 @@ export class Harness {
           // interrupted, superseded and inconclusive assessments. A diagnostic
           // callback is not guaranteed to run. Never turn its absence into a hold.
           // Keep the proposal untrusted; only independent admission permits work.
-          if (repetitions(task) < 20 && task.supervisorDecision?.verdict === "unresolved" &&
+          if (repetitions(task) < 20 && task.supervisorDecision?.verdict === "unresolved" && !task.evidenceStalled &&
               (task.expiresAt === undefined || task.expiresAt > this.now())) {
             task.state = "active";
             task.explicitBlocked = false;
@@ -4337,6 +4344,8 @@ export class Harness {
   private readonly completionFailureDetails = new WeakMap<Inbound, import("./validator.js").CompletionFailureDetail>();
   private readonly turnRefusals = new WeakMap<Inbound, string>();
   private readonly supervisorDecisions = new WeakMap<Inbound, NonNullable<DurableTask["supervisorDecision"]>>();
+  /** This settled host-continued turn ended silently without any (new) work. */
+  private readonly silentNoWork = new WeakMap<Inbound, boolean>();
   /** Process-local exact tool receipts per session+task (bounded). Restart forgets them: at most one extra recheck. */
   private readonly exactToolReceipts = new Map<string, string[]>();
   private readonly assessedProgress = new WeakMap<Inbound, { fingerprint?: string; advanced?: boolean; normal?: boolean; receipt?: string }>();
@@ -4844,7 +4853,12 @@ export class Harness {
       const deferred = independentlyResolved ? undefined : s.queue.length ? "queued-input" :
         assessmentAbort.signal.aborted ? "interrupted" : this.paused ? "paused" : this.stopping ? "stopping" :
         !this.opts.completionCheck ? undefined : !diagnostic ? "no-verdict" : undefined;
-      this.supervisorDecisions.set(input, { ...(checkpoint ? { proposal: checkpoint.state } : {}),
+      if (input.taskId) this.silentNoWork.set(input, autonomous && outcome === undefined && reply === NO_REPLY && pendingWorkTools === 0 &&
+      !input.continuation?.progress?.advanced && !this.assessedProgress.get(input)?.advanced &&
+      (workTools === 0 || (exactComplete && !!this.exactToolReceipts.get(`${s.key}\0${input.taskId}`)?.includes(exactReceipts.copy().digest('hex')))) &&
+      (!checkpoint || checkpoint.state === "completed" || checkpoint.state === "continue") &&
+      (input.source === "cron" || input.source === "heartbeat") && !input.waitCheck && !input.waitRecheck);
+    this.supervisorDecisions.set(input, { ...(checkpoint ? { proposal: checkpoint.state } : {}),
         verdict: independentlyResolved ? input.continuation!.state : "unresolved", ...(diagnostic ? { diagnostic } : {}),
         ...(silentCompletionRecheck ? { silentCompletionRecheck } : {}),
         ...(diagnostic && this.completionFailureDetails.has(input) ? { detail: this.completionFailureDetails.get(input) } : {}),
