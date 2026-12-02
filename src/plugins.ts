@@ -134,6 +134,9 @@ export interface HostExecutionContexts {
 /** One order of a conversation as a work view shows it: id, status and the planned steps (todos). Bounded; display only. */
 export interface OrderView {
   id: string; status: "open" | "done" | "unresolved"; original: string; at: number;
+  /** Open orders only: current runtime state (e.g. "läuft", "gestoppt", "angehalten (Rückfrage offen)") and the operator
+   * commands that apply (`/orders start|stop <id>`, sent by the operator through the chat; the view itself grants nothing). */
+  runtime?: string; actions?: Array<"start" | "stop">;
   steps: Array<{ id: string; title: string; status: "open" | "running" | "waiting" | "done" | "omitted" }>;
 }
 export interface HostOrders { list(sessionKey: string): OrderView[] }
