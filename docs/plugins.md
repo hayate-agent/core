@@ -317,8 +317,13 @@ The PI adapter registers these in its normal tool pipeline: parameter validation
 tool-call approval hooks and progress events still apply. `tools: []` disables
 active model tools; an explicit list must include the desired plugin tool names.
 With omitted tools, registered plugin tools join runtime defaults. Execution gets
-the Harness session key and cancellation signal, not SDK internals. A tool must
-return a string. Errors use the runtime's normal tool error handling; avoid secret
+the Harness session key and cancellation signal, not SDK internals. A tool returns
+a string (one text part) or `{ content: [...] }` with 1-16 ordered parts, each exactly
+`{ type: "text", text }` or `{ type: "image", data, mimeType }` (`data` base64 without
+data-URL prefix, at most 16 Mi characters; `mimeType` one of `image/png`, `image/jpeg`,
+`image/gif`, `image/webp`). Other objects, extra keys, unknown part types or invalid
+data fail the tool call; the tool schema is unchanged. The runtime passes the parts on as native
+PI tool-result content. Errors use the runtime's normal tool error handling; avoid secret
 values in exceptions. JSON Schema must be valid for the runtime; malformed schemas
 can fail session creation. Registration is not authorization to bypass approval.
 
