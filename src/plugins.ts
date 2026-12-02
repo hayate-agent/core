@@ -46,12 +46,15 @@ export interface PluginChannel {
   readonly operatorSender?: string;
   readonly messaging?: import("./types.js").ChannelMessaging;
   readonly conversationPolicy?: 1;
+  /** Every input is a literal turn (never a command): external programmatic clients, not the operator. */
+  readonly literalInput?: true;
   /** Implements SendMeta.progressId resolution, ordered edits and final replacement. */
   readonly editableProgress?: boolean;
   progressEnabled?(): boolean;
   configureGateway?(settings: import("./gateway-settings.js").GatewaySettings): void;
   turnStatus?(to: Address, input: Inbound, status: "started" | "completed" | "failed" | "cancelled"): Promise<void>;
-  start(deliver: (message: PluginMessage) => Promise<void>): Promise<void>;
+  /** `control.cancel` stops one of THIS channel's own inputs (same session/id namespace as PluginMessage). */
+  start(deliver: (message: PluginMessage) => Promise<void>, control?: PluginChannelControl): Promise<void>;
   send(to: Address, text: string, meta?: SendMeta): Promise<void>;
   stop(budgetMs?: number): Promise<void>;
   turnEvent?(to: Address, event: TurnEvent, input?: Inbound): void;
@@ -59,12 +62,16 @@ export interface PluginChannel {
   typing?(to: Address, on: boolean): Promise<void>;
 }
 
+export interface PluginChannelControl {
+  cancel(session: string, id: string): Promise<"queued" | "running" | false>;
+}
+
 /** Constrain untrusted transport metadata, even though the plugin code itself is trusted. */
 function wrapChannel(channel: PluginChannel): Channel {
   const name = channel.name;
   return {
     name,
-    start: (deliver) => channel.start(async (message) => {
+    start: (deliver, _dedup, control) => channel.start(async (message) => {
       if (!message || typeof message.session !== "string" || !message.session ||
           typeof message.target !== "string" || !message.target || typeof message.text !== "string" ||
           [message.sender, message.id, message.thread].some((v) => v !== undefined && typeof v !== "string")) {
@@ -84,7 +91,14 @@ function wrapChannel(channel: PluginChannel): Channel {
         ...(typeof message.sentAt === "number" && Number.isSafeInteger(message.sentAt) && message.sentAt > 0 ? { sentAt: message.sentAt } : {}),
       };
       await deliver(input);
-    }),
+    }, control ? Object.freeze({
+      // Namespaced exactly like delivered inputs: a channel can only address its own sessions and ids.
+      cancel: (session: string, id: string) => {
+        if (typeof session !== "string" || !session || typeof id !== "string" || !id) return Promise.reject(new Error("Invalid cancel target"));
+        return control.cancel(`plugin:${name}:${session}`, `plugin:${name}:${id}`);
+      },
+    }) : undefined),
+    ...(channel.literalInput === true ? { literalInput: true as const } : {}),
     ...(channel.messaging ? { messaging: channel.messaging } : {}),
     ...(typeof channel.operatorSender === "string" && channel.operatorSender ? { operatorSender: channel.operatorSender } : {}),
     ...(channel.conversationPolicy === 1 ? { conversationPolicy: 1 as const } : {}),

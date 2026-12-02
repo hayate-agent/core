@@ -833,6 +833,7 @@ for (const c of COMMANDS) for (const n of [c.name, ...(c.aliases ?? [])]) BY_NAM
 export const builtinCommandNames = [...BY_NAME.keys()];
 
 function isAdmin(ctx: CommandContext, input: Inbound): boolean {
+  if (input.literal) return false;
   // The attached local terminal is trusted independently of remote identity lists.
   if (operatorSurface(input)) return true;
   if (ctx.admins.length === 0) return ctx.openAdmin !== false;
