@@ -1122,7 +1122,7 @@ export class Harness {
     const before = structuredClone(task);
     task.recoveryEnrollment = "current"; task.state = "active"; task.explicitBlocked = false;
     task.termination = undefined; task.closureOnly = undefined;
-    task.evidenceStalled = undefined; task.evidenceAsked = undefined; task.evidenceQuestion = undefined;
+    task.evidenceStalled = undefined; task.evidenceAsked = undefined; task.evidenceQuestion = undefined; task.evidenceStalledSeq = undefined;
     task.recoveryAdmission = undefined; task.recoveryAssessment = undefined; task.recoveryRetry = undefined;
     task.supervisorDecision = undefined; task.refusal = undefined; task.budgetAttentionId = undefined;
     task.repetition = { version: 1, repetitions: 0, attempts: task.repetition?.attempts ?? 0, evidence: task.repetition?.evidence ?? [] };
@@ -3595,7 +3595,7 @@ export class Harness {
    * most one open per conversation. The operator's next message re-arms one reassessment. */
   private askEvidenceQuestion(s: SessionState, task: DurableTask): void {
       if (task.taskRef && this.opts.taskLifecycle?.enabled) {
-        task.evidenceStalled = true; task.evidencePolicy = EVIDENCE_POLICY;
+        task.evidenceStalled = true; task.evidencePolicy = EVIDENCE_POLICY; this.markStalled(s, task);
         const to = task.anchor?.replyTo ?? s.replyTo ?? this.home, id = `evidence-stalled:${task.taskRef.id}:${task.taskRef.generation}`;
         // Exactly one question per order generation, durable beyond its outbox delivery, and at
         // most one per conversation while the operator has not answered: further stalled orders of
@@ -3620,7 +3620,7 @@ export class Harness {
     if (!task.taskRef || !this.opts.taskLifecycle?.enabled || !this.taskAllowed(task)) return;
     task.state = "blocked"; task.explicitBlocked = false;
     task.recoveryAdmission = undefined; task.recoveryAssessment = undefined; task.recoveryRetry = undefined;
-    task.evidenceStalled = true; task.evidencePolicy = EVIDENCE_POLICY;
+    task.evidenceStalled = true; task.evidencePolicy = EVIDENCE_POLICY; this.markStalled(s, task);
     const to = task.anchor?.replyTo ?? s.replyTo ?? this.home, id = `assessment-question:${task.taskRef.id}:${task.taskRef.generation}`;
     const askedInSession = this.tasks(s).some(other => other !== task && other.evidenceStalled &&
       (other.evidenceAsked || !!other.taskRef && other.evidenceQuestion === other.taskRef.generation));
@@ -3662,9 +3662,39 @@ export class Harness {
     }
   }
 
+  private markStalled(s: SessionState, task: DurableTask): void {
+    const seq = this.opts.executionStore?.operatorSeqHigh(s.key);
+    task.evidenceStalledSeq = Number.isSafeInteger(seq) ? seq : undefined;
+  }
+
+  /** Lost operator input: an order paused for the operator, but the conversation's ledger holds operator input
+   * issued after the pause that never re-armed it (the message took a path without the re-arm). The host does what
+   * the delivered message would have done (recheckOrdersAfterOperatorInput -> rearmStalled), nothing more: ONE
+   * ordinary independent reassessment that sees the ledgered input. Its verdict decides as on that path (a closure-
+   * only order stays read-only; otherwise an independent "continue" may admit the assessed next step, as after any
+   * operator answer). Fail closed: only with a ledger and only for a strictly newer ingress sequence; a pause from
+   * before this marker records the current sequence first (older input never counts); once per input (the re-pause
+   * records the new sequence). Repetition guard, deadlines and held-legacy custody stay binding. */
+  private rearmLostOperatorInput(s: SessionState): boolean {
+    const store = this.opts.executionStore;
+    if (!store || !this.opts.taskLifecycle?.enabled || /^(dispatch|subagent):/.test(s.key) || s.key.startsWith("cron:")) return false;
+    const high = store.operatorSeqHigh(s.key);
+    let changed = false;
+    for (const task of this.tasks(s)) {
+      if (!task.evidenceStalled || task.state !== "blocked" || task.recoveryEnrollment === "held-legacy" || !task.taskRef || !store.taskIsOpen(task.taskRef)) continue;
+      if (task.evidenceStalledSeq === undefined) { task.evidenceStalledSeq = high; changed = true; continue; }
+      if (high <= task.evidenceStalledSeq || !this.rearmStalled(task)) continue;
+      this.log(`order ${task.taskRef.id}: operator input after its pause did not reach it; re-armed one reassessment`);
+      changed = true;
+    }
+    if (changed) s.unsaved = true;
+    return changed;
+  }
+
   /** One fresh read-only reassessment of a paused (stalled) order. Never a reminder, never work. */
   private rearmStalled(task: DurableTask): boolean {
     if (!task.evidenceStalled || task.state !== "blocked" || !task.taskRef || !this.taskAllowed(task)) return false;
+    task.evidenceStalledSeq = undefined;
     task.evidenceStalled = undefined; task.evidenceAsked = undefined; task.explicitBlocked = false; // diagnostic marker kept: no second notice; closureOnly kept (the reply runs as its own turn/order)
     task.recoveryAdmission = undefined; task.recoveryAssessment = undefined; task.recoveryRetry = undefined;
     task.state = "active";
@@ -5493,6 +5523,7 @@ export class Harness {
       let recovered = false;
       recovered = this.recoverEvidenceClosures(s) || recovered;
       if (recovered) { void this.pump(s); continue; }
+      if (this.rearmLostOperatorInput(s)) { void this.pump(s); continue; }
       for (const task of this.tasks(s)) {
       if (task.recoveryEnrollment === "held-legacy" || !this.taskAllowed(task) || this.apiRunGone(s, task)) continue;
       // Reconcile pre-upgrade exhausted checkpoints without a model nudge.
