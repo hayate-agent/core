@@ -1,5 +1,5 @@
 /**
- * Hermes-compatible HTTP API (`hermes_gateway` protocol, as used by AgentOS/Paperclip):
+ * Hermes-compatible HTTP API (`hermes_gateway` protocol):
  * POST /v1/runs, GET /v1/runs/{id}, GET /v1/runs/{id}/events (SSE), POST /v1/runs/{id}/stop,
  * GET /v1/models, GET /v1/capabilities, GET /health. Contract: docs/hermes-gateway-protocol.md.
  *

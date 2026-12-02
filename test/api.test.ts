@@ -162,10 +162,10 @@ test("run: 202, SSE deltas and terminal event, status with output, session from 
       "POST",
       "/v1/runs",
       { input: "wake up", instructions: "be terse", model: "gw/model-b", model_options: { reasoning: { enabled: true, effort: "xhigh" } } },
-      { "Idempotency-Key": "paperclip-run-1", "X-Hermes-Session-Key": "paperclip:agent:tom" },
+      { "Idempotency-Key": "caller-run-1", "X-Hermes-Session-Key": "caller:agent:tom" },
     );
     assert.equal(created.status, 202);
-    assert.equal(created.headers.get("x-hermes-session-key"), "paperclip:agent:tom");
+    assert.equal(created.headers.get("x-hermes-session-key"), "caller:agent:tom");
     const { run_id, replayed } = (await created.json()) as { run_id: string; replayed: boolean };
     assert.equal(replayed, false);
     const events = await readEvents(await call("GET", `/v1/runs/${run_id}/events`, undefined, { Accept: "text/event-stream" }));
@@ -175,8 +175,8 @@ test("run: 202, SSE deltas and terminal event, status with output, session from 
     assert.equal(events.at(-1)!.output, "done: wake up");
     const status = await untilTerminal(call, run_id);
     assert.equal(status.status, "completed");
-    assert.equal(status.session_id, "paperclip:agent:tom");
-    const session = runtime.sessions.get("api:paperclip:agent:tom")!;
+    assert.equal(status.session_id, "caller:agent:tom");
+    const session = runtime.sessions.get("api:caller:agent:tom")!;
     assert.match(session.options[0].instructions!, /^be terse\n/);
     assert.match(session.options[0].instructions!, /20 consecutive stalled or unevidenced attempts/);
     assert.deepEqual(session.options[0], { ...session.options[0], model: "gw/model-b", thinking: "xhigh" });

@@ -14,10 +14,6 @@ export interface OutboxEntry {
   progressId?: string;
   /** Routine status uses a stable update row, not a final reply. */
   statusKey?: string;
-  /** Turn settlement only: an API answer held until this run deadline (restored as task.apiHold). */
-  apiHeldUntil?: number;
-  /** Settlement marker: the held answer waits behind a fenced older run (task.apiDeferred). */
-  apiDeferredHold?: boolean;
   /** Nonterminal presentation (e.g. a task-plan view): never finishes an API run. */
   presentation?: "progress";
 }
