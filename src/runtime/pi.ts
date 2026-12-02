@@ -801,6 +801,11 @@ export class PiRuntime implements AgentRuntime {
     return { available: !!model, thinkingSupported: !!model && (thinking === undefined || getSupportedThinkingLevels(model).includes(thinking as Thinking)) };
   }
 
+  async modelChoices(): Promise<Array<{ ref: string; reasoning: string[] }>> {
+    const runtime = await this.modelRuntime();
+    return (await runtime.getAvailable()).map(m => ({ ref: `${m.provider}/${m.id}`, reasoning: [...getSupportedThinkingLevels(m)].filter(level => (THINKING as readonly string[]).includes(level)) }));
+  }
+
   async models(): Promise<string[]> {
     const runtime = await this.modelRuntime();
     return (await runtime.getAvailable()).map((m) => `${m.provider}/${m.id}`);

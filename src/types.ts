@@ -276,6 +276,8 @@ export interface AgentRuntime {
   compactResult?(sessionKey: string, text: string): Promise<string>;
   /** Model refs ("provider/model") usable for per-turn overrides. */
   models?(): Promise<string[]>;
+  /** The same models with the reasoning levels each supports (for a model picker). */
+  modelChoices?(): Promise<Array<{ ref: string; reasoning: string[] }>>;
   sessions?(key: string, offset?: number): Promise<import("./sessions.js").SessionSummary[]>;
   /** Read the exact resume binding without creating/activating a model session. */
   /** Metadata-only durable worker evidence, before any opaque execution intent. Never opens models/tools/MCP. */
