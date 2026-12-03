@@ -541,7 +541,7 @@ test("a steered follow-up whose ledger write fails is not steered but runs as it
   store.enrollTask = async (...args: Parameters<typeof store.enrollTask>) => { if (failOnce) { failOnce = false; throw Error("disk full"); } return enroll(...args); };
   await h.submit({ ...msg("Also move the bugs."), id: "steer-2" });
   assert.equal(steers, 0, "unledgered operator input never reaches the running turn");
-  release.resolve(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 2000))]);
+  release.resolve(); await h.drained();
   assert.ok(seen.some(text => text.includes("Also move the bugs.")), "it ran as its own turn");
   assert.ok(store.tasks().some(task => task.sources.some(src => src.text === "Also move the bugs.")), "and was ledgered then");
 });
@@ -797,8 +797,9 @@ test("a restored, not-yet-enrolled API input keeps its operator classification a
   const seq = store.reserveSourceSeq(); // accepted before the crash, persisted with the input
   h.restorePending([{ ...msg("The sprint is already started."), source: "api", id: "api-r1", operatorSeq: seq, replyTo: { channel: "api", target: "run-r1" } } as never]);
   await h.start(); h.releaseRestored();
-  const settle = () => Promise.race([h.drained(), new Promise(r => setTimeout(r, 1500))]);
-  await settle();
+  // The API destination is intentionally not a configured channel: wait for
+  // turn settlement, not for its undeliverable retained outbox to become empty.
+  await h.waitForSessionIdle("mem:room1");
   assert.ok(seen.some(text => text.includes("already started")), "the restored API turn ran");
   const restored = store.tasks().find(task => task.original === "The sprint is already started.")!;
   assert.equal(restored.scheduled, false); assert.equal(restored.operatorStatus, "open");
