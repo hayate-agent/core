@@ -560,6 +560,17 @@ export class ExecutionStore {
         delete old.takeoverTaskId;
         delete old.takeoverExecutionIds;
       }
+    }, undefined, data => {
+      // A retained input retried while its worker still runs is refused BEFORE the ledger is
+      // copied: the same conflict the mutation would raise, decided on the same serialized data.
+      if (!takeoverTaskId) return false;
+      const old = data.turns?.find(item => item.id === id);
+      if (old && (old.sessionKey !== sessionKey || old.scheduledOccurrence && scheduledOccurrence &&
+          JSON.stringify(old.scheduledOccurrence) !== JSON.stringify(scheduledOccurrence))) return false;
+      if (data.executions.some(task => task.parent === sessionKey && task.dependency?.taskId === takeoverTaskId && task.status === "running" &&
+          (!old?.takeoverExecutionIds || old.takeoverExecutionIds.includes(task.id))))
+        throw new ExecutionClaimConflict("Worker currently executing this task");
+      return false;
     });
   }
   /** Release only the execution fence after the runtime has actually exited.
@@ -810,6 +821,11 @@ export class ExecutionStore {
   }
   /** Read-only logical snapshot for diagnostics; disk format may contain refs. */
   snapshot(): Ledger { if (!this.loaded) throw Error("Execution store not loaded"); return structuredClone(this.data); }
+  /** One exact execution, copied alone (list() copies every matching row). */
+  findExecution(predicate: (execution: Readonly<Execution>) => boolean, parent?: string): Execution | undefined {
+    const found = this.data.executions.find(item => (parent === undefined || item.parent === parent) && predicate(item));
+    return found && structuredClone(found);
+  }
   list(parent?: string): Execution[] {
     return structuredClone(this.data.executions.filter(item => parent === undefined || item.parent === parent));
   }

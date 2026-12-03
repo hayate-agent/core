@@ -4,6 +4,7 @@ import { constants } from "node:fs";
 import path from "node:path";
 import { syncDirStrict, writeFileDurableExclusive } from "./durable.js";
 import type { TaskBook } from "./task-lifecycle.js";
+import { mirror, same, UNCACHEABLE } from "./session-state-storage.js";
 
 /** Immutable task-book pages are published before the ledger root. The root is
  * the only commit point; orphaned pages after a crash never become authority. */
@@ -15,6 +16,11 @@ export class TaskBookStorage {
   private committedPages?: Set<string>;
   /** Pages of each root this writer staged but has not seen committed yet. */
   private readonly staged = new Map<string, Set<string>>();
+  /** Structural mirror per encoded item (by position and kind): an unchanged task/binding is
+   * proven equal without JSON.stringify. A page whose items are all proven unchanged reuses its
+   * hash; the file itself is still re-verified by put() exactly as before. */
+  private items: Record<"tasks" | "bindings", Array<{ mirror: unknown; size: number } | undefined>> = { tasks: [], bindings: [] };
+  private pagesByItems = new Map<string, string>();
   constructor(ledger: string) { this.dir = `${ledger}.task-book`; }
   private hash(raw: string): string { return createHash("sha256").update(raw).digest("hex"); }
   private authorizedGroup(gid: number): boolean {
@@ -71,7 +77,13 @@ export class TaskBookStorage {
       return { raw, identity };
     } finally { await h.close(); }
   }
-  private async put(value: unknown): Promise<string> {
+  private async put(value: unknown, provenHash?: string): Promise<string> {
+    // A structurally proven unchanged page of this writer: skip encoding, but keep the
+    // per-stage ownership/mode/identity check of its already durable file.
+    if (provenHash !== undefined) {
+      const known = this.known.get(provenHash);
+      if (known !== undefined && await this.identity(provenHash).catch(() => undefined) === known) return provenHash;
+    }
     const raw = JSON.stringify(value), hash = this.hash(raw);
     if (Buffer.byteLength(raw) > this.limit) throw Error("Task book page exceeds reader budget");
     const known = this.known.get(hash);
@@ -99,15 +111,31 @@ export class TaskBookStorage {
     // Stable item-count pages plus a byte budget: a single permitted large task
     // gets its own page, while ordinary small updates only rewrite one page.
     const pages = async (kind: "tasks" | "bindings", items: unknown[], max: number, out: string[]) => {
-      let page: unknown[] = [], bytes = 0;
-      for (const item of items) {
-        const size = Buffer.byteLength(JSON.stringify(item)) + 1;
-        if (page.length && (page.length >= max || bytes + size > 4 * 1024 * 1024)) {
-          out.push(await this.put({ kind, items: page })); page = []; bytes = 0;
+      const cache = this.items[kind], next: typeof cache = [], used = new Map<string, string>();
+      let page: unknown[] = [], bytes = 0, start = 0, unchanged = true;
+      const flush = async (end: number) => {
+        // Same page boundaries and every item proven unchanged: identical bytes, so identical hash.
+        const id = `${kind}:${start}:${end}`, known = unchanged ? this.pagesByItems.get(id) : undefined;
+        const hash = await this.put({ kind, items: page }, known);
+        used.set(id, hash); out.push(hash);
+      };
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i], cached = cache[i];
+        let size: number, proven = false;
+        if (cached && same(cached.mirror, item)) { size = cached.size; proven = true; next[i] = cached; }
+        else {
+          size = Buffer.byteLength(JSON.stringify(item)) + 1;
+          try { next[i] = { mirror: mirror(item), size }; } catch (error) { if (error !== UNCACHEABLE) throw error; next[i] = undefined; }
         }
-        page.push(item); bytes += size;
+        if (page.length && (page.length >= max || bytes + size > 4 * 1024 * 1024)) {
+          await flush(i); page = []; bytes = 0; start = i; unchanged = true;
+        }
+        page.push(item); bytes += size; unchanged &&= proven;
       }
-      if (page.length) out.push(await this.put({ kind, items: page }));
+      if (page.length) await flush(items.length);
+      this.items[kind] = next;
+      for (const key of [...this.pagesByItems.keys()]) if (key.startsWith(`${kind}:`)) this.pagesByItems.delete(key);
+      for (const [key, hash] of used) this.pagesByItems.set(key, hash);
     };
     await pages("tasks", book.tasks, 64, tasks);
     await pages("bindings", book.bindings, 256, bindings);
