@@ -1,0 +1,34 @@
+import type { ExecutionStore } from "./execution.js";
+import type { HostOrders, OrderView } from "./plugins.js";
+
+const MAX_ORDERS = 12, MAX_STEPS = 60, MAX_TEXT = 300;
+const clip = (value: unknown, length: number): string => String(value ?? "").replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim().slice(0, length);
+
+/** What a plugin may see of the operator's orders: the orders bound to ONE conversation, as plain bounded data (no sources, receipts or
+ * authority). Read-only; closing or reopening an order stays with the operator command. */
+export function orderViews(store: Pick<ExecutionStore, "tasks" | "sessionTaskIds">, runtime: (id: string) => string | undefined = () => undefined): HostOrders {
+  return {
+    list(sessionKey: string): OrderView[] {
+      const own = store.sessionTaskIds(sessionKey);
+      return store.tasks().filter(task => own.has(task.id)).slice(-MAX_ORDERS).map(task => ({
+        id: clip(task.id, 80), status: task.operatorStatus, original: clip(task.original, MAX_TEXT), at: task.lastOperatorAt,
+        // What the agent is doing with an open order right now, and which operator command (/orders start|stop) applies.
+        ...(task.operatorStatus === "open" ? orderState(safe(runtime, task.id)) : {}),
+        steps: (task.plan ?? []).slice(0, MAX_STEPS).map(step => ({ id: clip(step.id, 80), title: clip(step.title, MAX_TEXT), status: step.status })),
+      }));
+    },
+  };
+}
+
+/** A failing runtime probe hides that order's state, never the list. */
+function safe(runtime: (id: string) => string | undefined, id: string): string | undefined {
+  try { return runtime(id); } catch { return undefined; }
+}
+
+function orderState(state: string | undefined): Pick<OrderView, "runtime" | "actions"> {
+  if (!state) return {};
+  const runtime = clip(state.replace(/\s+–\s+\/orders start$/, ""), 80);
+  const actions: Array<"start" | "stop"> = state === "gestoppt" || state.startsWith("angehalten") ? ["start"]
+    : state === "läuft" || state === "eingereiht" || state === "aktiv" || state === "wartet" || state === "Worker aktiv" ? ["stop"] : [];
+  return { runtime, actions };
+}

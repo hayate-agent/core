@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { NativeSoftwareUpdates, softwareUpdatePolicy, updateCommand, type UpdateCommand } from "../src/software-updates.js";
 import { defaultConfig } from "../src/config.js";
 
 const revisions = { core: "a".repeat(40), plugins: "b".repeat(40), webui: "c".repeat(40) };
-async function fixture(options: { vendored?: boolean; tags?: string; history?: string; metadataFailure?: boolean } = {}) {
+async function fixture(options: { vendored?: boolean; tags?: string; history?: string; metadataFailure?: boolean; webuiRestart?: string[]; webuiEnabled?: boolean; noAgentLink?: boolean; linkBuildFails?: boolean; noLock?: boolean; noWorkspace?: boolean; sharpMissing?: boolean; noWorkspaceLock?: boolean } = {}) {
   const home = await mkdtemp(path.join(os.tmpdir(), "hy-update-"));
   const events: string[] = [], commands: Array<{ command: string; args: string[]; cwd: string; env?: NodeJS.ProcessEnv }> = [];
   let fail = "";
@@ -27,6 +27,16 @@ async function fixture(options: { vendored?: boolean; tags?: string; history?: s
     }
     if (args[0] === "checkout") {
       if (component === "core" || component === "webui") await writeFile(path.join(cwd, "package.json"), '{"scripts":{"build":"test"}}');
+      if (component === "plugins" && !options.noAgentLink) {
+        await mkdir(path.join(cwd, "agent-link"), { recursive: true });
+        await writeFile(path.join(cwd, "agent-link/package.json"), '{"scripts":{"build":"x"}}');
+        if (!options.noLock) await writeFile(path.join(cwd, "agent-link/package-lock.json"), "{}");
+      }
+      if (component === "plugins" && !options.noWorkspace) {
+        await mkdir(path.join(cwd, "workspace"), { recursive: true });
+        await writeFile(path.join(cwd, "workspace/package.json"), '{"dependencies":{"sharp":"0.35.5"}}');
+        if (!options.noWorkspaceLock) await writeFile(path.join(cwd, "workspace/package-lock.json"), "{}");
+      }
       if (component === "core" && options.vendored) {
         await mkdir(path.join(cwd, "vendor/plugins"), { recursive: true });
         await mkdir(path.join(cwd, "vendor/plugin-assets", "f".repeat(40)), { recursive: true });
@@ -36,14 +46,18 @@ async function fixture(options: { vendored?: boolean; tags?: string; history?: s
       return "";
     }
     if (args[0] === "rev-parse") return heads[component] + "\n";
+    if (options.sharpMissing && command === process.execPath && String(args.at(-1)).includes("import('sharp')")) throw Error("Cannot find package 'sharp'");
+    if (command === "npm" && args[0] === "run" && component === "agent-link" && !options.linkBuildFails) {
+      await mkdir(path.join(cwd, "vendor"), { recursive: true }); await writeFile(path.join(cwd, "vendor/websocket.mjs"), "export {}");
+    }
     if (command === "npm" && args[0] === "run" && component === "core") {
       await mkdir(path.join(cwd, "dist")); await writeFile(path.join(cwd, "dist/cli.js"), "// validated fixture");
       await writeFile(path.join(cwd, "dist/launcher.js"), "export function runForeground() {};");
     }
     return "";
   };
-  const policy = softwareUpdatePolicy();
-  const owner = new NativeSoftwareUpdates(home, policy, (event, detail) => events.push(event + ":" + detail), command, false);
+  const policy = softwareUpdatePolicy(options.webuiRestart ? { webuiRestart: options.webuiRestart } : {});
+  const owner = new NativeSoftwareUpdates(home, policy, (event, detail) => events.push(event + ":" + detail), command, false, undefined, options.webuiEnabled ?? false);
   await owner.open();
   const settled = async (expected: string = "prepared") => {
     for (let n = 0; n < 300; n++) {
@@ -72,6 +86,36 @@ test("startup defaults: hourly automatic checks, GitHub sources, one 60s restart
   for (const invalid of [-1, NaN, Infinity, 3601]) assert.throws(() => defaultConfig({ loop: { drainSeconds: invalid } as any }));
 });
 
+test("activated agent WebUI is restarted natively after selection; disabled or unconfigured WebUI is untouched", async () => {
+  const restart = ["systemctl", "--user", "try-restart", "hayate-webui.service"];
+  for (const [webuiEnabled, webuiRestart, expected] of [[true, restart, 1], [false, restart, 0], [true, undefined, 0]] as const) {
+    const f = await fixture({ webuiEnabled, webuiRestart: webuiRestart ? [...webuiRestart] : undefined });
+    try {
+      await f.owner.request("update"); assert.equal((await f.settled()).phase, "prepared");
+      assert.equal(f.commands.filter(c => c.command === "systemctl").length, 0, "no WebUI restart before old runtime exits");
+      await f.owner.afterExit();
+      const calls = f.commands.filter(c => c.command === "systemctl");
+      assert.equal(calls.length, expected);
+      if (expected) {
+        assert.deepEqual(calls[0]!.args, restart.slice(1));
+        const current = await readFile(path.join(f.home, "software-updates/selected.json"), "utf8");
+        assert.ok(current, "selection is committed before the WebUI restart");
+        assert.match(f.owner.snapshot().detail, /activated WebUI restarted/);
+      }
+      assert.equal(f.owner.snapshot().phase, "activated");
+    } finally { await f.cleanup(); }
+  }
+  const f = await fixture({ webuiEnabled: true, webuiRestart: ["systemctl", "--user", "try-restart", "broken-webui.service"] });
+  try {
+    await f.owner.request("update"); assert.equal((await f.settled()).phase, "prepared"); f.fail("broken-webui.service");
+    await f.owner.afterExit();
+    assert.equal(f.owner.snapshot().phase, "activated", "WebUI restart failure must not roll back or fail the Core selection");
+    assert.match(f.owner.snapshot().detail, /activated WebUI restart failed/);
+    assert.match(f.owner.entrypoint("original"), /core\/dist\/cli.js$/);
+  } finally { await f.cleanup(); }
+  for (const invalid of [[], "systemctl", [""], [1]]) assert.throws(() => softwareUpdatePolicy({ webuiRestart: invalid as any }), /webuiRestart/);
+});
+
 test("all sources configurable without inheriting internal forge defaults; invalid refs/embedded secrets rejected", () => {
   const policy = softwareUpdatePolicy({ autoInstall: false, sources: { core: { repository: "https://git.vanillacore.net/harness/core.git", branch: "main" } } });
   assert.equal(policy.autoInstall, false); assert.equal(policy.sources.plugins.repository, "https://github.com/hayate-agent/plugins.git");
@@ -86,7 +130,11 @@ test("install is durably scheduled outside command turn; three sources built, no
     const persisted = JSON.parse(await readFile(path.join(f.home, "software-updates/status.json"), "utf8")); assert.equal(persisted.requestId, queued.requestId);
     assert.equal((await f.settled()).phase, "prepared");
     assert.equal(f.commands.filter(c => c.args[0] === "checkout").length, 3);
-    assert.equal(f.commands.filter(c => c.command === "npm" && c.args[0] === "run").length, 2);
+    assert.equal(f.commands.filter(c => c.command === "npm" && c.args[0] === "run" && !c.cwd.endsWith("/agent-link")).length, 2);
+    const link = f.commands.filter(c => c.cwd.endsWith("/plugins/agent-link"));
+    assert.deepEqual(link.map(c => c.args.slice(0, 2).join(" ")), ["ci --include=dev", "run build"], "agent-link WebSocket runtime is built by the updater");
+    assert.ok(link.every(c => c.command === "npm"));
+    await readFile(path.join(f.home, "software-updates/releases", (await readdir(path.join(f.home, "software-updates/releases")))[0]!, "plugins/agent-link/vendor/websocket.mjs"), "utf8");
     assert.ok(!f.commands.some(c => c.command === "npm" && c.args[0] === "test"), "development suites must not block installation or restart");
     assert.match(f.events.join("\n"), /available/); assert.match(f.events.join("\n"), /prepared/);
     await assert.rejects(readFile(path.join(f.home, "software-updates/selected.json")), /ENOENT/);
@@ -235,4 +283,136 @@ test("containers/disabled updates do not execute native git/npm or select cached
       await owner.afterExit(); assert.equal(owner.entrypoint("original"), "original"); owner.stop();
     }
   } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+test("WebUI activation is explicit and fail-closed: enabled module activates, disabled or unconfigured does not", async () => {
+  const { webuiActivated, webuiActivatedFromHome } = await import("../src/software-updates.js");
+  assert.equal(webuiActivated({ webui: { module: "file:///x/webui.js" } }), true);
+  assert.equal(webuiActivated({ webui: { module: "file:///x/webui.js", disabled: true } }), false);
+  assert.equal(webuiActivated({ webui: { disabled: false } }), false, "baseline-only WebUI is not explicit activation");
+  assert.equal(webuiActivated(undefined), false);
+  const home = await mkdtemp(path.join(os.tmpdir(), "webui-activation-"));
+  try {
+    assert.equal(await webuiActivatedFromHome(home), false, "missing settings file stays fail-closed");
+    await writeFile(path.join(home, "settings.local.yaml"), "gatewayPlugins:\n  webui:\n    module: file:///x/webui.js\n");
+    assert.equal(await webuiActivatedFromHome(home), true);
+    await writeFile(path.join(home, "settings.local.yaml"), "gatewayPlugins:\n  webui:\n    module: file:///x/webui.js\n    disabled: true\n");
+    assert.equal(await webuiActivatedFromHome(home), false);
+    // Startup must not fail on an overlay the runtime itself tolerates.
+    await writeFile(path.join(home, "settings.local.yaml"), "gatewayPlugins: [unterminated\n  : : :\n");
+    assert.equal(await webuiActivatedFromHome(home), false, "malformed overlay is not activation and does not throw");
+    await rm(path.join(home, "settings.local.yaml"));
+    await mkdir(path.join(home, "settings.local.yaml"));
+    assert.equal(await webuiActivatedFromHome(home), false, "unreadable overlay is not activation and does not throw");
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+test("a missing agent-link WebSocket runtime fails preparation instead of installing a broken plugin tree", async () => {
+  const f = await fixture({ linkBuildFails: true });
+  try {
+    await f.owner.request("update");
+    const value = await f.settled();
+    assert.equal(value.phase, "failed");
+    await assert.rejects(readFile(path.join(f.home, "software-updates/selected.json")), /ENOENT/);
+  } finally { await f.cleanup(); }
+});
+
+test("the workspace plugin's pinned production dependencies (sharp, for image uploads) are installed and must load", async () => {
+  const f = await fixture();
+  try {
+    await f.owner.request("update");
+    assert.equal((await f.settled()).phase, "prepared");
+    const workspace = f.commands.filter(c => c.cwd.endsWith("/plugins/workspace"));
+    assert.deepEqual(workspace.map(c => c.command === "npm" ? c.args.join(" ") : "load sharp"), ["ci --omit=dev --ignore-scripts --no-audit --no-fund", "load sharp"]);
+    assert.ok(!f.commands.some(c => c.cwd.endsWith("/plugins/workspace") && c.args[0] === "test"), "no development suite");
+  } finally { await f.cleanup(); }
+});
+
+test("a workspace plugin whose sharp does not load fails preparation instead of being installed without image support", async () => {
+  const f = await fixture({ sharpMissing: true });
+  try {
+    await f.owner.request("update");
+    assert.equal((await f.settled()).phase, "failed");
+    await assert.rejects(readFile(path.join(f.home, "software-updates/selected.json")), /ENOENT/);
+  } finally { await f.cleanup(); }
+});
+
+test("plugin trees without a workspace plugin or without its lockfile install nothing unpinned", async () => {
+  const f = await fixture({ noWorkspace: true });
+  try {
+    await f.owner.request("update");
+    assert.equal((await f.settled()).phase, "prepared");
+    assert.ok(!f.commands.some(c => c.cwd.endsWith("/plugins/workspace")));
+  } finally { await f.cleanup(); }
+});
+
+test("a workspace plugin without a lockfile is never installed unpinned", async () => {
+  const f = await fixture({ noWorkspaceLock: true });
+  try {
+    await f.owner.request("update");
+    assert.equal((await f.settled()).phase, "prepared");
+    assert.ok(!f.commands.some(c => c.cwd.endsWith("/plugins/workspace")), "no unpinned npm install");
+  } finally { await f.cleanup(); }
+});
+
+test("plugin trees without agent-link are prepared without an agent-link build", async () => {
+  const f = await fixture({ noAgentLink: true });
+  try {
+    await f.owner.request("update");
+    assert.equal((await f.settled()).phase, "prepared");
+    assert.ok(!f.commands.some(c => c.cwd.endsWith("/plugins/agent-link")));
+  } finally { await f.cleanup(); }
+});
+
+test("agent-link without a lockfile is never installed unpinned", async () => {
+  const f = await fixture({ noLock: true });
+  try {
+    await f.owner.request("update");
+    assert.equal((await f.settled()).phase, "prepared");
+    assert.ok(!f.commands.some(c => c.cwd.endsWith("/plugins/agent-link")), "no unpinned npm install");
+  } finally { await f.cleanup(); }
+});
+
+test("activation removes old releases and failed leftovers, keeps the active one, two spares and a young download", async () => {
+  const f = await fixture();
+  try {
+    const releases = path.join(f.home, "software-updates/releases"); await mkdir(releases, { recursive: true });
+    const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const hours = (h: number) => new Date(Date.now() - h * 3_600_000);
+    const make = async (n: number, prepared: boolean, ageHours: number) => {
+      const dir = path.join(releases, id(n)); await mkdir(path.join(dir, "core"), { recursive: true });
+      await writeFile(path.join(dir, "core/blob"), "x".repeat(100)); if (prepared) await writeFile(path.join(dir, "prepared.json"), "{}");
+      await utimes(dir, hours(ageHours), hours(ageHours));
+    };
+    for (let n = 1; n <= 6; n++) await make(n, true, 100 - n * 10);      // 6 older activations: 1 oldest ... 6 newest
+    await make(20, false, 72); await make(21, false, 30);              // failed leftovers
+    await make(22, false, 0.1);                                        // a download that is running right now
+    await f.owner.request("update"); assert.equal((await f.settled()).phase, "prepared");
+    await f.owner.afterExit(); assert.equal(f.owner.snapshot().phase, "activated");
+    const left = (await readdir(releases)).sort();
+    const active = f.owner.snapshot().selection!.release;
+    assert.ok(left.includes(active), "the active release stays");
+    assert.deepEqual(left.filter(name => name !== active), [id(5), id(6), id(22)], "two newest spares and the young download stay; the rest is gone");
+  } finally { await f.cleanup(); }
+});
+
+test("a restart prunes only after the pending prepared release is known, even when newer spares exist", async () => {
+  const f = await fixture();
+  try {
+    await f.owner.request("update"); assert.equal((await f.settled()).phase, "prepared");
+    const pending = f.owner.snapshot().pendingSelection!.release;
+    const releases = path.join(f.home, "software-updates/releases");
+    const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    for (let n = 1; n <= 3; n++) {
+      const dir = path.join(releases, id(n)); await mkdir(path.join(dir, "core"), { recursive: true }); await writeFile(path.join(dir, "prepared.json"), "{}");
+      const future = new Date(Date.now() + n * 60_000); await utimes(dir, future, future); // newer than the pending release
+    }
+    const restored = new NativeSoftwareUpdates(f.home, softwareUpdatePolicy(), () => {}, f.command, false);
+    await restored.open();
+    try {
+      const left = await readdir(releases);
+      assert.ok(left.includes(pending), "the pending prepared release survives a restart");
+      assert.deepEqual(left.filter(name => name !== pending).sort(), [id(2), id(3)], "two newest spares only");
+    } finally { restored.stop(); }
+  } finally { await f.cleanup(); }
 });

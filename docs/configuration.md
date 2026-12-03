@@ -198,11 +198,82 @@ permission state, arbitrary size/count cap or automatic repository Markdown scan
 is introduced. The model's context limit still applies. This is trusted local
 operator configuration, not a sandbox against an operator replacing parent paths.
 
+### Durable rules: authority levels
+
+`plugin_operator_rules` keeps agent-wide durable rules. Levels, highest first:
+
+1. **Baseline configuration** (`hayate-agent.yaml`, tools, permissions, approvals):
+   never changeable by rules or at runtime.
+2. **Operator rules**: saved from the exact wording of authentic current operator
+   input (confirmed by the independent check). The operator can replace or remove
+   any rule and may mark a rule `final`.
+3. **Agent rules** (`author: "agent"`): the agent organizes itself and creates,
+   revises or removes them in any working turn without permission. It may also
+   deliberately override a non-`final` operator rule; the operator then gets a
+   visible notice (`rules.agentOverride`) and keeps the last word.
+
+Delegated workers can only list rules; cancelled or stale turns never publish.
+
+```yaml
+rules:
+  # Rule precedence over SOUL.md/VOICE.md:
+  #   off        – persona text wins over conflicting rules (default)
+  #   operator   – operator rules win over conflicting persona text
+  #   superadmin – reserved for superadmin-level rules; until superadmin
+  #                authentication is configured every operator holds it
+  soulPrecedence: off
+```
+
+Agent rules never take precedence over persona text.
+
+### Optional superadmin mode (`/sudo`)
+
+A superadmin level above operators is optional. Without it, every admin holds
+superadmin authority. Set it up in a local terminal (also `kubectl exec -it`):
+
+```sh
+hayate-agent sudo setup  [--home <dir>] [--account <name>]  # issue secret, show QR + secret, confirm a code
+hayate-agent sudo show                                       # show again (needs a current code)
+hayate-agent sudo rotate                                     # new secret; old authenticators and /sudo sessions end
+hayate-agent sudo disable                                    # remove; admins hold superadmin again
+```
+
+The TOTP secret (RFC 6238, SHA-1, 6 digits, 30 s) is stored in
+`<home>/sudo/totp.json` (0600). Containers can instead mount it read-only and set
+`HAYATE_SUDO_TOTP_FILE` (JSON or plain base32; rotate it at the source). An
+existing but unreadable or unsafe secret, or a configured `HAYATE_SUDO_TOTP_FILE`
+that is missing (e.g. not mounted), fails closed: no elevation, and admins do not
+silently regain superadmin authority. Kubernetes Secret volume symlinks are
+supported for the external file. Setup also writes `<home>/sudo-enrolled`; while
+it exists, a missing `<home>/sudo/totp.json` (deleted or lost) keeps core
+functions locked instead of handing superadmin authority back to every admin.
+Recover with `hayate-agent sudo setup` (new secret) or `hayate-agent sudo disable`.
+Residual risk: a process with the agent's OS rights that deliberately removes both
+the marker and the secret disables the mode; for full protection mount the secret
+read-only via `HAYATE_SUDO_TOTP_FILE` (a missing mounted file always stays locked).
+
+In any operator chat: `/sudo <code>` elevates the sender in that conversation for
+15 minutes, `/sudo off` ends it and `/sudo status` shows it. Codes are single-use;
+five wrong codes lock `/sudo` for 15 minutes. Only authentic operator channel
+input can elevate: API runs, host continuations and model output cannot. That
+binding is the protection: even if the agent reads the secret, it cannot elevate
+itself. A tool guard also refuses obvious agent access to the secret path, but it
+is only a deterrent, not a boundary (a shell can reach any file of its user). For
+stronger separation, mount the secret from a location the agent's OS user cannot
+read and run the CLI as another user.
+
+While superadmin mode is set up, these core commands require an active `/sudo`:
+`/model-roles`, `/yolo`, `/approvals`, `/restart`, `/update`, `/reload-models`,
+`/mcp`. Rules saved while elevated are marked `superadmin` and only the
+superadmin can change or remove them. With `rules.soulPrecedence: superadmin`,
+only those rules take precedence over SOUL.md/VOICE.md.
+
+`configOverlays` (optional): top-level keys of plugin configuration files that a superadmin may release for agent overlays. See [config-overlays.md](config-overlays.md).
+
 ## Hashtag metadata model
 
-Use `hashtag.model: provider/model` for an explicit metadata model; when unset,
-classification uses the effective Main `model` only, never reviewer/dispatcher
-roles. `/hashtag-model reset` removes the local override. Overlay model changes
+Model order: `hashtag.model`, else the Basic model (`modelRoles.roles.basic.model`, an explicit optional key; only when `modelRoles.enabled`), else Main of the current scope (the conversation's active model incl. a local `/model` choice, otherwise the installation/overlay `model`). Thinking is always `off`; Main is never changed. Use `hashtag.model: provider/model` for an explicit metadata model; when unset,
+the fallback chain above applies; reviewer/dispatcher roles are never used. `/hashtag-model reset` removes the local override. Overlay model changes
 are live; `hashtag.provider` (`default`, `tags-only`, or a trusted service suffix)
 is restart-bound. Legacy `modelRoles.roles.hashtag` no longer selects the model.
 See [topic label configuration and provider contracts](topic-labels.md) for YAML,

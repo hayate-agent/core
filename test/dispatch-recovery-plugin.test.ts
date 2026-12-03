@@ -68,7 +68,7 @@ test("parent reads retained evidence and continues SAME blocked execution withou
   assert.equal(JSON.parse(await f.resume(evidence.fingerprint)).replayed, true);
   await assert.rejects(f.resume(evidence.fingerprint, { evidence: "different" }), /conflict/);
   await f.dispatcher.start();
-  for (let i = 0; i < 100 && f.store.list()[0]!.status !== "completed"; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  await f.dispatcher.waitForExecution(f.initial.id);
   task = f.store.list()[0]!; assert.equal(task.status, "completed"); assert.equal(f.runs(), 1); assert.equal(f.store.list().length, 1);
   assert.equal(await readFile(path.join(f.dir, "original-effect"), "utf8"), "already committed");
   const reopened = new ExecutionStore(f.file); await reopened.load(); assert.equal(reopened.list()[0]!.parentContinuation?.requestId, "reconciled-1");
@@ -128,7 +128,7 @@ test("explicit authorized parent resume-paused reconciles an existing paused wri
   assert.equal(JSON.parse(await f.resume(evidence.fingerprint, { action: "resume-paused" })).replayed, true);
   await assert.rejects(f.resume(evidence.fingerprint), /identity conflict/);
   await f.dispatcher.start();
-  for (let i = 0; i < 100 && f.store.list()[0]!.status !== "completed"; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  await f.dispatcher.waitForExecution(f.initial.id);
   assert.equal(f.store.list()[0]!.status, "completed"); assert.equal(f.runs(), 1);
 });
 

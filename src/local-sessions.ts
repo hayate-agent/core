@@ -35,7 +35,10 @@ export class LocalSessions {
     const rows: LocalSession[] = [];
     for (const name of await readdir(this.directory)) {
       if (!name.startsWith(this.prefix) || !name.endsWith(".json")) continue;
-      const row = JSON.parse(await readFile(path.join(this.directory, name), "utf8")) as LocalSession;
+      let row: LocalSession;
+      // One truncated metadata file must not hide every other session of this workspace.
+      try { row = JSON.parse(await readFile(path.join(this.directory, name), "utf8")) as LocalSession; }
+      catch (error) { if (error instanceof SyntaxError) continue; throw error; }
       if (row.workspace !== this.workspace || row.key !== this.prefix + row.id || !/^[0-9a-f-]{36}$/.test(row.id)) throw new Error("Invalid local session metadata");
       if (this.provider) {
         const id = await this.provider.active(row.key);

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Harness } from "./harness.js";
 import type { PluginModule } from "./plugins.js";
 import { renderTask, type TaskTodo } from "./task-lifecycle.js";
@@ -10,20 +10,32 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
     const store = harness.opts.executionStore;
     if (!store) throw Error("Task lifecycle store required");
     api.registerCommand({ name: "orders", admin: true,
-      help: "Agent-wide orders: /orders [show <id>|done <id>|reopen <id>]. Operator completion overrides technical validation.",
+      help: "Orders: /orders [all|show <id>|start <id>|stop <id>|done <id>|reopen <id>]. In a WebUI/workspace chat the list shows that chat's orders; /orders all and messengers show all. start continues a paused order (fresh independent check), stop ends its work but keeps it open. Operator completion overrides technical validation.",
       async run(args, ctx) {
         if (!ctx.operatorAuthorized || ctx.source !== "channel") throw Error("Authentic operator command ingress required");
         const [action, id, ...extra] = args.trim().split(/\s+/);
-        if (!args.trim()) return store.tasks().slice(-20).map(t => `${t.id} · ${t.operatorStatus} · ${t.original.slice(0, 140)}`).join("\n") || "Keine gespeicherten Aufträge.";
+        const list = (tasks: ReturnType<typeof store.tasks>) => tasks.slice(-20).map(t => {
+          const runtime = t.operatorStatus === "open" ? harness.orderRuntime(t.id) : undefined;
+          return `${t.id} · ${t.operatorStatus}${runtime ? ` · ${runtime}` : ""} · ${t.original.slice(0, 140)}`;
+        }).join("\n");
+        if (action === "all" && id === undefined) return list(store.tasks()) || "Keine gespeicherten Aufträge.";
+        if (!args.trim()) {
+          // A WebUI/workspace chat is one of many conversations: list only its own orders. Messengers list all.
+          if (!ctx.chatSurface) return list(store.tasks()) || "Keine gespeicherten Aufträge.";
+          const own = store.sessionTaskIds(ctx.sessionKey);
+          return list(store.tasks().filter(t => own.has(t.id))) || "Keine Aufträge in diesem Chat. /orders all zeigt alle.";
+        }
         const task = store.coreTask(id);
-        if (!task || extra.length) throw Error("Use /orders show|done|reopen <exact-id>");
-        if (action === "show") return renderTask(task);
-        if (action !== "done" && action !== "reopen") throw Error("Use /orders show|done|reopen <exact-id>");
-        return harness.operatorTaskDecision(id, action === "done" ? "close" : "reopen", `command:${ctx.inputId ?? randomUUID()}`, args, ctx.sessionKey);
+        if (!task || extra.length) throw Error("Use /orders show|start|stop|done|reopen <exact-id>");
+        if (action === "show") { const runtime = harness.orderRuntime(id); return renderTask(task) + (runtime ? `\nLaufzeit: ${runtime}` : ""); }
+        if (action === "start" || action === "stop")
+          return harness.operatorOrderControl(id, action, `command:${createHash("sha256").update(ctx.inputId ?? randomUUID()).digest("hex").slice(0, 40)}`, (ctx.sender ?? "operator").slice(0, 256));
+        if (action !== "done" && action !== "reopen") throw Error("Use /orders show|start|stop|done|reopen <exact-id>");
+        return harness.operatorTaskDecision(id, action === "done" ? "close" : "reopen", `command:${ctx.inputId ?? randomUUID()}`, args, ctx.sessionKey, undefined, ctx.operatorSeq);
       },
     });
     api.registerTool({ name: "plugin_tasks",
-      description: "Core agent-wide operator orders, independent of sessions and Dispatcher. Use list/show to inspect; close/reopen/clarify ONLY for an actual current operator instruction (including clear natural-language completion), never a validator/worker suggestion. Clarify reuses the existing original order rather than creating another 'Weiter' mandate. For complex work propose-plan when useful: visible durable todos with original sourceId, choosing only steps relevant to the request. Done/omitted todos need outcome evidence. Changes are proposals, checked against operator scope and committed only at successful turn settlement. Simple questions need no plan. Never repeatedly validate closed tasks or reopen them on restart.",
+      description: "Core agent-wide operator orders, independent of sessions and Dispatcher. Use list/show to inspect; close/reopen/clarify ONLY for an actual current operator instruction (including clear natural-language completion), never a validator/worker suggestion. Clarify reuses the existing original order rather than creating another 'Weiter' mandate. For complex work propose-plan when useful: durable todos (not pushed to the operator's chat; they inspect them via /orders show) with original sourceId, choosing only steps relevant to the request. Done/omitted todos need outcome evidence. Each todo needs a checkable end; never retitle an unfinished todo as a rolling cursor (settle it and add a new one). When an independent check confirms the order is complete, the host closes it itself with one notice. Changes are proposals, checked against operator scope and committed only at successful turn settlement. Simple questions need no plan. Never repeatedly validate closed tasks or reopen them on restart.",
       parameters: { type: "object", properties: {
         action: { type: "string", enum: ["list", "show", "close", "reopen", "clarify", "propose-plan"] },
         id: { type: "string" }, plan: { type: "array", maxItems: 48, items: { type: "object", properties: {
@@ -51,7 +63,7 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
         if (args.action === "propose-plan") {
           if (input.taskRef?.id !== task.id || !Array.isArray(args.plan)) throw Error("Plan must belong to the current open order");
           harness.proposeTaskPlan(ctx.sessionKey, args.plan as TaskTodo[]);
-          return "Planvorschlag vorgemerkt; wird erst mit dem Turn-Ergebnis dauerhaft übernommen und im Main-Thread angezeigt.";
+          return "Planvorschlag vorgemerkt; wird erst mit dem Turn-Ergebnis dauerhaft übernommen (nicht in den Chat gepostet; einsehbar per /orders show).";
         }
         if (!["close", "reopen", "clarify"].includes(String(args.action))) throw Error("Invalid task lifecycle action");
         return harness.operatorTaskDecision(task.id, args.action as "close" | "reopen" | "clarify", input.id ?? `operator:${randomUUID()}`, input.text, ctx.sessionKey, input);

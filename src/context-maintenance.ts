@@ -25,12 +25,16 @@ export interface ContextPolicy {
   compactPercent: number;
   cooldownTurns: number;
   autoHandover: boolean;
+  /** Total bounded allowance for admission, generation and cleanup of an independent retrospective. */
+  handoverSummaryTimeoutMs?: number;
 }
 export const defaultContextPolicy: ContextPolicy = {
-  compactionOwner: "harness", enabled: true, workerContextTokens: 131072, mainContextTokens: 131072, localModels: [], checkEveryTurns: 5, assessPercent: 60, compactPercent: 75, cooldownTurns: 5, autoHandover: true,
+  compactionOwner: "harness", enabled: true, workerContextTokens: 131072, mainContextTokens: 131072, localModels: [], checkEveryTurns: 5, assessPercent: 60, compactPercent: 75, cooldownTurns: 5, autoHandover: true, handoverSummaryTimeoutMs: 120000,
 };
 export function contextPolicy(input: Partial<ContextPolicy> = {}): ContextPolicy {
   const policy = { ...defaultContextPolicy, ...input };
+  if (!Number.isSafeInteger(policy.handoverSummaryTimeoutMs) || policy.handoverSummaryTimeoutMs! < 1000 || policy.handoverSummaryTimeoutMs! > 120000)
+    throw new Error("Invalid handover summary timeout (1000–120000 milliseconds)");
   if (!["harness", "agent"].includes(policy.compactionOwner!)) throw new Error("Invalid compaction owner");
   if (!Number.isSafeInteger(policy.workerContextTokens) || policy.workerContextTokens! < 8192) throw new Error("Invalid worker context token budget");
   if (!Number.isSafeInteger(policy.mainContextTokens) || policy.mainContextTokens! < 8192) throw new Error("Invalid main context token budget");
@@ -299,7 +303,7 @@ export class ContextMaintenance {
           let timedOut = false;
           try {
             const summary = await Promise.race([cancelled, this.handoverSummary(prompt, entries, session.status().model, controller.signal),
-              new Promise<never>((_, reject) => { timer = setTimeout(() => { timedOut = true; controller.abort(); reject(Error("summary deadline")); }, 30000); })]);
+              new Promise<never>((_, reject) => { timer = setTimeout(() => { timedOut = true; controller.abort(); reject(Error("summary deadline")); }, this.policy().handoverSummaryTimeoutMs ?? 120000); })]);
             if (!summary.trim() || summary.length > 64000) { summaryStatus = "invalid"; throw Error("Invalid retrospective"); }
             summaryStatus = "generated";
             return summary;
@@ -353,6 +357,12 @@ export class ContextMaintenance {
         });
       }
     }
+  }
+  /** Says what actually happened: a generated retrospective, only a basic checkpoint, or (older recovered handovers) no archive. */
+  private handoverNotice(key: string, handover: NonNullable<ContextRecord["handover"]>): string {
+    const locale = this.noticeLanguage(key);
+    if (!handover.archiveId) return message(locale, "context.handover");
+    return message(locale, handover.summaryStatus === "generated" ? "context.handoverArchived" : "context.handoverCheckpoint");
   }
   private recordNotice(key: string, state: ContextRecord, text: string): void {
     if (state.noticeTarget) (state.notices ??= []).push({ id: randomUUID(), sessionKey: key, to: state.noticeTarget, text, maintenance: this.recoveryHold(state) ?? { state: "notice" } });
@@ -530,9 +540,7 @@ export class ContextMaintenance {
           if (state.handover.archiveId) await maintenanceStep("archive-link", () => this.archives.link(key, state.handover!.archiveId!, id));
           state.handover.phase = "switched";
           this.finishHandover(state, id);
-          state.completionNotice = state.handover.archiveId
-            ? message(this.noticeLanguage(key), "context.handoverArchived")
-            : message(this.noticeLanguage(key), "context.handover");
+          state.completionNotice = this.handoverNotice(key, state.handover);
           this.recordNotice(key, state, state.completionNotice);
           if (state.noticeTarget) state.completionNotice = undefined;
           state.sessionId = id;
@@ -680,9 +688,7 @@ export class ContextMaintenance {
         state.handover.phase = "switched";
         state.sessionId = state.handover.to;
         this.finishHandover(state, state.handover.to!);
-        const notice = state.handover.archiveId
-          ? message(this.noticeLanguage(key), "context.handoverArchived")
-          : message(this.noticeLanguage(key), "context.handover");
+        const notice = this.handoverNotice(key, state.handover);
         this.recordNotice(key, state, notice);
         await this.save(key, state);
         return state.noticeTarget ? undefined : notice;
@@ -787,7 +793,7 @@ export class ContextMaintenance {
           await maintenanceStep("archive-link", () => this.archives.link(key, prepared.archiveId, state.sessionId!));
           state.handover.phase = "switched";
           this.finishHandover(state, state.sessionId!);
-          notice = message(this.noticeLanguage(key), "context.handoverArchived");
+          notice = this.handoverNotice(key, state.handover);
         } else {
           await maintenanceStep("compact", () => this.modelStep(key, signal => session.compact(instructions, signal)));
           state.pressureSinceCompaction = true;

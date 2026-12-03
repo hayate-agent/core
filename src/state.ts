@@ -5,7 +5,7 @@
  */
 import { mkdir, readFile } from "node:fs/promises";
 import { writeFileDurable, writeFileDurableExclusive } from "./durable.js";
-import { SessionStateStorage, prepareSessionState, readRegular } from "./session-state-storage.js";
+import { SessionStateStorage, ShardEncodingCache, prepareSessionState, readRegular } from "./session-state-storage.js";
 import path from "node:path";
 import type { Goal, OutboxEntry, Recurring } from "./harness.js";
 import type { Address, BusyMode, Inbound } from "./types.js";
@@ -28,6 +28,7 @@ export interface PersistedSession {
   resetPending?: boolean;
   resetSources?: string[];
   sourceOwner?: string;
+  cronCheckpoint?: import("./cron-checkpoint.js").CronCheckpoint;
   loop?: Recurring;
   goal?: Goal;
 }
@@ -57,6 +58,8 @@ export class StateStore {
   private writing: Promise<void> = Promise.resolve();
 
   private readonly shards: SessionStateStorage;
+  /** Unchanged conversations are not re-encoded or re-hashed on every capture. */
+  private readonly encoding = new ShardEncodingCache();
   private legacy?: string;
   constructor(readonly file: string) { this.shards = new SessionStateStorage(`${file}.sessions`); }
 
@@ -100,7 +103,7 @@ export class StateStore {
   capture(snapshot: () => PersistedState): Promise<void> {
     // Each obligation gets its OWN publication fence. A later snapshot is not
     // assumed to supersede an earlier inbox, stop or uncertain-effect record.
-    return this.write(() => prepareSessionState(snapshot(), relative => this.shards.has(relative)));
+    return this.write(() => prepareSessionState(snapshot(), relative => this.shards.has(relative), this.encoding));
   }
 
   private write(snapshot: () => ReturnType<typeof prepareSessionState>): Promise<void> {

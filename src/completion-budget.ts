@@ -16,6 +16,20 @@ export function prefix(text: string, limit: number): string {
   return text.slice(0, end);
 }
 
+/** Head and tail of an untrusted tool result with an explicit host omission marker. A result's
+ * newest/changed part is often at its end (e.g. a written record in a returned list); a prefix
+ * alone made a present fact look absent and drove identical re-read loops. */
+export function boundedEvidence(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const marker = (omitted: number) => `\n…[host omitted ${omitted} of ${text.length} chars]…\n`;
+  const room = Math.max(0, limit - marker(text.length).length);
+  const head = prefix(text, Math.ceil(room * 0.6));
+  let start = text.length - (room - head.length);
+  if (start > 0 && start < text.length && /[\uDC00-\uDFFF]/.test(text[start]!)) start++;
+  const tail = room > head.length ? text.slice(start) : "";
+  return `${head}${marker(text.length - head.length - tail.length)}${tail}`;
+}
+
 /** Only known tool envelopes are normalized. Old mixed/cut formats remain
  * explicitly incomplete legacy text. IDs are never shortened or invented. */
 export function projectObservation(text: string, role: string, limit: number): { text: string; truncated: boolean; totalChars: number } {
@@ -58,6 +72,73 @@ export function projectObservation(text: string, role: string, limit: number): {
   return result(accepted, true);
 }
 
+/** Lossless authority compaction: wake prompts of external issue trackers may embed the same
+ * issue text verbatim several times, raw and JSON-escaped. A later exact repeat
+ * of a long line is replaced by a reference to its first, retained occurrence.
+ * Nothing unique is removed, nothing is shortened; text without repeats is
+ * returned unchanged. */
+export function losslessMandate(text: string, minimum = 160): string {
+  const seen = new Set<string>();
+  // Choose a namespace absent from the original, so operator prose cannot be
+  // mistaken for an inserted anchor. Each retained line gets its own identity;
+  // a preview alone cannot distinguish rules with the same opening wording.
+  let namespace = "mandate-line";
+  while (text.includes(namespace)) namespace += "-";
+  let nextId = 0;
+  let out = text;
+  for (const line of text.split("\n")) {
+    if (line.length < minimum || seen.has(line)) continue;
+    seen.add(line);
+    const escaped = JSON.stringify(line).slice(1, -1);
+    const forms = escaped === line ? [line] : [line, escaped];
+    const first = Math.min(...forms.map(form => out.indexOf(form)).filter(index => index >= 0));
+    if (!Number.isFinite(first)) continue;
+    const retained = forms.find(form => out.startsWith(form, first))!;
+    const ranges: { start: number; length: number }[] = [];
+    for (const form of forms) {
+      for (let index = out.indexOf(form, first + retained.length); index >= 0; index = out.indexOf(form, index + form.length)) {
+        ranges.push({ start: index, length: form.length });
+      }
+    }
+    if (!ranges.length) continue;
+    const id = `${namespace}-${++nextId}`;
+    const reference = `[exact repeat of the earlier line ${id}]`;
+    // Select non-overlapping exact occurrences before changing any offsets.
+    let end = first + retained.length;
+    const repeats = ranges.sort((a, b) => a.start - b.start || b.length - a.length).filter(range => {
+      if (range.start < end) return false;
+      end = range.start + range.length; return true;
+    });
+    for (const range of repeats.reverse()) out = out.slice(0, range.start) + reference + out.slice(range.start + range.length);
+    out = out.slice(0, first) + `[${id}]` + out.slice(first);
+  }
+  return out;
+}
+
+/** Host facts for relative operator times. Each operator message's relative times
+ * ("tonight after 18:00") refer to that message's OWN local date in the agent's configured
+ * timezone; only messages with a valid host timestamp get one, others stay unresolved. */
+export function hostTimeContext(input: Inbound, authorization: CompletionAuthorization, clock: number): string {
+  const zone = authorization.timezone;
+  if (!zone) return "";
+  let formatter: Intl.DateTimeFormat | undefined;
+  const local = (ms: unknown) => {
+    if (typeof ms !== "number" || !Number.isSafeInteger(ms) || ms <= 0) return undefined;
+    try {
+      formatter ??= new Intl.DateTimeFormat("en-CA", { timeZone: zone, weekday: "short", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+      return formatter.format(ms).replace(/,/g, "");
+    } catch { return undefined; }
+  };
+  const now = local(clock);
+  if (!now) return "";
+  const stamps: string[] = [];
+  const add = (label: string, ms: unknown) => { const value = local(ms); if (value && stamps.length < 24) stamps.push(`${label}: ${value}`); };
+  add("original task", input.completionAnchor?.operatorSentAt); // never a fallback/synthetic receivedAt
+  // Later messages' ledger times are enrollment times, not ingress: never listed (stay unresolved).
+  if (!stamps.length) return "";
+  return `\nHOST TIME FACTS (trusted host data): agent timezone ${JSON.stringify(zone)}; now local ${now}; operator message local send times — ${stamps.join("; ")}. A relative time without explicit date or timezone ("today", "tonight after 18:00", "tomorrow morning") in one of these messages refers to the agent timezone and to THAT message's own local date listed here; resolving it this way is not guessing, so do not return uncertain merely to confirm that date or timezone. Messages without a listed time stay unresolved. The resolved time remains a binding restriction: no work it gates may start before it; this fact grants no permission and no earlier start.`;
+}
+
 /** One existing collector; immutable projection only. Each candidate is fully
  * rendered and measured. No final-string slicing and no model-selected evidence. */
 export function renderCompletionPrompt(strategy: CompletionPrompt, input: Inbound, reply: string,
@@ -65,7 +146,8 @@ export function renderCompletionPrompt(strategy: CompletionPrompt, input: Inboun
   if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1024 || maximumBytes > COMPLETION_PROMPT_LIMIT) return undefined;
   const fitsCompletionPrompt = (value: unknown): value is string => hostPromptFits(value) && Buffer.byteLength(value, "utf8") <= maximumBytes;
   const clock = now();
-  const render = (value: Inbound, response: string) => strategy(value, response, authorization, () => clock);
+  const time = hostTimeContext(input, authorization, clock);
+  const render = (value: Inbound, response: string) => strategy(value, response, authorization, () => clock) + time;
   const full = render(input, reply);
   if (fitsCompletionPrompt(full)) return full;
   const resolved = input.completionContext?.resolved;
@@ -97,6 +179,7 @@ export function renderCompletionPrompt(strategy: CompletionPrompt, input: Inboun
     ...(retained.savedNext !== undefined ? { savedNext: "" } : {}),
     ...(retained.parentReconciliation !== undefined ? { parentReconciliation: "" } : {}),
     recentMessages: [] as NonNullable<typeof retained.recentMessages>,
+    laterResultsSameConversation: undefined as NonNullable<typeof retained>["laterResultsSameConversation"],
     ...(retained.workers ? { workers: { ...retained.workers, items: [] as typeof retained.workers.items } } : {}) };
   if (retained && kept) {
     projected.completionContext!.retained = kept;
@@ -126,6 +209,15 @@ export function renderCompletionPrompt(strategy: CompletionPrompt, input: Inboun
       if (!fit(Math.min(1000, result.length), size => { record.result = prefix(result, size); if (size < result.length) record.truncated = true; else delete record.truncated; })) {
         kept.workers!.items.pop(); kept.workers!.omitted++; mark("workers");
       } else if (record.truncated) mark("workers");
+    }
+    // Later sibling results (newest first): optional evidence, shortened or omitted to fit.
+    for (const item of [...retained.laterResultsSameConversation ?? []].reverse()) {
+      const record: typeof item = { at: item.at, text: "" };
+      const list = kept.laterResultsSameConversation ??= [];
+      list.unshift(record);
+      if (!fit(Math.min(1000, item.text.length), size => { record.text = prefix(item.text, size); if (size < item.text.length || item.truncated) record.truncated = true; else delete record.truncated; })) {
+        list.shift(); if (!list.length) delete kept.laterResultsSameConversation; mark("laterResults");
+      } else if (record.truncated) mark("laterResults");
     }
     for (const message of [...retained.recentMessages ?? []].reverse()) {
       const record: typeof message = { role: message.role, text: "" };

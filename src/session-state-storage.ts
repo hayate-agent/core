@@ -27,10 +27,81 @@ export interface StateManifest {
 }
 export interface PreparedState { manifest: StateManifest; shards: Map<string, string> }
 
+/** Structural mirror of the JSON-visible data of one shard. Strings are immutable in JS,
+ * so the mirror shares them by reference: an unchanged shard is recognised in time
+ * proportional to its node count, not to its (often megabyte-sized) text. */
+class MirrorArray { constructor(readonly items: unknown[]) {} }
+class MirrorObject { constructor(readonly keys: string[], readonly values: unknown[]) {} }
+export const UNCACHEABLE = Symbol("uncacheable");
+const plain = (value: object): boolean => {
+  const proto = Object.getPrototypeOf(value);
+  return (proto === Object.prototype || proto === null) && !Object.hasOwn(value, "toJSON");
+};
+/** Mirror of exactly what JSON.stringify serialises; anything it cannot prove (class
+ * instances, toJSON, bigint, symbols, functions, cycles) makes the shard uncacheable. */
+export function mirror(value: unknown, seen = new Set<object>()): unknown {
+  if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean" || value === undefined) return value;
+  if (typeof value !== "object" || seen.has(value)) throw UNCACHEABLE;
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      if (Object.getPrototypeOf(value) !== Array.prototype || Object.hasOwn(value, "toJSON")) throw UNCACHEABLE;
+      return new MirrorArray(Array.from(value, item => mirror(item, seen)));
+    }
+    if (!plain(value)) throw UNCACHEABLE;
+    const keys = Object.keys(value);
+    return new MirrorObject(keys, keys.map(key => mirror((value as Record<string, unknown>)[key], seen)));
+  } finally { seen.delete(value); }
+}
+/** True only if `value` serialises to exactly the same JSON as the mirrored value. */
+export function same(cached: unknown, value: unknown): boolean {
+  if (cached instanceof MirrorArray) {
+    if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype || Object.hasOwn(value, "toJSON") || value.length !== cached.items.length) return false;
+    for (let i = 0; i < value.length; i++) if (!same(cached.items[i], value[i])) return false;
+    return true;
+  }
+  if (cached instanceof MirrorObject) {
+    if (!value || typeof value !== "object" || Array.isArray(value) || !plain(value)) return false;
+    const keys = Object.keys(value);
+    if (keys.length !== cached.keys.length) return false;
+    for (let i = 0; i < keys.length; i++)
+      if (keys[i] !== cached.keys[i] || !same(cached.values[i], (value as Record<string, unknown>)[keys[i]!])) return false;
+    return true;
+  }
+  return Object.is(cached, value);
+}
+/** Per-scope encoding cache owned by one StateStore. Only a sound "unchanged" proof reuses
+ * bytes; any doubt re-encodes. It never affects the published bytes, only their cost. */
+export class ShardEncodingCache {
+  private entries = new Map<string, { mirror: unknown; revision: string }>();
+  private scopes = new Map<string, string>();
+  scope(key: string): string {
+    let scope = this.scopes.get(key);
+    if (scope === undefined) { scope = digest(key); this.scopes.set(key, scope); }
+    return scope;
+  }
+  /** Bytes are not retained (they would double the state in memory); an unchanged shard
+   * that still has to be staged is simply encoded again. */
+  encode(key: string, shard: Shard): { raw?: string; revision: string } {
+    const cached = this.entries.get(key);
+    if (cached && same(cached.mirror, shard)) return { revision: cached.revision };
+    const raw = JSON.stringify(shard) + "\n", revision = digest(raw);
+    try { this.entries.set(key, { mirror: mirror(shard), revision }); }
+    catch (error) { if (error !== UNCACHEABLE) throw error; this.entries.delete(key); }
+    return { raw, revision };
+  }
+  /** Drop scopes that are no longer part of the state. */
+  retain(keys: ReadonlySet<string>): void {
+    for (const key of this.entries.keys()) if (!keys.has(key)) this.entries.delete(key);
+    for (const key of this.scopes.keys()) if (!keys.has(key)) this.scopes.delete(key);
+  }
+}
+
 /** Encode synchronously at the host capture boundary, before any I/O yields.
  * Task authority, inbox and outbox for a conversation share one immutable shard.
  * No model transcript is moved or rewritten. */
-export function prepareSessionState(state: PersistedState, known: (relative: string) => boolean = () => false): PreparedState {
+export function prepareSessionState(state: PersistedState, known: (relative: string) => boolean = () => false, cache?: ShardEncodingCache): PreparedState {
+  const scopeOf = (key: string) => cache ? cache.scope(key) : digest(key);
   const { version, sessions, pending, outbox, subagents, ...globals } = state;
   if (version !== 1 || !Array.isArray(sessions)) throw Error("Invalid host state");
   const buckets = new Map<string, Shard>();
@@ -49,7 +120,7 @@ export function prepareSessionState(state: PersistedState, known: (relative: str
     if (task && tasks?.filter(item => item.id === task.id).length === 1 && tasks.some(item => item.id === task.id && isDeepStrictEqual(item, task)))
       { row.session = { ...rest, tasks }; row.activeTaskId = task.id; }
     else row.session = session; // preserve inconsistent legacy data verbatim, never silently discard it
-    sessionOrder.push(digest(session.key));
+    sessionOrder.push(scopeOf(session.key));
   }
   for (const input of pending ?? []) (bucket(input.sessionKey).pending ??= []).push(input);
   for (const entry of outbox ?? []) (bucket(entry.sessionKey).outbox ??= []).push(entry);
@@ -57,19 +128,21 @@ export function prepareSessionState(state: PersistedState, known: (relative: str
   const refs: StateManifest["refs"] = [];
   const shards = new Map<string, string>();
   for (const [key, shard] of buckets) {
-    const raw = JSON.stringify(shard) + "\n", scope = digest(key), revision = digest(raw);
+    const encoded: { raw?: string; revision: string } = cache ? cache.encode(key, shard) : (() => { const raw = JSON.stringify(shard) + "\n"; return { raw, revision: digest(raw) }; })();
+    const scope = scopeOf(key), revision = encoded.revision;
     const relative = `${scope}/${revision}.json`;
     refs.push({ scope, revision });
-    if (!known(relative)) shards.set(relative, raw);
+    if (!known(relative)) shards.set(relative, encoded.raw ?? JSON.stringify(shard) + "\n");
   }
+  cache?.retain(new Set(buckets.keys()));
   const arrays: StateManifest["arrays"] = [];
   if (pending !== undefined) arrays.push("pending");
   if (outbox !== undefined) arrays.push("outbox");
   if (subagents !== undefined) arrays.push("subagents");
   const orders: StateManifest["orders"] = {};
-  if (pending) orders.pending = pending.map(input => digest(input.sessionKey));
-  if (outbox) orders.outbox = outbox.map(entry => digest(entry.sessionKey));
-  if (subagents) orders.subagents = subagents.map(record => digest(record.parent));
+  if (pending) orders.pending = pending.map(input => scopeOf(input.sessionKey));
+  if (outbox) orders.outbox = outbox.map(entry => scopeOf(entry.sessionKey));
+  if (subagents) orders.subagents = subagents.map(record => scopeOf(record.parent));
   return { manifest: { version: 2, globals: JSON.parse(JSON.stringify(globals)), refs, sessionOrder, arrays, orders }, shards };
 }
 

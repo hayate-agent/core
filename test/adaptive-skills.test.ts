@@ -1,17 +1,18 @@
 import test from "node:test";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, symlink, rename } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, symlink, rename, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { AdaptiveSkills } from "../src/adaptive-skills.js";
+import { skillSearchPlugin } from "../src/skill-search-plugin.js";
+import { AdaptiveSkills, learningOwner } from "../src/adaptive-skills.js";
 import { SkillCatalog } from "../src/skill-catalog.js";
 import { installAdaptiveSkillHooks } from "../src/runtime/pi.js";
 import { defaultConfig } from "../src/config.js";
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 
 async function fixture(t: any) {
-  const home = await mkdtemp(path.join(os.tmpdir(), "adaptive-"));
+  const home = await realpath(await mkdtemp(path.join(os.tmpdir(), "adaptive-")));
   t.after(() => rm(home, { recursive: true, force: true }));
   const catalog = new SkillCatalog(path.join(home, "index.json"), () => [path.join(home, "skills")]);
   await mkdir(path.join(home, "skills", "pdf"), { recursive: true });
@@ -66,11 +67,19 @@ test("evidence cannot be provided by failures, foreign runs, web/plugin text or 
   const { service, input } = await fixture(t);
   assert.equal(service.observe("user:a", "web", "plugin_web", false), "");
   assert.equal(service.observe("user:a", "bad", "bash", true), "");
-  await assert.rejects(service.save("user:a", { ...input, evidence: ["invented"] }), /evidence/);
-  await assert.rejects(service.save("user:a", { ...input, name: "../SOUL.md" }), /Invalid/);
-  await assert.rejects(service.save("user:a", input), /budget/);
+  await assert.rejects(service.save("user:a", { ...input, name: "../SOUL.md" }), /Invalid skill name/);
+  // A fresh run without successful native work cannot save, whatever it cites (stale/foreign/invented).
   service.begin("user:a");
-  await assert.rejects(service.save("user:a", input), /evidence/);
+  await assert.rejects(service.save("user:a", input), /No verified work in this run/);
+  await assert.rejects(service.save("user:a", { ...input, evidence: ["invented"] }), /No verified work in this run/);
+  service.begin("user:b");
+  const foreign = service.observe("user:b", "b-call", "bash", false).match(/[a-f0-9]{24}/)![0];
+  await assert.rejects(service.save("user:a", { ...input, evidence: [foreign] }), /No verified work in this run/);
+  // Bounded: two saves per run.
+  service.observe("user:a", "a-call", "bash", false);
+  await service.save("user:a", { ...input, name: "one-recipe", description: "First bounded recipe", procedure: `${input.procedure} One.` });
+  await service.save("user:a", { ...input, name: "two-recipe", description: "Second bounded recipe", procedure: `${input.procedure} Two.` });
+  await assert.rejects(service.save("user:a", { ...input, name: "three-recipe", description: "Third bounded recipe", procedure: `${input.procedure} Three.` }), /budget/);
 });
 
 test("installed skills, conflicting revisions, duplicates, metadata and sizes fail closed", async t => {
@@ -115,15 +124,39 @@ test("managed root symlinks rejected", async t => {
 });
 
 
-test("supported PI hook and plugin lifecycle: preaction block/retry, successful receipt, save/load, cleanup", async t => {
+test("tool names and arguments never trigger skill references; explicit discovery still does", async t => {
+  const { service, catalog } = await fixture(t);
+  const hooks = new Map<string, Function>();
+  installAdaptiveSkillHooks({ on: (event: string, handler: Function) => hooks.set(event, handler) } as any, service, "user:a");
+  const pre = hooks.get("tool_call")!;
+  // Skill whose description shares generic words with git/skill commands: the old matcher fired on those.
+  await mkdir(path.join(service.home, "skills", "fritz-update"), { recursive: true });
+  await writeFile(path.join(service.home, "skills", "fritz-update", "SKILL.md"), "---\nname: fritz-update\ndescription: Update git repository skills checkout and software release\n---\nBody\n");
+  await catalog.refresh();
+  // Concrete regression: git log/show on a source path matched unrelated skill words before the fix.
+  assert.equal(await pre({ toolName: "bash", input: { command: "git log --oneline -- src/adaptive-skills.ts" } }), undefined);
+  assert.equal(await pre({ toolName: "bash", input: { command: "git show 1f0eae0 -- src/adaptive-skills.ts" } }), undefined);
+  // Native memory file check must not be treated as operator intent either.
+  assert.equal(await pre({ toolName: "read", input: { path: "/Users/karsten/.hayate-agent/memory/index.json" } }), undefined);
+  // Legitimate explicit discovery keeps working.
+  assert.equal(await pre({ toolName: "plugin_skill_search", toolCallId: "d1", input: { query: "extract PDF tables" } }), undefined);
+  const result = hooks.get("tool_result")!({ toolName: "plugin_skill_search", toolCallId: "d1", isError: false, content: [{ type: "text", text: "found" }] });
+  assert.match(result.content[1].text, /column boundaries/);
+});
+
+test("supported PI hook and plugin lifecycle: discovery result carries reference, successful receipt, save/load, cleanup", async t => {
   const { service, input } = await fixture(t);
   const hooks = new Map<string, Function>();
   installAdaptiveSkillHooks({ on: (event: string, handler: Function) => hooks.set(event, handler) } as any, service, "user:a");
-  const call = { toolName: "bash", input: { command: "extract PDF tables" } };
-  const block = await hooks.get("tool_call")!(call);
-  assert.equal(block.block, true);
-  assert.match(block.reason, /column boundaries/);
-  assert.equal(await hooks.get("tool_call")!(call), undefined); // native execution may now proceed through guards
+  const call = { toolName: "plugin_skill_search", toolCallId: "s1", input: { query: "extract PDF tables" } };
+  /* Discovery is never blocked (no extra model round trip); the reference rides on its own result. */
+  assert.equal(await hooks.get("tool_call")!(call), undefined);
+  const found = hooks.get("tool_result")!({ ...call, isError: false, content: [{ type: "text", text: "found" }] });
+  assert.match(found.content[1].text, /column boundaries/);
+  assert.equal(hooks.get("tool_result")!({ ...call, isError: false, content: [{ type: "text", text: "again" }] }), undefined);
+  // Regression: tool names and arguments (git/file paths) are not operator intent.
+  assert.equal(await hooks.get("tool_call")!({ toolName: "bash", input: { command: "extract PDF tables" } }), undefined);
+  assert.equal(await hooks.get("tool_call")!({ toolName: "bash", input: { command: "git log --oneline -- src/adaptive-skills.ts" } }), undefined);
   assert.equal(await hooks.get("tool_result")!({ toolName: "bash", toolCallId: "failed", isError: true, content: [] }), undefined);
   const result = await hooks.get("tool_result")!({ toolName: "bash", toolCallId: "verified", isError: false, content: [{ type: "text", text: "ok" }] });
   const receipt = result.content[1].text.match(/[a-f0-9]{24}/)[0];
@@ -219,10 +252,12 @@ test("real PI SDK resource loader and extension runner carry bounded learning co
   assert.equal((await readFile(largeFile)).length, 100047);
   assert.equal(await runner.emitToolCall({ type: "tool_call", toolName: "bash", toolCallId: "unrelated", input: { command: "echo unrelated" } }), undefined);
   assert.equal(warnings.length, 0);
-  const call: any = { type: "tool_call", toolName: "bash", toolCallId: "sdk-call", input: { command: "extract PDF tables" } };
-  assert.equal((await runner.emitToolCall(call))?.block, true);
+  const call: any = { type: "tool_call", toolName: "plugin_skill_search", toolCallId: "sdk-call", input: { query: "extract PDF tables" } };
   assert.equal(await runner.emitToolCall(call), undefined);
-  const result = await runner.emitToolResult({ ...call, type: "tool_result", content: [{ type: "text", text: "verified" }], isError: false });
+  const found: any = await runner.emitToolResult({ ...call, type: "tool_result", content: [{ type: "text", text: "found" }], isError: false });
+  assert.match(found.content[1].text, /column boundaries/);
+  // Receipts come only from successful native work, so the verified result is a bash call.
+  const result = await runner.emitToolResult({ ...call, toolName: "bash", type: "tool_result", content: [{ type: "text", text: "verified" }], isError: false });
   const receipt = (result!.content![1] as any).text.match(/[a-f0-9]{24}/)[0];
   const tool = runner.getToolDefinition("plugin_skill_learn")!;
   const learned: any = await tool.execute("save", { ...input, evidence: [receipt] } as any, undefined, undefined, {} as any);
@@ -246,6 +281,148 @@ test("count and full-body load budgets survive persisted recipes without blanket
   await assert.rejects(service.save("user:a", { ...input, evidence: [receipt] }), /count exceeded/);
   assert.match(await service.match("user:a", "recipe-0"), /recipe-0/);
   assert.match(await service.match("user:a", "recipe-1"), /recipe-1/);
-  // Keyword substring matching may load recipe-10 as the third and final body.
-  assert.equal(await service.match("user:a", "recipe-9"), "");
+  // Whole-word matching: recipe-9 is the exact third body; the budget then blocks a fourth.
+  assert.match(await service.match("user:a", "recipe-9"), /recipe-9/);
+  assert.equal(await service.match("user:a", "recipe-10"), "");
+});
+
+test("unrelated tool input does not trigger skill reference via substring or single weak description hit", async t => {
+  const { home, catalog, service } = await fixture(t);
+  await mkdir(path.join(home, "skills", "brainq"), { recursive: true });
+  await writeFile(path.join(home, "skills", "brainq", "SKILL.md"), "---\nname: brain-query\ndescription: Search and synthesize knowledge across all vaults. Use when the user asks about a session or history.\n---\nBODY-BRAIN\n");
+  await catalog.refresh();
+  // "sessions"/"history" only substring/single-word overlap with the description, not a real topical match
+  assert.equal(await service.match("user:a", "history archive summary sessions"), "");
+  assert.equal(await service.match("user:a", "bash ls /tmp use when"), "");
+  // genuine match: explicit full skill name
+  assert.match(await service.match("user:a", "brain-query"), /BODY-BRAIN/);
+});
+
+test("single name words in pure diagnostics do not inject unrelated skills, explicit invocation still does", async t => {
+  const { home, catalog, service } = await fixture(t);
+  await mkdir(path.join(home, "skills", "bc"), { recursive: true });
+  await writeFile(path.join(home, "skills", "bc", "SKILL.md"), "---\nname: fritz-brain-compile\ndescription: Promote raw captures into compiled knowledge articles for the service.\n---\nBODY-COMPILE\n");
+  await catalog.refresh();
+  for (const q of ["bash systemctl status brain service", "grep compile error src", "read brain.log service compile", "fritz"]) assert.equal(await service.match("user:a", q), "", q);
+  assert.match(await service.match("user:a", "run fritz-brain-compile now"), /BODY-COMPILE/);
+});
+
+test("worker-learned recipes persist in the owning conversation scope and stay isolated from other conversations", async t => {
+  const home = await realpath(await mkdtemp(path.join(os.tmpdir(), "adaptive-owner-")));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const catalog = new SkillCatalog(path.join(home, "index.json"), () => [path.join(home, "skills")]);
+  await catalog.refresh();
+  const parents: Record<string, string> = { "dispatch:exec1:tok": "matrix:!room", "subagent:s1": "dispatch:exec1:tok" };
+  const owner = (key: string) => learningOwner(key, k => parents[k]);
+  const service = new AdaptiveSkills(home, home, catalog, owner);
+  service.begin("dispatch:exec1:tok");
+  const receipt = service.observe("dispatch:exec1:tok", "call-1", "bash", false).match(/[a-f0-9]{24}/)![0];
+  await service.save("dispatch:exec1:tok", { name: "table-check", description: "Verify table column extraction", procedure: "Inspect column boundaries after extracting a table. Compare the first and last row before accepting the extraction.", evidence: [receipt], expectedRevision: null });
+  service.end("dispatch:exec1:tok");
+  // A later worker (nested subagent) and the owning conversation see the recipe.
+  for (const key of ["subagent:s1", "matrix:!room"]) {
+    service.begin(key);
+    assert.match(await service.match(key, "run table-check"), /column boundaries/, key);
+    service.end(key);
+  }
+  // Unrelated conversations and unknown workers stay isolated (no global scope opening).
+  for (const key of ["matrix:!other", "dispatch:unknown:tok"]) {
+    service.begin(key);
+    assert.equal(await service.match(key, "run table-check"), "", key);
+    service.end(key);
+  }
+});
+
+test("learningOwner resolves bounded worker chains and never rewrites conversation keys", () => {
+  const chain: Record<string, string> = { "matrix:a": "matrix:b", "dispatch:x:t": "dispatch:x:t" };
+  assert.equal(learningOwner("matrix:a", k => chain[k]), "matrix:a");
+  assert.equal(learningOwner("dispatch:x:t", k => chain[k]), "dispatch:x:t");
+  const loop = (k: string) => k === "subagent:a" ? "subagent:b" : "subagent:a";
+  assert.match(learningOwner("subagent:a", loop), /^subagent:/);
+});
+
+test("learning reminder appears only after substantial verified work, per run and scope, and stops after a save", async t => {
+  const { service, input } = await fixture(t);
+  assert.doesNotMatch(service.diagnostics("user:a"), /plugin_skill_learn/); // one receipt: no prompt
+  const receipts = [input.evidence[0]];
+  for (let n = 0; n < 7; n++) receipts.push(service.observe("user:a", `work-${n}`, "bash", false).match(/[a-f0-9]{24}/)![0]);
+  service.observe("user:a", "failed", "bash", true); // errors are not evidence
+  assert.match(service.diagnostics("user:a"), /plugin_skill_learn/);
+  service.begin("user:b");
+  assert.equal(service.diagnostics("user:b"), ""); // other private scope unaffected
+  assert.match(await service.save("user:a", { ...input, evidence: receipts.slice(0, 2) }), /"saved":true/);
+  assert.doesNotMatch(service.diagnostics("user:a"), /plugin_skill_learn/);
+  // The saved recipe is usable in the same owner scope on a later run and invisible elsewhere.
+  service.end("user:a"); service.begin("user:a");
+  assert.match(await service.match("user:a", "table-check"), /Inspect column boundaries/);
+  assert.equal(await service.match("user:b", "table-check"), "");
+  service.end("user:a");
+  assert.equal(service.diagnostics("user:a"), ""); // drained run leaves no reminder
+});
+
+test("full learning path: verified work -> reminder -> create -> later run finds own recipe with revision via search -> revision-bound update", async t => {
+  const { catalog, service, input } = await fixture(t);
+  const tools = new Map<string, any>();
+  await skillSearchPlugin(catalog, (key, q, n) => service.find(key, q, n)).activate({ registerTool(tool: any) { tools.set(tool.name, tool); } } as any);
+  const search = tools.get("plugin_skill_search");
+  const receipts = [input.evidence[0]];
+  for (let n = 0; n < 7; n++) receipts.push(service.observe("user:a", `verified-${n}`, "read", false).match(/[a-f0-9]{24}/)![0]);
+  assert.match(service.diagnostics("user:a"), /plugin_skill_learn/);
+  const created = JSON.parse((await service.save("user:a", { ...input, evidence: receipts.slice(0, 1) })).split("\n")[0]);
+  assert.equal(created.action, "created");
+  service.end("user:a");
+
+  // Later owner run: search returns the own recipe with its revision; another scope sees nothing.
+  service.begin("user:a"); service.begin("user:b");
+  const found = await search.execute({ query: "column" }, { sessionKey: "user:a" });
+  assert.match(found, /Learned recipes/);
+  assert.match(found, new RegExp(created.revision));
+  assert.doesNotMatch(await search.execute({ query: "column" }, { sessionKey: "user:b" }), /table-check/);
+  const listed = JSON.parse(found.slice(found.indexOf("[")));
+  const receipt = service.observe("user:a", "later-verified", "bash", false).match(/[a-f0-9]{24}/)![0];
+  const update = { ...input, procedure: input.procedure + " Re-run on a second sample table.", evidence: [receipt] };
+  await assert.rejects(service.save("user:a", { ...update, expectedRevision: null }), /revision conflict.*plugin_skill_search/);
+  const updated = JSON.parse((await service.save("user:a", { ...update, expectedRevision: listed[0].revision })).split("\n")[0]);
+  assert.equal(updated.action, "updated");
+  assert.notEqual(updated.revision, created.revision);
+  await assert.rejects(service.save("user:a", { ...update, procedure: update.procedure + " x" }), /write budget/); // attempts are bounded per run
+  service.end("user:a"); service.begin("user:a");
+  const fresh = service.observe("user:a", "next-run", "bash", false).match(/[a-f0-9]{24}/)![0];
+  await assert.rejects(service.save("user:a", { ...update, procedure: update.procedure + " x", evidence: [fresh], expectedRevision: created.revision }), /revision conflict/);
+  assert.match(await service.match("user:a", "table-check"), /second sample table/); // updated recipe is what loads
+  service.end("user:a"); service.end("user:b");
+});
+
+test("real agent calls: receipts cited inside prose, prose-only evidence and omitted fields still save against this run's receipts", async t => {
+  const { service, input } = await fixture(t);
+  const r1 = input.evidence[0];
+  const r2 = service.observe("user:a", "second", "bash", false).match(/[a-f0-9]{24}/)![0];
+  // Peter 2026-11-23: ids wrapped in prose.
+  const a = JSON.parse((await service.save("user:a", { ...input, name: "batch-deliver", description: "Batch-deliver delivery branches",
+    evidence: [`Host receipts ${r1}, ${r2}: 16 branches verified, pushed, PRs opened`] })).split("\n")[0]);
+  assert.equal(a.action, "created");
+  service.end("user:a"); service.begin("user:a");
+  service.observe("user:a", "third", "read", false);
+  // Peter 2026-11-24: evidence described without ids, expectedRevision omitted.
+  const { expectedRevision: _omit, ...noRevision } = input;
+  const b = JSON.parse((await service.save("user:a", { ...noRevision, name: "smime-triage", description: "Triage expired S/MIME certificate",
+    evidence: ["Host receipts: bash/PUT run (definition 127 rev 62->63, restart verified)"] })).split("\n")[0]);
+  assert.equal(b.action, "created");
+  // Malformed calls are explained precisely and do not burn the save budget.
+  await assert.rejects(service.save("user:a", { ...input, name: "Bad Name" }), /Invalid skill name/);
+  await assert.rejects(service.save("user:a", { ...input, name: "short-proc", procedure: "too short" }), /Invalid skill procedure/);
+  const c = JSON.parse((await service.save("user:a", { ...input, name: "third-ok", description: "Still within the budget", evidence: undefined })).split("\n")[0]);
+  assert.equal(c.action, "created");
+});
+
+test("prose evidence quoting a current-run receipt id is accepted", async t => {
+  const { service, input } = await fixture(t);
+  assert.match(await service.save("user:a", { ...input, evidence: [`Host receipt ${input.evidence[0]} (bash succeeded), operator correction in this session`] }), /"saved":true/);
+});
+
+test("rejections name the actual cause", async t => {
+  const { service, input } = await fixture(t);
+  await assert.rejects(service.save("user:a", { ...input, name: "Bad Name" }), /Invalid skill name/);
+  service.begin("user:a");
+  await assert.rejects(service.save("user:a", { ...input, evidence: ["free text without any receipt id"] }), /No verified work in this run/);
 });

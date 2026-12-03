@@ -47,8 +47,9 @@ export async function initialize(opts: InitOptions): Promise<string[]> {
 # plugins:
 #   - plugins/webui/index.mjs
 # Also add plugin_webui_settings to the tools list above, then restart.
+# The local console and the authenticated WebUI are operators automatically.
 # Remote operator identities must be explicit; merge your real Matrix MXIDs
-# and/or webui:local into admins/approvers only when intended:
+# into admins/approvers only when intended:
 # admins: ["@operator:example.org"]
 # approvers: ["@operator:example.org"]
 # Dispatcher: verify backend concurrency support before setting BOTH enabled

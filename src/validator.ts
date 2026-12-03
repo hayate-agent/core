@@ -5,12 +5,16 @@ export interface CompletionAuthorization {
   task: string;
   expiresAt?: number;
   purpose?: "nightly-closure";
+  /** Agent's configured IANA timezone for resolving relative operator times ("tonight"). */
+  timezone?: string;
 }
 export type CompletionDiagnostic = "unavailable" | "inconclusive" | "invalid_response" | "technical";
 /** Technical errors use a fixed vocabulary. Uncertainty may carry bounded, untrusted model rationale. */
 export interface CompletionFailureDetail {
   cause: "timeout" | "provider_error" | "invalid_shape" | "uncertain";
   reason?: string;
+  /** The reason is a host placeholder, not an actual assessor rationale/question. */
+  generated?: true;
   code?: "ECONNRESET" | "ECONNREFUSED" | "ETIMEDOUT" | "ENOTFOUND" | "EAI_AGAIN" | "UND_ERR_CONNECT_TIMEOUT" | "UND_ERR_SOCKET";
   status?: number;
 }
@@ -23,6 +27,7 @@ export function completionFailureDetail(value: unknown): CompletionFailureDetail
     if (!["timeout", "provider_error", "invalid_shape", "uncertain"].includes(cause)) return;
     const detail: CompletionFailureDetail = { cause };
     if (cause === "uncertain" && typeof raw.reason === "string" && raw.reason.trim()) detail.reason = raw.reason.trim().slice(0, 1500);
+    if (cause === "uncertain" && raw.generated === true) detail.generated = true;
     if (code && ["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_SOCKET"].includes(code)) detail.code = code;
     if (Number.isInteger(status) && status! >= 400 && status! <= 599) detail.status = status;
     return detail;
@@ -54,6 +59,9 @@ export interface ValidatorProvider {
   requiresModel?: boolean;
   /** Trusted transport input budget, never a permission to truncate authority. */
   maxPromptBytes?: number;
+  /** Explicit larger authority budget; absent means maxPromptBytes is a hard
+   * bound. Only trusted bindings with a verified transport ceiling opt in. */
+  maxAuthorityPromptBytes?: number;
   assess(request: ValidatorRequest): Promise<unknown>;
 }
 
@@ -65,7 +73,9 @@ export class ValidatorRegistry {
     if (!provider || provider.apiVersion !== 1 || typeof provider.name !== "string" || !/^[a-z][a-z0-9-]{0,79}$/.test(provider.name) ||
         !Number.isSafeInteger(provider.version) || provider.version < 1 || typeof provider.assess !== "function" ||
         (provider.requiresModel !== undefined && typeof provider.requiresModel !== "boolean") ||
-        (provider.maxPromptBytes !== undefined && (!Number.isSafeInteger(provider.maxPromptBytes) || provider.maxPromptBytes < 1024 || provider.maxPromptBytes > 56000))) {
+        (provider.maxPromptBytes !== undefined && (!Number.isSafeInteger(provider.maxPromptBytes) || provider.maxPromptBytes < 1024 || provider.maxPromptBytes > 56000)) ||
+        (provider.maxAuthorityPromptBytes !== undefined && (provider.maxPromptBytes === undefined || !Number.isSafeInteger(provider.maxAuthorityPromptBytes) ||
+          provider.maxAuthorityPromptBytes < provider.maxPromptBytes || provider.maxAuthorityPromptBytes > 56000))) {
       throw Error("Invalid validator provider");
     }
     if (this.providers.has(provider.name)) throw Error("Duplicate validator provider");

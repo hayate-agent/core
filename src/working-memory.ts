@@ -8,7 +8,7 @@ import type { MemoryTurn } from './memory.js';
 interface Handover { id: string; at: number; request: string; reported: string; outcome: string; tools: number }
 interface Record { version: 1; sessionKey: string; entries: Handover[] }
 const hash=(text:string)=>createHash('sha256').update(text).digest('hex');
-const terms=(text:string)=>new Set(text.toLowerCase().match(/[\p{L}\p{N}_-]{3,}/gu)??[]);
+const terms=(text:string)=>new Set(text.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}_-]{3,}/gu)??[]);
 /** Small durable per-conversation handovers. No extra model call on the turn's
  * critical path. Historical summaries never replace the host authority/effect ledger. */
 export class WorkingMemory implements MemoryOrchestrator {
@@ -24,7 +24,7 @@ export class WorkingMemory implements MemoryOrchestrator {
  private async read(key:string):Promise<Record>{
   try{const file=this.file(key),stat=await lstat(file);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>32768)throw Error('Unsafe working memory');
    const record=JSON.parse(await readFile(file,'utf8')) as Record;
-   if(record.version!==1||record.sessionKey!==key||!Array.isArray(record.entries)||record.entries.length>8||record.entries.some(e=>typeof e.id!=='string'||!Number.isFinite(e.at)||typeof e.request!=='string'||e.request.length>480||typeof e.reported!=='string'||e.reported.length>1000||typeof e.outcome!=='string'||!Number.isFinite(e.tools)))throw Error('Invalid working memory');return record;
+   if(!record||record.version!==1||record.sessionKey!==key||!Array.isArray(record.entries)||record.entries.length>8||record.entries.some(e=>!e||typeof e.id!=='string'||!Number.isFinite(e.at)||typeof e.request!=='string'||e.request.length>480||typeof e.reported!=='string'||e.reported.length>1000||typeof e.outcome!=='string'||!Number.isFinite(e.tools)))throw Error('Invalid working memory');return record;
   }catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return{version:1,sessionKey:key,entries:[]};throw error;}
  }
  async captureWorking(turn:MemoryTurn):Promise<void>{return this.capture(turn,true);}
@@ -36,7 +36,7 @@ export class WorkingMemory implements MemoryOrchestrator {
   // Independent paths: a corrupt/full local capsule must not suppress the
   // existing long-term provider and its durable retry queue.
   const local=this.serial(turn.sessionKey,async()=>{
-   const record=await this.read(turn.sessionKey),id=hash(JSON.stringify([turn.text,turn.reply,turn.outcome]));
+   const record=await this.read(turn.sessionKey).catch((error:unknown)=>{if(error instanceof SyntaxError||(error as Error).message==='Invalid working memory'){this.log('working memory file corrupt; starting a fresh handover record');return{version:1,sessionKey:turn.sessionKey,entries:[]} as Record;}throw error;}),id=hash(JSON.stringify([turn.text,turn.reply,turn.outcome]));
    const previous=record.entries.find(e=>e.id===id);if(previous)return previous.at;
    const excerpt=turn.reply.length>1000?turn.reply.slice(0,480)+'\n[omitted middle]\n'+turn.reply.slice(-480):turn.reply;
    record.entries.push({id,at:turn.recordedAt??Date.now(),request:turn.text.slice(0,480),reported:excerpt,outcome:turn.outcome,tools:turn.tools??0});record.entries=record.entries.slice(-8);

@@ -78,6 +78,9 @@ export function resolveDelivery(job: CronJob, home?: Address): Address | undefin
   return undefined;
 }
 
+/** One scheduled job as a work view shows it (display only). */
+export interface CronView { name: string; schedule: string; scope: "chat" | "agent"; enabled: boolean; running: boolean; next?: string; prompt?: string; script?: string }
+
 export interface SchedulerOptions {
   /** Resolve once when admitting each occurrence, not when delivering its report. */
   language?: (job: CronJob) => string;
@@ -98,6 +101,7 @@ export class Scheduler {
   private readonly resettingNames = new Set<string>();
   private readonly resettingParents = new Set<string>();
   private resetGeneration = 0;
+  private readonly preparingSources = new Set<string>();
 
   private creator(job: CronJob): string | undefined {
     const origin = job.origin;
@@ -216,6 +220,24 @@ export class Scheduler {
     return this.jobs.find((j) => j.name === name);
   }
 
+  /** Read-only view of the scheduled jobs for a work view: the jobs created from `sessionKey` (scope "chat") and the jobs that belong to
+   * no conversation (scope "agent"). Jobs of OTHER conversations are never shown. Bounded; grants nothing (pause/resume/run stay `/cron`). */
+  view(sessionKey: string): CronView[] {
+    const origin = (job: CronJob) => job.origin?.platform && job.origin.chat_id ? `${job.origin.platform}:${job.origin.chat_id}${job.origin.thread_id ? `:${job.origin.thread_id}` : ""}` : undefined;
+    const clip = (text: unknown, n: number) => String(text ?? "").replace(/\s+/g, " ").trim().slice(0, n);
+    const out: CronView[] = [];
+    this.jobs.forEach((job, i) => {
+      const from = origin(job);
+      if (from !== undefined && from !== sessionKey) return;
+      out.push({ name: clip(job.name, 120), schedule: clip(job.schedule, 120), scope: from === undefined ? "agent" : "chat",
+        enabled: !!this.crons[i]?.isRunning(), running: (this.active.get(job.name)?.size ?? 0) > 0,
+        // A paused job promises no run (the timer still computes one).
+        ...(this.crons[i]?.isRunning() && this.crons[i]?.nextRun() ? { next: this.crons[i]!.nextRun()!.toISOString() } : {}),
+        ...(job.prompt ? { prompt: clip(job.prompt, 300) } : {}), ...(job.script ? { script: clip(job.script, 120) } : {}) });
+    });
+    return out.slice(0, 50);
+  }
+
   /** Same-UID owner path: exact enabled prompt job, idempotent durable admission. */
   async runOwnedPrompt(name: string, digest: string, requestId: string): Promise<void> {
     const job = this.find(name), entry = this.list().find(item => item.name === name);
@@ -227,7 +249,7 @@ export class Scheduler {
     const replyTo = to === "home" ? this.harness.home : to;
     const text = `${job.prompt}\n\n(Scheduled job "${job.name}". If there is nothing worth reporting, reply exactly ${NO_REPLY}.)`;
     const id = `owner-cron:${createHash("sha256").update(JSON.stringify([name, requestId])).digest("hex")}`;
-    await this.harness.accept({ id, sessionKey: `cron:${name}`, text, source: "cron", language: languageTag(this.opts.language?.(job) ?? job.language ?? "en"), replyTo });
+    await this.harness.accept({ id, cronScope: this.scope(job, job.prompt!), sessionKey: `cron:${name}`, text, source: "cron", language: languageTag(this.opts.language?.(job) ?? job.language ?? "en"), replyTo });
   }
 
   setEnabled(name: string, enabled: boolean): boolean {
@@ -240,6 +262,9 @@ export class Scheduler {
     return true;
   }
 
+  private scope(job: CronJob, prompt: string): string {
+    return createHash("sha256").update(JSON.stringify([job, prompt])).digest("hex");
+  }
   private baseDir(): string {
     return this.opts.jobsFile ? path.dirname(this.opts.jobsFile) : process.cwd();
   }
@@ -258,7 +283,7 @@ export class Scheduler {
         await this.harness.onStateChange?.();
       }
       this.assertOccurrence(job, abort.signal);
-      await this.runJobForeground(job, abort.signal);
+      await this.runJobForeground(job, abort.signal, explicit);
     });
     const active = this.active.get(job.name) ?? new Set(); this.active.set(job.name, active);
     const task = { creator: this.creator(job), abort, done }; active.add(task);
@@ -272,9 +297,20 @@ export class Scheduler {
       throw Error("Origin conversation reset; old occurrence revoked");
   }
 
-  private async runJobForeground(job: CronJob, signal: AbortSignal): Promise<void> {
+  private async runJobForeground(job: CronJob, signal: AbortSignal, explicit: boolean): Promise<void> {
     this.assertOccurrence(job, signal);
     const language = languageTag(this.opts.language?.(job) ?? job.language ?? "en");
+    let prompt = job.prompt ?? "";
+    if (job.prompt_file) prompt = await readFile(path.resolve(this.baseDir(), job.prompt_file), "utf8");
+    this.assertOccurrence(job, signal);
+    const cronScope = this.scope(job, prompt);
+    const recurringSource = explicit ? undefined : `cron:${job.name}:${cronScope}`;
+    // Reserve synchronously before any configured script can produce effects.
+    // Keep this claim through durable turn acceptance; the pump then owns it.
+    if (recurringSource && (this.preparingSources.has(recurringSource) ||
+        this.harness.recurringWorkHeld(`cron:${job.name}`, recurringSource))) return;
+    if (recurringSource) this.preparingSources.add(recurringSource);
+    try {
     let scriptOut = "";
     if (job.script) {
       const scriptsDir = this.opts.scriptsDir ?? path.join(this.baseDir(), "scripts");
@@ -309,15 +345,13 @@ export class Scheduler {
       return;
     }
 
-    let prompt = job.prompt ?? "";
-    if (job.prompt_file) prompt = await readFile(path.resolve(this.baseDir(), job.prompt_file), "utf8");
-    this.assertOccurrence(job, signal);
     if (scriptOut) prompt += `\n\n## Script output\n\n${scriptOut}`;
     if (!prompt.trim()) return;
     prompt += `\n\n(Scheduled job "${job.name}". If there is nothing worth reporting, reply exactly ${NO_REPLY}.)`;
     if (metadata) {
       metadata.original = prompt;
-      await this.harness.accept({ id: metadata.runId, sessionKey: `cron:${job.name}`, text: prompt, source: "cron", language, replyTo: to, cronReport: metadata });
-    } else this.harness.enqueue({ sessionKey: `cron:${job.name}`, text: prompt, source: "cron", language, replyTo: to });
+      await this.harness.accept({ id: metadata.runId, cronScope, recurringSource, sessionKey: `cron:${job.name}`, text: prompt, source: "cron", language, replyTo: to, cronReport: metadata });
+    } else await this.harness.accept({ id: randomUUID(), cronScope, recurringSource, sessionKey: `cron:${job.name}`, text: prompt, source: "cron", language, replyTo: to });
+    } finally { if (recurringSource) this.preparingSources.delete(recurringSource); }
   }
 }
