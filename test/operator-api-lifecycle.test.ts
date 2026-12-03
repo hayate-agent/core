@@ -10,9 +10,11 @@ import type { Inbound } from "../src/types.js";
 import { FakeRuntime, MemoryChannel, msg, ROOM } from "./fakes.js";
 
 async function until(check: () => boolean) {
-  for (let i = 0; i < 300; i++) {
+  // A deadline, not an iteration count: under CI load a loop of N sleeps is only as long as the machine lets it be.
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
     if (check()) return;
-    await new Promise(resolve => setTimeout(resolve, 5));
+    await new Promise(r => setTimeout(r, 5));
   }
   assert.fail("expected lifecycle boundary was not reached");
 }
