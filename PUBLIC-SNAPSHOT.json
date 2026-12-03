@@ -1,5 +1,5 @@
 {
-  "contentDigest": "28266ae5e6cd4ee854236c7e6a5402a4f2e3dde3f15d19ba744ed5fd8199283e",
+  "contentDigest": "b0f90ed9cc3279bee5313e1861b685bfbbbe3e521d8561b3e47e48dd295962f0",
   "files": [
     {
       "mode": "100644",
@@ -83,8 +83,13 @@
     },
     {
       "mode": "100644",
+      "path": "docs/config-overlays.md",
+      "sha256": "f457d19ce08e95a0b3aa3c147432fd9e2ffe7e285c787cc5810470eb9db76d09"
+    },
+    {
+      "mode": "100644",
       "path": "docs/configuration.md",
-      "sha256": "4256b1e0bdc542ad929cc776f90cae207fb3f84616ac3c3a0ef432154408027f"
+      "sha256": "89969f4b0f8174607b1f982fbd4bc3f990a60294661ad57239f4aa6f73a8108c"
     },
     {
       "mode": "100644",
@@ -534,7 +539,7 @@
     {
       "mode": "100644",
       "path": "plugins.lock.json",
-      "sha256": "d8ec03c716c7df51d9dd9dae75a84b2dadc350d2ff224ca5a39bf84eb980d875"
+      "sha256": "131cb02011dc182875f2845ef65979d77be64f3afd03a359a68c7fb9ed7bac5f"
     },
     {
       "mode": "100644",
@@ -734,12 +739,12 @@
     {
       "mode": "100644",
       "path": "src/cli.ts",
-      "sha256": "1dc3549d7d9f1c2449e4c6eff83261825cc4b0624e995eaa960e9d85b1f35e78"
+      "sha256": "8446f275c5276c8464b141897400280eda70cccf0ae4921a6a1ffa9f37aba613"
     },
     {
       "mode": "100644",
       "path": "src/commands.ts",
-      "sha256": "6d54e95410b12b606263ee3b0e19218849c13420383a1eddb71d4c5bf0a7cd6d"
+      "sha256": "291c9367c847a1611c2f95227848396cb731e9b8d1ca82a8e0b2e2ba3cb223d3"
     },
     {
       "mode": "100644",
@@ -783,8 +788,13 @@
     },
     {
       "mode": "100644",
+      "path": "src/config-overlays.ts",
+      "sha256": "941bbe47ae0a2f345a31e9691d2197a8ca11a3d4536abf2393a88e476cea5571"
+    },
+    {
+      "mode": "100644",
       "path": "src/config.ts",
-      "sha256": "07475fbd5ba62045af4e0e0868f2c98de4cf94deaa521db63a866da86c5469d5"
+      "sha256": "9766f4fbebc293b5090dbb80895de33ce8500b56397754ec2d10eef61d2c297e"
     },
     {
       "mode": "100644",
@@ -1234,7 +1244,7 @@
     {
       "mode": "100644",
       "path": "src/plugins.ts",
-      "sha256": "56d9fa2174d5a0705c304b3d5afab8062aa20b3d176c5622bc475f8e3af25d4d"
+      "sha256": "3184ac7d5c54e4f8b99676fd46a65028b8f4a0b640fb49bd4849a2eb59f5844d"
     },
     {
       "mode": "100644",
@@ -2110,6 +2120,11 @@
       "mode": "100644",
       "path": "test/config-blank-env.test.ts",
       "sha256": "89bd0a793adb8ebe2abc9853db5c3eab58cc4b1d9b636d12129ae92e1fbcdb40"
+    },
+    {
+      "mode": "100644",
+      "path": "test/config-overlays.test.ts",
+      "sha256": "dd61a8aff511e6323fb2e315c63da0a0b4fc05920b9a3f6a7e39d6d510eba0a8"
     },
     {
       "mode": "100644",
@@ -4998,7 +5013,7 @@
     }
   ],
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
-  "pluginSHA": "2b1116c08dd27b6a12f42963c670a4a4f0e427af",
+  "pluginSHA": "eff2702825323c9ba52a0e57c309cc5b855d891e",
   "schema": 1,
-  "sourceSHA": "340eab85846ffb9f7c2c9a8eb7fd69c9c6786bf4"
+  "sourceSHA": "a31f53c3cddedba9565f80c0660a9c7a5cf9595e"
 }
