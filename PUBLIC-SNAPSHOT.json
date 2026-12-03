@@ -1,5 +1,5 @@
 {
-  "contentDigest": "2c04a7e9938205a2b765e3cb0bb14783a7784d6389b29669a0b857dc2bcdff9d",
+  "contentDigest": "1e41dfdaae67b312d4aaa4882c5df412675276f1409e8817e14a389f5c1b8219",
   "files": [
     {
       "mode": "100644",
@@ -555,6 +555,11 @@
       "mode": "100644",
       "path": "scripts/clean-retired-webui.mjs",
       "sha256": "c39caac941611baa26f9bdb93d6d9ac92a35006174265e120b7c28b804e7a2d8"
+    },
+    {
+      "mode": "100644",
+      "path": "scripts/decision-interface-shards.test.mjs",
+      "sha256": "eb4f2ed606c1ecd0a5483e784534753861d814fcb7bc4ef527cf7a557bf15edd"
     },
     {
       "mode": "100644",
@@ -5030,5 +5035,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "d6c02d3e9e5a82dad8d1417cfade29dc957a3656",
   "schema": 1,
-  "sourceSHA": "63ff6809a03fa9d2b5fbfa22287caaeb5cb29a76"
+  "sourceSHA": "d854efc1242065a0fb1b902cbe66be396da48fa7"
 }
