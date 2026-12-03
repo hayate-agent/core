@@ -348,8 +348,15 @@ export class FileMemoryStore implements MemoryProvider {
     return archived;
   }
   async status(): Promise<MemoryStatus> {
+    let semantic: MemoryStatus["semantic"] = "disabled";
+    if (this.config.embedding) {
+      semantic = this.semanticError ? "degraded" : "ready";
+      if (!this.semanticError) for (const row of this.rows.values()) {
+        if (!row.vector || row.model !== this.modelKey()) { semantic = "degraded"; break; }
+      }
+    }
     return { provider: "local", entries: this.rows.size, indexed: this.rows.size, ready: Boolean(this.lastScan || this.rows.size), lastMaintenance: this.lastMaintenance,
-      semantic: !this.config.embedding ? "disabled" : this.semanticError || [...this.rows.values()].some((r) => !r.vector || r.model !== this.modelKey()) ? "degraded" : "ready", lastScan: this.lastScan, error: this.error };
+      semantic, lastScan: this.lastScan, error: this.error };
   }
   async close(): Promise<void> { this.stopped = true; clearInterval(this.timer); await this.serial(() => this.snapshot()); }
 }
