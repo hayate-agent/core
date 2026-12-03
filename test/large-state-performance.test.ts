@@ -16,7 +16,7 @@ test("cached shard encoding is byte-identical to a fresh encoding, also after in
   const cache = new ShardEncodingCache();
   const s = state([{ key: "a", hashtags: [{ tag: "x" }] as never, tasks: [{ id: "1", original: "o", state: "active", depth: 0 }] }, { key: "b", goal: { text: "g" } as never }]);
   const check = () => {
-    const fresh = prepareSessionState(structuredClone(s)), cached = prepareSessionState(s, () => false, cache);
+    const fresh = prepareSessionState(JSON.parse(JSON.stringify(s))), cached = prepareSessionState(s, () => false, cache);
     assert.deepEqual(cached.manifest, fresh.manifest);
     assert.deepEqual([...cached.shards], [...fresh.shards]);
   };
@@ -27,6 +27,9 @@ test("cached shard encoding is byte-identical to a fresh encoding, also after in
   const { hashtags, ...rest } = s.sessions[0]!; s.sessions[0] = { ...rest, hashtags } as never; check(); // key order
   (s.sessions[1] as any).goal = { text: "g", extra: undefined }; check();       // undefined members are omitted like JSON
   (s.sessions[1] as any).goal = new Date(0); check();                           // toJSON: never cached, still exact
+  const tags = [{ tag: "y" }]; (s.sessions[0] as any).hashtags = tags; check();
+  (tags as any).toJSON = () => ["replaced"]; check();                          // an array's own toJSON is honoured
+  (s.sessions[0] as any).hashtags = [{ tag: "y" }]; check();
   s.sessions.reverse(); check();
   s.sessions.pop(); check();
 });

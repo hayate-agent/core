@@ -44,7 +44,10 @@ function mirror(value: unknown, seen = new Set<object>()): unknown {
   if (typeof value !== "object" || seen.has(value)) throw UNCACHEABLE;
   seen.add(value);
   try {
-    if (Array.isArray(value)) return new MirrorArray(Array.from(value, item => mirror(item, seen)));
+    if (Array.isArray(value)) {
+      if (Object.getPrototypeOf(value) !== Array.prototype || Object.hasOwn(value, "toJSON")) throw UNCACHEABLE;
+      return new MirrorArray(Array.from(value, item => mirror(item, seen)));
+    }
     if (!plain(value)) throw UNCACHEABLE;
     const keys = Object.keys(value);
     return new MirrorObject(keys, keys.map(key => mirror((value as Record<string, unknown>)[key], seen)));
@@ -53,7 +56,7 @@ function mirror(value: unknown, seen = new Set<object>()): unknown {
 /** True only if `value` serialises to exactly the same JSON as the mirrored value. */
 function same(cached: unknown, value: unknown): boolean {
   if (cached instanceof MirrorArray) {
-    if (!Array.isArray(value) || value.length !== cached.items.length) return false;
+    if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype || Object.hasOwn(value, "toJSON") || value.length !== cached.items.length) return false;
     for (let i = 0; i < value.length; i++) if (!same(cached.items[i], value[i])) return false;
     return true;
   }
