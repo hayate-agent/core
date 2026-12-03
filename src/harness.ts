@@ -1867,6 +1867,13 @@ export class Harness {
     catch { this.log("memory recall unavailable"); return ""; }
   }
 
+  // Task metadata needs a nonempty scope, but this is not operator-authored text.
+  // Keep the actual inbound text unchanged for the model and conversation history.
+  private taskOriginal(input: Inbound): string {
+    return !input.text.trim() && input.attachments?.length
+      ? "[Host metadata: operator sent an attachment without text]" : input.text;
+  }
+
   private readonly labeledInputs = new WeakSet<Inbound>();
 
   private needsTopic(input: Inbound): boolean {
@@ -2904,10 +2911,13 @@ export class Harness {
             receivedAt: this.now(), language: input.language, languageContext: input.source === "api" ? "conversation" : "background", replyTo: structuredClone(input.replyTo ?? s.replyTo) };
           const existing = this.tasks(s).find(task => task.id === input.taskId);
           s.tasks = this.tasks(s);
-          const assigned: DurableTask = existing ?? { recoveryEnrollment: "current", id: input.taskId, original: input.text, state: "active", depth: 0, anchor: input.completionAnchor,
+          const assigned: DurableTask = existing ?? { recoveryEnrollment: "current", id: input.taskId, original: this.taskOriginal(input), state: "active", depth: 0, anchor: input.completionAnchor,
             // A restored input without a retained task cannot establish which
             // executions predated its original acceptance. Keep that case fenced.
             ...(!this.restoredTaskInputs.has(input) ? this.preexistingUnscoped(s.key) : {}) };
+          // Older persisted inboxes may already contain an empty durable task.
+          if (existing && !existing.original.trim() && input.attachments?.length && !existing.taskRef)
+            existing.original = this.taskOriginal(input);
           if (freshHostWork) {
             if (!existing) s.tasks.push(assigned);
             // Scheduled occurrence ownership is not a change of operator focus.
@@ -2917,9 +2927,21 @@ export class Harness {
         if (this.opts.taskLifecycle?.enabled && !/^(dispatch|subagent):/.test(s.key)) {
           const task = this.tasks(s).find(t => t.id === input.taskId);
           if (task) {
-            if (!task.taskRef) task.taskRef = await this.opts.executionStore!.enrollTask(s.key, task.id, task.original,
-              task.anchor?.id ?? task.id, (input.source === "channel" || input.source === "api") && !this.restoredTaskInputs.has(input)
-                ? "operator" : freshHostWork ? "schedule" : "legacy");
+            if (!task.taskRef) {
+              try {
+                task.taskRef = await this.opts.executionStore!.enrollTask(s.key, task.id, task.original,
+                  task.anchor?.id ?? task.id, (input.source === "channel" || input.source === "api") &&
+                    (!this.restoredTaskInputs.has(input) || input.source === "channel" && !!input.attachments?.length && !input.text.trim())
+                    ? "operator" : freshHostWork ? "schedule" : "legacy");
+              } catch (err) {
+                // Preserve the accepted input for a later retry; never let a failed
+                // enrollment reject the detached pump and terminate the process.
+                s.current = undefined;
+                s.queue.unshift(input);
+                this.log(`task enrollment failed, input retained: ${err instanceof Error ? err.message : err}`);
+                break;
+              }
+            }
             input.taskRef ??= structuredClone(task.taskRef);
             input.taskRevision ??= this.opts.executionStore!.coreTask(input.taskRef.id)?.revision;
             if (!this.taskAllowed(task, input)) {
