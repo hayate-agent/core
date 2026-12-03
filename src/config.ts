@@ -3,6 +3,7 @@ import { validateLanguagePolicy } from "./language.js";
 import { validateLocalModelScheduling, type LocalModelScheduling } from "./local-model-admission.js";
 import { readFile } from "node:fs/promises";
 import { agentHome, configurationFile } from "./product-paths.js";
+import { validateConfigOverlayPolicy } from "./config-overlays.js";
 import path from "node:path";
 import { parse } from "yaml";
 import { validateGatewayConfig, type GatewayConfig } from "./gateway-settings.js";
@@ -50,6 +51,9 @@ export interface HarnessConfig {
   tools?: string[];
   /** Trusted local ESM plugin paths, relative to Harness home or absolute. */
   plugins?: string[];
+  /** Installation-owned: top-level keys of plugin configuration files (in home) that a superadmin may
+   * release for agent overlays (/config-overlay). Absent: nothing is overlayable. Read at startup. */
+  configOverlays?: import("./config-overlays.js").ConfigOverlayPolicy;
   /** Models that accept reasoning_effort "none" for thinking "off" turns; merged with HAYATE_AGENT_REASONING_EFFORT_NONE_MODELS at the runtime call site. */
   reasoningEffortNoneModels?: string[];
   /** Trusted tool-only ESM modules with explicit generation replacement. */
@@ -163,6 +167,7 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
       !Number.isFinite(overrides.typeSafeDecisions.minConfidence) || overrides.typeSafeDecisions.minConfidence < 0.5 || overrides.typeSafeDecisions.minConfidence > 0.9)) throw Error("typeSafeDecisions.minConfidence must be between 0.5 and 0.9");
   if (overrides.modelRoles !== undefined) validateModelRoles(overrides.modelRoles);
   validateHashtagConfig(overrides.hashtag);
+  validateConfigOverlayPolicy(overrides.configOverlays);
   dispatcherConfig(overrides.dispatcher);
   validateWasmTools(overrides.wasmTools ?? []);
   if (overrides.mcp !== undefined && (overrides.mcp === null || typeof overrides.mcp !== "object" || typeof overrides.mcp.enabled !== "boolean")) {
@@ -216,6 +221,7 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
     completionStrategy: overrides.completionStrategy,
     nightlyStrategy: overrides.nightlyStrategy,
     plugins: overrides.plugins ?? [],
+    configOverlays: overrides.configOverlays ?? {},
     reasoningEffortNoneModels: overrides.reasoningEffortNoneModels ?? [],
     reloadableToolPlugins: overrides.reloadableToolPlugins ?? [],
     autoReloadToolPlugins: overrides.autoReloadToolPlugins ?? false,

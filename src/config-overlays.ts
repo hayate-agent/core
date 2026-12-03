@@ -1,0 +1,220 @@
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { constants } from "node:fs";
+import { lstat, open, readFile, rm } from "node:fs/promises";
+import path from "node:path";
+import { mkdirDurable, writeFileDurable } from "./durable.js";
+import type { PluginModule } from "./plugins.js";
+
+/**
+ * Agent-writable overlays for read-only plugin configuration files (e.g. a ConfigMap mount).
+ *
+ * Three layers, each owned by a different authority:
+ *  1. Installation (read-only, e.g. ConfigMap `hayate-agent.yaml`): `configOverlays` names which
+ *     top-level keys of which file MAY ever be overlaid. Nothing else can be. Read at startup like
+ *     the rest of the installation configuration; a narrower policy applies from the next start.
+ *  2. Superadmin (`/config-overlay allow|revoke`, needs /sudo when configured): releases a subset of
+ *     those keys. Grants and their signing key live in the sudo directory, guarded from agent tools
+ *     like the sudo secret; the signature rejects edits in place, and a grant written elsewhere is
+ *     never read.
+ *
+ * Threat model (same as /sudo, see `sudoSecretAccess`): within the agent's own uid the sudo-directory
+ * guard is a deterrent, not a security boundary; a deliberately evasive shell could restore an old
+ * grant file. The HARD boundary is layer 1: the installation file is read-only to the agent, so no
+ * key outside `configOverlays` can ever be overlaid, whatever the agent does with local files.
+ * Installations put only keys there whose agent-controlled values they accept in that worst case.
+ *  3. Agent (`plugin_config_overlay`): writes values for released keys only. Plugins read the
+ *     effective file through `api.config`; keys that are not released are never applied.
+ */
+export type ConfigOverlayPolicy = Record<string, string[]>;
+const FILE = /^[a-z0-9][a-z0-9._-]{0,63}\.json$/;
+const KEY = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+const MAX_BYTES = 64 * 1024;
+
+export function validateConfigOverlayPolicy(value: unknown): asserts value is ConfigOverlayPolicy | undefined {
+  if (value === undefined) return;
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw Error("configOverlays must map file names to key lists");
+  for (const [file, keys] of Object.entries(value)) {
+    if (!FILE.test(file)) throw Error(`configOverlays: invalid file name ${JSON.stringify(file)}`);
+    if (!Array.isArray(keys) || !keys.length || keys.some(key => typeof key !== "string" || !KEY.test(key)) || new Set(keys).size !== keys.length) throw Error(`configOverlays.${file}: nonempty list of distinct top-level keys required`);
+  }
+}
+
+interface Grants { version: 1; files: Record<string, { keys: string[]; by: string; at: string }> }
+type Listener = () => void;
+
+async function readSmall(file: string): Promise<string | undefined> {
+  let handle;
+  try { handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > MAX_BYTES) throw Error("Unsafe configuration overlay file");
+    return await handle.readFile("utf8");
+  } finally { await handle.close(); }
+}
+const plainObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+
+export class ConfigOverlays {
+  readonly dir: string;
+  private readonly grantsFile: string;
+  /** In the sudo directory: protected from agent tools like the sudo secret itself. */
+  readonly keyFile: string;
+  private readonly listeners = new Map<string, Set<Listener>>();
+  private queue: Promise<unknown> = Promise.resolve();
+  constructor(readonly home: string, private readonly policy: () => ConfigOverlayPolicy, private readonly now: () => Date = () => new Date()) {
+    this.dir = path.join(home, "config-overlays");
+    this.grantsFile = path.join(home, "sudo", "config-overlay-grants.json");
+    this.keyFile = path.join(home, "sudo", "config-overlay.key");
+  }
+  private serial<T>(work: () => Promise<T>): Promise<T> { const run = this.queue.catch(() => {}).then(work); this.queue = run; return run; }
+  private async key(create: boolean): Promise<Buffer | undefined> {
+    const text = await readSmall(this.keyFile);
+    if (text !== undefined) {
+      const stat = await lstat(this.keyFile);
+      if (stat.mode & 0o077 || typeof process.getuid === "function" && stat.uid !== process.getuid()) throw Error("Unsafe configuration overlay key");
+      const key = Buffer.from(text.trim(), "base64url");
+      if (key.length !== 32) throw Error("Invalid configuration overlay key");
+      return key;
+    }
+    if (!create) return undefined;
+    await mkdirDurable(path.dirname(this.keyFile));
+    const key = randomBytes(32);
+    await writeFileDurable(this.keyFile, key.toString("base64url"), 0o600);
+    return key;
+  }
+  private sign(key: Buffer, grants: Grants["files"]): string {
+    const canonical = JSON.stringify(Object.keys(grants).sort().map(file => [file, [...grants[file]!.keys].sort(), grants[file]!.by, grants[file]!.at]));
+    return createHmac("sha256", key).update(`hayate-config-overlay-grants\0${canonical}`).digest("base64url");
+  }
+  /** Verified grants intersected with the installation policy. A tampered or unsigned file grants nothing. */
+  async grants(): Promise<Grants["files"]> {
+    const text = await readSmall(this.grantsFile);
+    if (text === undefined) return {};
+    const key = await this.key(false);
+    if (!key) return {};
+    let parsed: { version?: unknown; files?: unknown; mac?: unknown };
+    try { parsed = JSON.parse(text); } catch { return {}; }
+    if (parsed.version !== 1 || !plainObject(parsed.files) || typeof parsed.mac !== "string") return {};
+    const files = parsed.files as Grants["files"];
+    for (const entry of Object.values(files)) if (!plainObject(entry) || !Array.isArray(entry.keys) || typeof entry.by !== "string" || typeof entry.at !== "string") return {};
+    const expected = Buffer.from(this.sign(key, files)), actual = Buffer.from(parsed.mac);
+    if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return {};
+    const policy = this.policy(), result: Grants["files"] = {};
+    for (const [file, entry] of Object.entries(files)) {
+      const keys = entry.keys.filter(key => policy[file]?.includes(key));
+      if (keys.length) result[file] = { ...entry, keys };
+    }
+    return result;
+  }
+  private async writeGrants(files: Grants["files"]): Promise<void> {
+    const key = await this.key(true);
+    await writeFileDurable(this.grantsFile, JSON.stringify({ version: 1, files, mac: this.sign(key!, files) }, null, 2) + "\n", 0o600);
+  }
+  /** Superadmin only (caller enforces). Empty `keys` releases every key the installation allows. */
+  allow(file: string, keys: string[], by: string): Promise<string[]> {
+    return this.serial(async () => {
+      const allowed = this.policy()[file];
+      if (!allowed) throw Error(`${file} is not overlayable in this installation (configOverlays)`);
+      const chosen = keys.length ? keys : allowed;
+      const refused = chosen.filter(key => !allowed.includes(key));
+      if (refused.length) throw Error(`Not overlayable in this installation: ${refused.join(", ")} (allowed: ${allowed.join(", ")})`);
+      const grants = await this.grants();
+      const merged = [...new Set([...(grants[file]?.keys ?? []), ...chosen])];
+      grants[file] = { keys: merged, by, at: this.now().toISOString() };
+      await this.writeGrants(grants);
+      this.emit(file);
+      return merged;
+    });
+  }
+  /** Superadmin only. Empty `keys` revokes the file; its overlay values stop applying immediately. */
+  revoke(file: string, keys: string[]): Promise<string[]> {
+    return this.serial(async () => {
+      const grants = await this.grants();
+      const remaining = keys.length ? (grants[file]?.keys ?? []).filter(key => !keys.includes(key)) : [];
+      if (remaining.length) grants[file] = { ...grants[file]!, keys: remaining }; else delete grants[file];
+      await this.writeGrants(grants);
+      this.emit(file);
+      return remaining;
+    });
+  }
+  private overlayFile(file: string): string {
+    if (!FILE.test(file)) throw Error("Invalid configuration file name");
+    return path.join(this.dir, "values", file);
+  }
+  private async overlayValues(file: string): Promise<Record<string, unknown>> {
+    const text = await readSmall(this.overlayFile(file));
+    if (text === undefined) return {};
+    const parsed = JSON.parse(text);
+    if (!plainObject(parsed)) throw Error("Invalid configuration overlay");
+    return parsed;
+  }
+  /** Agent write: only released keys; `undefined` removes a key. Returns the stored overlay. */
+  set(file: string, values: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.serial(async () => {
+      const granted = (await this.grants())[file]?.keys ?? [];
+      const refused = Object.keys(values).filter(key => !granted.includes(key));
+      if (refused.length) throw Error(`Not released for overlay: ${refused.join(", ")}${granted.length ? ` (released: ${granted.join(", ")})` : "; ask the operator for /config-overlay allow"}`);
+      const current = await this.overlayValues(file).catch(() => ({} as Record<string, unknown>));
+      for (const [key, value] of Object.entries(values)) if (value === undefined || value === null) delete current[key]; else current[key] = value;
+      const text = JSON.stringify(current, null, 2) + "\n";
+      if (Buffer.byteLength(text) > MAX_BYTES) throw Error("Configuration overlay too large");
+      await mkdirDurable(path.dirname(this.overlayFile(file)));
+      if (Object.keys(current).length) await writeFileDurable(this.overlayFile(file), text, 0o600);
+      else await rm(this.overlayFile(file), { force: true });
+      this.emit(file);
+      return current;
+    });
+  }
+  /** Effective configuration: the installation file with released overlay keys replaced. */
+  async read(file: string): Promise<Record<string, unknown>> {
+    if (!FILE.test(file)) throw Error("Invalid configuration file name");
+    const base = JSON.parse(await readFile(path.join(this.home, file), "utf8"));
+    if (!plainObject(base)) throw Error(`${file} must contain a JSON object`);
+    const granted = (await this.grants())[file]?.keys ?? [];
+    if (!granted.length) return base;
+    const overlay = await this.overlayValues(file);
+    for (const key of granted) if (Object.hasOwn(overlay, key)) base[key] = overlay[key];
+    return base;
+  }
+  async status(): Promise<{ file: string; overlayable: string[]; released: string[]; overlaid: string[] }[]> {
+    const policy = this.policy(), grants = await this.grants();
+    return Promise.all(Object.entries(policy).map(async ([file, overlayable]) => ({
+      file, overlayable, released: grants[file]?.keys ?? [],
+      overlaid: Object.keys(await this.overlayValues(file).catch(() => ({}))).filter(key => grants[file]?.keys.includes(key)) })));
+  }
+  onChange(file: string, listener: Listener): () => void {
+    const set = this.listeners.get(file) ?? new Set(); set.add(listener); this.listeners.set(file, set);
+    return () => { set.delete(listener); };
+  }
+  private emit(file: string): void { for (const listener of this.listeners.get(file) ?? []) { try { listener(); } catch { /* a listener never blocks the change */ } } }
+}
+
+/** Host capability for plugins: effective configuration and change notification. */
+export interface HostConfig {
+  read(file: string): Promise<Record<string, unknown>>;
+  onChange(file: string, listener: () => void): () => void;
+}
+export function hostConfig(overlays: ConfigOverlays): HostConfig {
+  return Object.freeze({ read: (file: string) => overlays.read(file), onChange: (file: string, listener: () => void) => overlays.onChange(file, listener) });
+}
+
+/** Agent tool: show and write released overlay keys. */
+export function configOverlayPlugin(overlays: ConfigOverlays): PluginModule {
+  return { apiVersion: 1, activate(api) {
+    api.registerTool({ name: "plugin_config_overlay",
+      description: "Change your own read-only installation configuration where the operator released it: action \"status\" lists overlayable files, released keys and current overlays; \"set\" writes top-level keys of a released file (value replaces the key; null removes your overlay for it). Only keys released with the operator command /config-overlay allow are accepted; ask the operator for that when a needed key is not released. The owning plugin applies the change itself.",
+      parameters: { type: "object", additionalProperties: false, required: ["action"], properties: {
+        action: { type: "string", enum: ["status", "set", "show"] },
+        file: { type: "string", description: "Configuration file name, e.g. agent-link-outbound.json" },
+        values: { type: "object", description: "Top-level keys to overlay (set)" },
+      } },
+      async execute(input) {
+        if (input.action === "status") return JSON.stringify(await overlays.status());
+        if (typeof input.file !== "string") throw Error("file required");
+        if (input.action === "show") return JSON.stringify(await overlays.read(input.file));
+        if (input.action !== "set" || !plainObject(input.values) || !Object.keys(input.values).length) throw Error("set needs nonempty values");
+        const stored = await overlays.set(input.file, input.values);
+        return JSON.stringify({ file: input.file, overlay: Object.keys(stored), effective: await overlays.read(input.file) });
+      } });
+  } };
+}
