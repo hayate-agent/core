@@ -60,7 +60,7 @@ export interface HarnessOptions {
   /** Trusted host snapshot; absent/failed evidence consumes repetition allowance. */
   progressEvidence?: (input: Inbound) => Promise<string | undefined>;
   executionStore?: import("./execution.js").ExecutionStore;
-  taskLifecycle?: { enabled: boolean; inactivityMs?: number };
+  taskLifecycle?: { enabled: boolean; inactivityMs?: number; retiredSessions?: readonly string[] };
   tickMs: number;
   busyMode: BusyMode;
   /** Host selection fence: retained conversations stay durable but inactive until explicitly selected. */
@@ -4923,6 +4923,10 @@ export class Harness {
     if (this.gatewayChanging) return;
     if (this.opts.taskLifecycle?.enabled && this.opts.taskLifecycle.inactivityMs !== undefined)
       await this.opts.executionStore!.expireTasks(this.opts.taskLifecycle.inactivityMs);
+    if (this.opts.taskLifecycle?.enabled && this.opts.taskLifecycle.retiredSessions?.length) {
+      const retired = await this.opts.executionStore!.retireTasks(this.opts.taskLifecycle.retiredSessions);
+      if (retired.length) { this.log(`closed ${retired.length} open orders of retired conversation scopes`); await this.onStateChange?.(); }
+    }
     await this.processOperatorBudgetGrants();
     await this.flushMaintenanceNotices();
     // Retry loop for undelivered replies / unsaved completions (homeserver or disk back),

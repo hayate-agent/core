@@ -1,4 +1,5 @@
 import { validateHashtagConfig, type HashtagConfig } from "./hashtag-config.js";
+import { RETIRED_SESSION_SCOPE } from "./task-lifecycle.js";
 import { validateLanguagePolicy } from "./language.js";
 import { validateLocalModelScheduling, type LocalModelScheduling } from "./local-model-admission.js";
 import { readFile } from "node:fs/promises";
@@ -71,7 +72,7 @@ export interface HarnessConfig {
   /** Infrastructure-owned semantic continuation grants, keyed by exact conversation. */
   completionCheck?: { provider?: string | false; authorizations?: Record<string, import("./completion-check.js").CompletionAuthorization>; timeoutMs?: number };
   /** No invented default inactivity period; explicit operator policy only. */
-  taskLifecycle?: { inactivityMs?: number };
+  taskLifecycle?: { inactivityMs?: number; retiredSessions?: string[] };
   /** Explicit installation review selections, before normalization adds defaults. */
   reviewOverrides?: { model?: string; thinking?: string };
   modelRoles?: ModelRoles;
@@ -159,6 +160,9 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
   if (overrides.reportProcessing !== undefined && (typeof overrides.reportProcessing !== "string" || !/^[a-z][a-z0-9_-]*$/.test(overrides.reportProcessing))) throw Error("Invalid reportProcessing");
   if (overrides.autoReloadToolPlugins !== undefined && typeof overrides.autoReloadToolPlugins !== "boolean") throw Error("autoReloadToolPlugins must be a boolean");
   if (overrides.taskLifecycle?.inactivityMs !== undefined && (!Number.isSafeInteger(overrides.taskLifecycle.inactivityMs) || overrides.taskLifecycle.inactivityMs < 60000)) throw Error("taskLifecycle.inactivityMs must be an integer >= 60000");
+  if (overrides.taskLifecycle?.retiredSessions !== undefined && (!Array.isArray(overrides.taskLifecycle.retiredSessions) || overrides.taskLifecycle.retiredSessions.length > 64 ||
+      overrides.taskLifecycle.retiredSessions.some(scope => typeof scope !== "string" || !RETIRED_SESSION_SCOPE.test(scope))))
+    throw Error("taskLifecycle.retiredSessions must be up to 64 exact conversation scopes like 'api:paperclip' (channel:name)");
   if (overrides.completionCheck?.provider !== undefined && overrides.completionCheck.provider !== false &&
       (typeof overrides.completionCheck.provider !== "string" || !/^[a-z][a-z0-9-]{0,79}$/.test(overrides.completionCheck.provider))) throw Error("Invalid completionCheck.provider");
   if (overrides.completionCheck?.timeoutMs !== undefined && (!Number.isSafeInteger(overrides.completionCheck.timeoutMs) ||

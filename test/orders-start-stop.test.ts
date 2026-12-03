@@ -202,14 +202,20 @@ test("stop aborts a running turn that has no delivery ID (console/timer input)",
   const store = new ExecutionStore(path.join(dir, "executions.json")); await store.load();
   const runtime = new FakeRuntime(() => "done");
   let held: (() => void) | undefined;
+  const entered = Promise.withResolvers<void>();
   const open = runtime.open.bind(runtime);
-  runtime.open = async (...args) => { const session = await open(...args); held ??= runtime.sessions.get(args[0])!.hold(); return session; };
+  runtime.open = async (...args) => {
+    const session = await open(...args); held ??= runtime.sessions.get(args[0])!.hold();
+    const prompt = session.prompt.bind(session);
+    session.prompt = (...input) => { const result = prompt(...input); entered.resolve(); return result; };
+    return session;
+  };
   const harness = new Harness({ runtime, tickMs: 60_000, busyMode: "queue", log: () => {}, executionStore: store, taskLifecycle: { enabled: true } });
   harness.onStateChange = async () => {};
   const ch = new NamedChannel("console"); harness.addChannel(ch);
   await harness.start(); t.after(() => harness.stop(1000));
   await ch.deliver!({ source: "channel", sessionKey: "console:local", text: "Teste es", replyTo: { channel: "console", target: "local" } });
-  for (let i = 0; i < 100 && !runtime.sessions.get("console:local")?.prompts.length; i++) await new Promise(r => setTimeout(r, 10));
+  await entered.promise;
   const s = harness.state("console:local");
   assert.ok(s.current && !s.current.id, "the running turn has no delivery ID");
   const order = store.tasks().at(-1)!;

@@ -551,7 +551,7 @@ async function main(argv: string[]): Promise<void> {
     sessionEnabled,
     progressEvidence: input => workingTreeEvidence(cwdFor(input.sessionKey)),
     executionStore: executions,
-    taskLifecycle: { enabled: true, inactivityMs: config.taskLifecycle?.inactivityMs },
+    taskLifecycle: { enabled: true, inactivityMs: config.taskLifecycle?.inactivityMs, retiredSessions: config.taskLifecycle?.retiredSessions },
     contextMaintenance: maintenance,
     // Agent overrides of operator rules: durable notices, acknowledged only after durable outbox enqueue.
     operatorNotices: deliver => operatorRules.flushNotices(notice => deliver({ id: `rule-${notice.id.slice(0, 32)}`, sessionKey: notice.sessionKey, to: notice.to,
