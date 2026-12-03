@@ -663,12 +663,16 @@ test("a pre-upgrade order without sequence still sees new sibling input under cl
 });
 
 test("a checkpoint taken during the steered ledger write (turn settling) still persists the follow-up", async t => {
-  const store = await storeFixture(t);
+  const home = await mkdtemp(path.join(os.tmpdir(), "order-steered-checkpoint-"));
+  const store = new ExecutionStore(path.join(home, "executions.json")); await store.load();
   const release = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
   const h = new Harness({ runtime: new FakeRuntime(async text => { if (text.includes("Carry over")) { entered.resolve(); await release.promise; } return "ok"; }),
     executionStore: store, taskLifecycle: { enabled: true }, busyMode: "steer", completionCheck: async () => ({ state: "waiting", reason: "x" }) });
-  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
-  void h.submit({ ...msg("Carry over all To Do tickets"), id: "op" });
+  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {};
+  // stop(0) deliberately does not await quiescence. This fixture must finish its
+  // accepted turns before deleting their durable store, including on assertion failure.
+  t.after(async () => { release.resolve(); await h.drained(); await h.stop(0); await rm(home, { recursive: true, force: true }); });
+  const firstSubmission = h.submit({ ...msg("Carry over all To Do tickets"), id: "op" });
   await entered.promise;
   const sessions = () => [...h.sessions.values()];
   let snapshotDuringWrite: string[] = [];
@@ -684,6 +688,7 @@ test("a checkpoint taken during the steered ledger write (turn settling) still p
   };
   await h.submit({ ...msg("Also move the bugs."), id: "steer-5" });
   assert.ok(snapshotDuringWrite.includes("Also move the bugs."), "the accepted follow-up is in the durable inbox during the write");
+  await firstSubmission; await h.drained();
 });
 
 test("after a crash between evidence close and checkpoint, closures are reconciled before any continuation runs", async t => {
