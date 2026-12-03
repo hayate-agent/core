@@ -137,6 +137,24 @@ preserves technical evidence and records its separate reason; it does not claim
 successful work. Detailed recurring-series generation policy remains separate
 from individual schedule occurrences.
 
+## Retired conversation scopes
+
+When an integration is removed (for example a channel plugin), its conversations can still hold
+open orders that nobody can answer, continue or close there, yet every tick re-examines them.
+The operator lists such scopes explicitly:
+
+```yaml
+taskLifecycle:
+  retiredSessions: ["api:paperclip"] # channel:name; matches that key and every key below it
+```
+
+An open order is closed only when ALL its conversation bindings fall into a listed scope; an
+order also bound to a live conversation stays open. The close is an `operator-close` receipt with
+source `operator-config:taskLifecycle.retiredSessions` and the scope as reason. Nothing is deleted:
+the order, its sources, technical evidence and receipts remain, and `/orders reopen <id>` restores
+it. A tick with nothing to retire neither copies nor rewrites the ledger. Nothing is inferred from
+a missing plugin; only the listed scopes count.
+
 ## Durable page reuse
 
 The serialized ledger writer stages immutable task-book pages before publishing

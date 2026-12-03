@@ -44,7 +44,9 @@ export class DispatcherRuntime {
     return `${taskContextLabel(event.executionId, task?.dependency?.anchor?.outputTags, !!task?.dependency?.anchor)} · Dispatcher — ${text}${event.type === "question" && !swarmQuestion ? `\n/dispatch answer ${event.executionId} ${questionId} <Antwort>` : ""}`;
   }
   private taskForSession(key: string) {
-    return this.store.list().find(task => ownsWorkerSession(task, key));
+    // Called for every agent event of every turn: copy only the owning row, not the ledger.
+    return typeof this.store.findExecution === "function" ? this.store.findExecution(task => ownsWorkerSession(task as Execution, key))
+      : this.store.list().find(task => ownsWorkerSession(task, key));
   }
   approvalTarget(key: string): Address | undefined {
     const task = this.taskForSession(key);

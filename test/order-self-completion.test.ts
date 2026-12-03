@@ -541,7 +541,7 @@ test("a steered follow-up whose ledger write fails is not steered but runs as it
   store.enrollTask = async (...args: Parameters<typeof store.enrollTask>) => { if (failOnce) { failOnce = false; throw Error("disk full"); } return enroll(...args); };
   await h.submit({ ...msg("Also move the bugs."), id: "steer-2" });
   assert.equal(steers, 0, "unledgered operator input never reaches the running turn");
-  release.resolve(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 2000))]);
+  release.resolve(); await h.drained();
   assert.ok(seen.some(text => text.includes("Also move the bugs.")), "it ran as its own turn");
   assert.ok(store.tasks().some(task => task.sources.some(src => src.text === "Also move the bugs.")), "and was ledgered then");
 });
@@ -663,12 +663,16 @@ test("a pre-upgrade order without sequence still sees new sibling input under cl
 });
 
 test("a checkpoint taken during the steered ledger write (turn settling) still persists the follow-up", async t => {
-  const store = await storeFixture(t);
+  const home = await mkdtemp(path.join(os.tmpdir(), "order-steered-checkpoint-"));
+  const store = new ExecutionStore(path.join(home, "executions.json")); await store.load();
   const release = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
   const h = new Harness({ runtime: new FakeRuntime(async text => { if (text.includes("Carry over")) { entered.resolve(); await release.promise; } return "ok"; }),
     executionStore: store, taskLifecycle: { enabled: true }, busyMode: "steer", completionCheck: async () => ({ state: "waiting", reason: "x" }) });
-  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
-  void h.submit({ ...msg("Carry over all To Do tickets"), id: "op" });
+  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {};
+  // stop(0) deliberately does not await quiescence. This fixture must finish its
+  // accepted turns before deleting their durable store, including on assertion failure.
+  t.after(async () => { release.resolve(); await h.drained(); await h.stop(0); await rm(home, { recursive: true, force: true }); });
+  const firstSubmission = h.submit({ ...msg("Carry over all To Do tickets"), id: "op" });
   await entered.promise;
   const sessions = () => [...h.sessions.values()];
   let snapshotDuringWrite: string[] = [];
@@ -684,6 +688,7 @@ test("a checkpoint taken during the steered ledger write (turn settling) still p
   };
   await h.submit({ ...msg("Also move the bugs."), id: "steer-5" });
   assert.ok(snapshotDuringWrite.includes("Also move the bugs."), "the accepted follow-up is in the durable inbox during the write");
+  await firstSubmission; await h.drained();
 });
 
 test("after a crash between evidence close and checkpoint, closures are reconciled before any continuation runs", async t => {
@@ -792,8 +797,9 @@ test("a restored, not-yet-enrolled API input keeps its operator classification a
   const seq = store.reserveSourceSeq(); // accepted before the crash, persisted with the input
   h.restorePending([{ ...msg("The sprint is already started."), source: "api", id: "api-r1", operatorSeq: seq, replyTo: { channel: "api", target: "run-r1" } } as never]);
   await h.start(); h.releaseRestored();
-  const settle = () => Promise.race([h.drained(), new Promise(r => setTimeout(r, 1500))]);
-  await settle();
+  // The API destination is intentionally not a configured channel: wait for
+  // turn settlement, not for its undeliverable retained outbox to become empty.
+  await h.waitForSessionIdle("mem:room1");
   assert.ok(seen.some(text => text.includes("already started")), "the restored API turn ran");
   const restored = store.tasks().find(task => task.original === "The sprint is already started.")!;
   assert.equal(restored.scheduled, false); assert.equal(restored.operatorStatus, "open");

@@ -1,4 +1,4 @@
-import { enrollTask, sourceSeqOf, operatorTransition, commitTaskOutcome, expireInactiveTasks, validateTaskBook, taskOpen, type TaskBook, type TaskRef, type TaskOutcome, type CoreTask, type TaskReceipt, taskDigest, renderTask, evidenceClose, laterOperatorInput } from "./task-lifecycle.js";
+import { retireTasks as retireBookTasks, retirableTaskIds, enrollTask, sourceSeqOf, operatorTransition, commitTaskOutcome, expireInactiveTasks, validateTaskBook, taskOpen, type TaskBook, type TaskRef, type TaskOutcome, type CoreTask, type TaskReceipt, taskDigest, renderTask, evidenceClose, laterOperatorInput } from "./task-lifecycle.js";
 import { validCronCheckpoint } from "./cron-checkpoint.js";
 import { executionMetadata, type ExecutionMetadata } from "./builtin-plugins/execution-metadata.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -562,6 +562,17 @@ export class ExecutionStore {
         delete old.takeoverTaskId;
         delete old.takeoverExecutionIds;
       }
+    }, undefined, data => {
+      // A retained input retried while its worker still runs is refused BEFORE the ledger is
+      // copied: the same conflict the mutation would raise, decided on the same serialized data.
+      if (!takeoverTaskId) return false;
+      const old = data.turns?.find(item => item.id === id);
+      if (old && (old.sessionKey !== sessionKey || old.scheduledOccurrence && scheduledOccurrence &&
+          JSON.stringify(old.scheduledOccurrence) !== JSON.stringify(scheduledOccurrence))) return false;
+      if (data.executions.some(task => task.parent === sessionKey && task.dependency?.taskId === takeoverTaskId && task.status === "running" &&
+          (!old?.takeoverExecutionIds || old.takeoverExecutionIds.includes(task.id))))
+        throw new ExecutionClaimConflict("Worker currently executing this task");
+      return false;
     });
   }
   /** Evidence only: runTurn rejected. This does not establish pump settlement,
@@ -835,6 +846,16 @@ export class ExecutionStore {
       const ids = expireInactiveTasks(draft.taskBook, this.now(), inactivityMs); validateTaskBook(draft.taskBook); return ids;
     });
   }
+  /** Operator-retired conversation scopes (taskLifecycle.retiredSessions). A proven no-op neither
+   * clones nor rewrites the ledger, so this is cheap on every tick. */
+  retireTasks(scopes: readonly string[]): Promise<string[]> {
+    return this.mutate(async draft => {
+      if (!draft.taskBook) return [];
+      const ids = new Set(retirableTaskIds(draft.taskBook, scopes));
+      for (const task of draft.taskBook.tasks) if (ids.has(task.id)) await this.archiveTaskReceipts(task);
+      const closed = retireBookTasks(draft.taskBook, scopes, this.now()); validateTaskBook(draft.taskBook); return closed;
+    }, undefined, data => !data.taskBook || !retirableTaskIds(data.taskBook, scopes).length).then(ids => ids ?? []);
+  }
   /** Conversation-scoped durable lookup, including compacted terminal records. */
   async findRequest(parent: string, requestId: string): Promise<Execution | undefined> {
     const task = this.data.executions.find(item => item.parent === parent && item.requestId === requestId)
@@ -843,6 +864,11 @@ export class ExecutionStore {
   }
   /** Read-only logical snapshot for diagnostics; disk format may contain refs. */
   snapshot(): Ledger { if (!this.loaded) throw Error("Execution store not loaded"); return structuredClone(this.data); }
+  /** One exact execution, copied alone (list() copies every matching row). */
+  findExecution(predicate: (execution: Readonly<Execution>) => boolean, parent?: string): Execution | undefined {
+    const found = this.data.executions.find(item => (parent === undefined || item.parent === parent) && predicate(item));
+    return found && structuredClone(found);
+  }
   list(parent?: string): Execution[] {
     return structuredClone(this.data.executions.filter(item => parent === undefined || item.parent === parent));
   }
