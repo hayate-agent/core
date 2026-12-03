@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { type CommandContext, installCommands } from "../src/commands.js";
@@ -129,4 +129,21 @@ test("/config-overlay needs superadmin (an active /sudo) and authentic admin inp
   assert.deepEqual((await overlays.grants())[FILE]?.keys, ["relays"]);
   assert.match(await send(`/config-overlay revoke ${FILE}`), /no longer overlayable/);
   assert.deepEqual(await overlays.grants(), {});
+});
+
+test("after a pod restart (Kubernetes fsGroup adds group bits) the grant still applies; a world-readable key grants nothing but never throws", async t => {
+  const dir = await home(t);
+  const overlays = new ConfigOverlays(dir, () => ({ [FILE]: ["relays"] }));
+  const relays = [{ origin: "https://hayate.example" }, { origin: "https://shared.example" }];
+  await overlays.allow(FILE, ["relays"], "op");
+  await overlays.set(FILE, { relays });
+  // What fsGroup does to every file of the volume on each pod start.
+  const key = overlays.keyFile;
+  await chmod(key, 0o660); await chmod(path.join(dir, "sudo", "config-overlay-grants.json"), 0o660);
+  const restarted = new ConfigOverlays(dir, () => ({ [FILE]: ["relays"] }));
+  assert.deepEqual((await restarted.read(FILE)).relays, relays, "the released overlay survives the restart");
+  assert.equal((await stat(key)).mode & 0o777, 0o600, "the key is tightened again");
+  // World access is never accepted: base configuration only, and reading never fails (plugins must start).
+  await chmod(key, 0o664);
+  assert.deepEqual((await restarted.read(FILE)).relays, BASE.relays);
 });

@@ -120,8 +120,11 @@ export class Subagents {
       if (record.parentTaskId && ids.has(record.parentTaskId)) {
         if (!record.parentStopped) { record.parentStopped = true; this.revocationSavePending = true; }
         if (!["completed", "failed"].includes(record.state)) {
+          const settled = record.state === "cancelled" && this.childQuiescent(record.sessionKey);
           if (record.state !== "cancelled") { record.state = "cancelled"; this.revocationSavePending = true; }
-          bound.push(record);
+          // An earlier cancellation that already reached a quiescent child is not repeated
+          // (each repeat costs host saves on every restart); anything still live is stopped again.
+          if (!settled) bound.push(record);
         }
       } else if (!record.parentTaskId && record.state !== "cancelled") {
         if (record.ownershipHold !== "unscoped-parent-stop") { record.ownershipHold = "unscoped-parent-stop"; this.revocationSavePending = true; }
@@ -133,6 +136,12 @@ export class Subagents {
     if (this.revocationSavePending) { await this.save(); this.revocationSavePending = false; }
     for (const record of bound) await this.cancel(record.parent, record.id);
     for (const record of unscoped) await this.harness.sessions.get(record.sessionKey)?.session?.abort();
+  }
+  /** The child conversation has nothing that could still run or deliver. */
+  private childQuiescent(sessionKey: string): boolean {
+    const child = this.harness.sessions.get(sessionKey);
+    return !child || !child.running && !child.current && !child.queue.length && !child.outbox.length && !child.unsaved &&
+      !child.stopPending && (child.tasks ?? []).every(task => task.state === "stopped" || task.state === "completed");
   }
   /** Exact terminal result authority; failure is evidence too, not a success claim. */
   resultExecution(input: Inbound): Execution | undefined {
