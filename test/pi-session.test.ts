@@ -361,6 +361,16 @@ test("tool details are lazy, bounded and do not invoke payload getters", () => {
   assert.equal(inspected,false);
 });
 
+test("tool argument details preserve bounded array shape without invoking getters", () => {
+  let inspected = false;
+  const plan = [{ id: "diagnose" }, { id: "resolve" }];
+  Object.defineProperty(plan, "2", { enumerable: true, get() { inspected = true; throw Error("getter"); } });
+  const event = toTurnEvent({ type: "tool_execution_start", toolName: "plugin_tasks", args: { action: "propose-plan", plan } } as any)!;
+  if (event.type !== "tool") throw Error("wrong event");
+  assert.deepEqual(JSON.parse(event.detail!), { action: "propose-plan", plan: [{ id: "diagnose" }, { id: "resolve" }, null] });
+  assert.equal(inspected, false);
+});
+
 test("toTurnEvent maps text deltas, tools and per-message usage", () => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const ev = (e: unknown) => toTurnEvent(e as any);
