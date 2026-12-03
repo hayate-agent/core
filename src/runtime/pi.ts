@@ -32,7 +32,6 @@ import { projectToolResultPrefixes, type PruningPolicy, type ToolResultProjector
 import { nativeCompaction, type CompactionStrategy } from "../compaction.js";
 import type { SessionProvider, SessionRecord, SessionSummary } from "../sessions.js";
 import type { PluginTool } from "../plugins.js";
-import { normalizePluginToolResult } from "../plugin-tool-result.js";
 import { prepareStructuredToolArgs } from "../tool-args.js";
 import { mkdir, readFile, readdir, open } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
@@ -1045,10 +1044,11 @@ export class PiRuntime implements AgentRuntime {
                 // see src/tool-args.ts for why (model-emitted double encoding).
                 prepareArguments: (args) => prepareStructuredToolArgs(tool.parameters, args),
                 execute: async (_id, input, signal) => {
-                  const content = normalizePluginToolResult(await tool.execute(input as Record<string, unknown>, { sessionKey, signal, cwd }));
+                  const text = await tool.execute(input as Record<string, unknown>, { sessionKey, signal, cwd });
+                  if (typeof text !== "string") throw new Error("Plugin tool must return text");
                   // One shared tool_result path retains and shortens output. Never
                   // throw after a completed effect because artifact storage failed.
-                  return { content, details: {} };
+                  return { content: [{ type: "text" as const, text }], details: {} };
                 },
               });
             }
