@@ -189,6 +189,14 @@ function toolDetail(value: unknown): string {
     if (typeof v === "string") { const s = v.slice(0, Math.min(budget, 600)); budget -= s.length; return s; }
     if (v === null || typeof v === "boolean" || typeof v === "number") return v;
     if (typeof v !== "object") return undefined;
+    if (Array.isArray(v)) {
+      const out: unknown[] = [];
+      for (let i = 0; i < Math.min(v.length, 8) && budget > 0; i++) {
+        const descriptor = Object.getOwnPropertyDescriptor(v, String(i));
+        out.push(descriptor && "value" in descriptor ? visit(descriptor.value, depth + 1) : null);
+      }
+      return out;
+    }
     const out: Record<string, unknown> = {};
     let count = 0;
     for (const key in v) {

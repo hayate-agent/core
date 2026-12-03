@@ -48,6 +48,9 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
         const session = harness.sessions.get(ctx.sessionKey);
         const input = session?.current;
         const bound = new Set((session?.tasks ?? (session?.task ? [session.task] : [])).map(t => t.taskRef?.id));
+        // A generated continuation can retain the host-owned current order even
+        // after its durable session task has settled and left the task queue.
+        if (input?.taskRef && store.taskIsOpen(input.taskRef)) bound.add(input.taskRef.id);
         const visible = store.tasks().filter(t => inspectAll(ctx.sessionKey) || bound.has(t.id));
         if (args.action === "list") return JSON.stringify(visible.slice(-25).map(t => ({ id: t.id, generation: t.generation, revision: t.revision, operatorStatus: t.operatorStatus, original: t.original.slice(0, 1000) })));
         const task = visible.find(t => t.id === (args.id ?? input?.taskRef?.id));
