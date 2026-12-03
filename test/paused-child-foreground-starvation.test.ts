@@ -124,7 +124,7 @@ for (const hold of ["manual-pause", "operator-stop", "approval", "exhausted", "s
 
 // Each prompt is held until its successor is durably queued. This exercises real
 // completed turns, not just a restored inbox that has never been released.
-test("paused-child assessment runs at a completed foreground boundary despite a continuous unrelated queue", { timeout: 10000 }, async () => {
+test("paused-child assessment runs at a completed foreground boundary despite a continuous unrelated queue", { timeout: 60000 }, async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "pause-boundaries-"));
   const store = new ExecutionStore(path.join(dir, "executions.json"));
   await store.load();

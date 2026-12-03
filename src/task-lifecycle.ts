@@ -229,6 +229,34 @@ export function expireInactiveTasks(book: TaskBook, now: number, inactivityMs: n
   }
   return closed;
 }
+/** Exact operator-configured retired conversation scope: `channel:name` matches that key and its sub-keys. */
+export const RETIRED_SESSION_SCOPE = /^[a-z][a-z0-9_-]{0,63}:[^\s:][^\s]{0,190}$/;
+export function retiredSessionMatch(sessionKey: string, scopes: readonly string[]): string | undefined {
+  return scopes.find(scope => sessionKey === scope || sessionKey.startsWith(`${scope}:`));
+}
+/** Open orders bound ONLY to conversations of an operator-retired integration (for example a removed
+ * channel plugin): nobody can still answer, continue or close them there, yet every tick re-examines
+ * them. Close them as an operator disposition of the configuration owner; the order, its sources,
+ * technical evidence and all receipts stay. A later operator reopen remains possible. */
+export function retirableTaskIds(book: TaskBook, scopes: readonly string[]): string[] {
+  if (!scopes.length) return [];
+  const bound = new Map<string, string[]>();
+  for (const b of book.bindings) bound.set(b.ref.id, [...bound.get(b.ref.id) ?? [], b.sessionKey]);
+  return book.tasks.filter(t => t.operatorStatus === "open" && !!bound.get(t.id)?.length &&
+    bound.get(t.id)!.every(key => retiredSessionMatch(key, scopes))).map(t => t.id);
+}
+export function retireTasks(book: TaskBook, scopes: readonly string[], now: number): string[] {
+  const ids = retirableTaskIds(book, scopes), byId = new Map(book.tasks.map(t => [t.id, t]));
+  const bound = new Map<string, string>();
+  for (const b of book.bindings) if (!bound.has(b.ref.id)) bound.set(b.ref.id, retiredSessionMatch(b.sessionKey, scopes)!);
+  for (const id of ids) {
+    const task = byId.get(id)!, scope = bound.get(id)!;
+    task.operatorStatus = "done"; task.revision++;
+    receipt(task, `retired:${task.generation}:${taskDigest(scope).slice(0, 16)}`, "operator-close", "operator-config:taskLifecycle.retiredSessions", now,
+      taskDigest([id, "retired", scope]), `Conversation scope ${scope} retired by operator configuration; evidence preserved, /orders reopen restores it`);
+  }
+  return ids;
+}
 export function renderTask(task: CoreTask): string {
   const state = task.operatorStatus === "done" ? "Auftrag erledigt" : task.operatorStatus === "unresolved" ? "Altauftrag: Operatorentscheidung erforderlich" : "Auftrag offen";
   const lines = [`${state} · ${task.id} · Generation ${task.generation}, Revision ${task.revision}`, task.original.slice(0, 800)];
