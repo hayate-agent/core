@@ -100,7 +100,9 @@ test("scheduled worker receives configured mandate and internal result cannot le
       await dispatcher.submitScheduled(parent, id, task, mandate);
     });
     await processing.process();
-    for (let i = 0; i < 30; i++) { await dispatcher.kick(); await new Promise(r => setTimeout(r, 10)); }
+    await dispatcher.kick();
+    await dispatcher.waitForExecution(store.list()[0]!.id);
+    await dispatcher.flushEvents();
     await h.drained();
     assert.equal(workers, 1); assert.equal(channel.sent.length, 0);
     assert.equal(store.list()[0].status, "completed");
