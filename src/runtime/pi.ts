@@ -173,11 +173,19 @@ function safeKey(key: string): string {
 interface TurnSlot {
   active?: boolean;
   beforeExecution?: () => void;
+  beforeToolDispatch?: PromptOptions["beforeToolDispatch"];
   onEvent?: PromptOptions["onEvent"];
   locale?: string;
   modelWork?: "interactive" | "background";
   instructions?: string;
   mcpInstructions?: string;
+}
+
+/** The SDK awaits this hook before dispatch; failed evidence blocks execution. */
+export async function persistToolDispatch(slot: Pick<TurnSlot, "active" | "beforeToolDispatch">, call: { callId: string; name: string }): Promise<{ block: true; reason: string } | undefined> {
+  if (!slot.active || !slot.beforeToolDispatch) return;
+  try { await slot.beforeToolDispatch(call); }
+  catch { return { block: true, reason: "Tool dispatch evidence could not be persisted" }; }
 }
 
 /** Only inspect bounded own data properties; omit images and never invoke getters. */
@@ -287,6 +295,7 @@ export function toTurnEvent(event: AgentSessionEvent): TurnEvent | undefined {
   if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
     return { type: "text", delta: event.assistantMessageEvent.delta };
   }
+  if (event.type === "tool_execution_update") return { type: "tool_progress", name: event.toolName, ...(event.toolCallId ? { callId: event.toolCallId } : {}) };
   if (event.type === "tool_execution_start") return withDetail({ type: "tool", phase: "start", name: event.toolName, ...(event.toolCallId ? { callId: event.toolCallId } : {}) } as const, event.args);
   if (event.type === "tool_execution_end") {
     return withDetail({ type: "tool", phase: "end", name: event.toolName, ...(event.toolCallId ? { callId: event.toolCallId } : {}), ...(event.isError ? { error: true } : {}) } as const, event.result, true);
@@ -456,6 +465,7 @@ export class PiSession implements RuntimeSession {
       }
       this.slot.active = true;
       this.slot.beforeExecution = options.beforeExecution;
+      this.slot.beforeToolDispatch = options.beforeToolDispatch;
       this.slot.onEvent = onEvent;
       this.slot.locale = options.presentationLocale;
       this.slot.modelWork = options.modelWork;
@@ -477,6 +487,7 @@ export class PiSession implements RuntimeSession {
     } finally {
       this.slot.active = false;
       this.slot.beforeExecution = undefined;
+      this.slot.beforeToolDispatch = undefined;
       this.slot.onEvent = undefined;
       this.slot.locale = undefined;
       this.slot.modelWork = undefined;
@@ -1192,6 +1203,8 @@ export class PiRuntime implements AgentRuntime {
           name: "hayate-agent-approvals",
           factory: (pi) => {
             pi.on("tool_call", async (event) => {
+              const evidenceDenial = await persistToolDispatch(slot, { callId: event.toolCallId, name: event.toolName });
+              if (evidenceDenial) return evidenceDenial;
               try { await this.opts.toolGuard?.(sessionKey, event.toolName, event.input); }
               catch (error) { return { block: true, reason: toolGuardDenialReason(error) }; }
               const final = () => {

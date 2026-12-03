@@ -49,6 +49,46 @@ test("recovery after settled direct turn reuses result without another worker", 
   assert.equal(restored.list()[0]!.status, "completed");
 });
 
+test("stalled dispatcher reconciles retained unsafe intent before a single recovery worker", async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "dispatch-stall-recovery-"));
+  let dispatcher: Dispatcher | undefined;
+  t.after(async () => { await dispatcher?.stop(); await rm(home, { recursive: true, force: true }); });
+  let now = Date.now();
+  const store = new ExecutionStore(path.join(home, "ledger.json"), { now: () => now }); await store.load();
+  let calls = 0, reconciliations = 0, externalEffects = 0;
+  const result = gate(); const stalled = gate();
+  let bridge!: DispatcherRuntime;
+  const harness = {
+    accept: async (input: { text: string; replyTo: { target: string } }) => {
+      calls++;
+      if (calls === 1) { externalEffects++; return; }
+      assert.match(input.text, /RECOVERY:/);
+      assert.equal(reconciliations, 1);
+      await bridge.channel.send({ channel: "dispatch", target: input.replyTo.target }, "existing effect confirmed");
+    },
+    stopConversation: async () => {}, waitForSessionIdle: async () => {},
+    reconcileSession: async () => { reconciliations++; },
+  } as unknown as Harness;
+  bridge = new DispatcherRuntime(harness, store, undefined, undefined, legacyValidatorRegistry(), undefined, 10);
+  dispatcher = new Dispatcher(store, bridge.strategy, 1, async event => {
+    if (event.type === "status" && event.automaticRetryAt) stalled.resolve();
+    if (event.type === "result") result.resolve();
+  }, error => { assert.match(String(error), /stalled/); });
+  await dispatcher.start();
+  await dispatcher.submit("parent", "once", "create resource");
+  await stalled.promise;
+  const held = store.list()[0]!;
+  assert.equal(held.intent?.replay, "unsafe");
+  assert.equal(held.workerRetry?.attempts, 1);
+  assert.equal(calls, 1);
+  now = held.workerRetry!.nextAt;
+  await dispatcher.kick(); await result.promise;
+  assert.equal(calls, 2);
+  assert.equal(reconciliations, 1);
+  assert.equal(externalEffects, 1);
+  assert.equal(store.list()[0]!.status, "completed");
+});
+
 test("Harness recovery never independently replays ledger-owned worker turns", async () => {
   const harness = new Harness({ runtime: new FakeRuntime(), tickMs: 60000, busyMode: "queue",
     externallyRecoveredSession: key => key.startsWith("dispatch:") });
@@ -58,6 +98,168 @@ test("Harness recovery never independently replays ledger-owned worker turns", a
   await harness.recoverTasks();
   assert.deepEqual(harness.pendingInputs().map(item => item.id), ["operator"]);
   assert.equal(harness.sessions.get(input.sessionKey)!.queue.length, 0);
+});
+
+test("stalled runtime execution stops but retains ownership until the pump settles", async () => {
+  const stopped = gate(); const idle = gate();
+  const harness = {
+    accept: async () => {},
+    stopConversation: async () => { stopped.resolve(); },
+    waitForSessionIdle: async () => { await idle.promise; },
+  } as unknown as Harness;
+  const bridge = new DispatcherRuntime(harness, {} as ExecutionStore, undefined, undefined, legacyValidatorRegistry(), undefined, 10);
+  const abort = new AbortController();
+  let settled = false;
+  const execution = bridge.strategy.execute({ id: "task", token: "token", input: "work" } as never, {
+    signal: abort.signal, intent: async () => {}, checkpoint: async () => {}, settleIntent: async () => {},
+  });
+  const checked = assert.rejects(execution, /stalled/).then(() => { settled = true; });
+  await stopped.promise;
+  assert.equal(settled, false);
+  idle.resolve(); await checked;
+});
+
+test("completed worker disarms the stall timer", async () => {
+  let stops = 0;
+  let bridge!: DispatcherRuntime;
+  const harness = {
+    accept: async (input: { replyTo: { target: string } }) => {
+      await bridge.channel.send({ channel: "dispatch", target: input.replyTo.target }, "done");
+    },
+    stopConversation: async () => { stops++; }, waitForSessionIdle: async () => {},
+  } as unknown as Harness;
+  bridge = new DispatcherRuntime(harness, {} as ExecutionStore, undefined, undefined, legacyValidatorRegistry(), undefined, 20);
+  assert.equal(await bridge.runTurn({ signal: new AbortController().signal } as never, "task:token", "input", "work", {}), "done");
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(stops, 0);
+});
+
+test("observed worker progress extends the stall deadline", async () => {
+  const accepted = gate(); const stopped = gate();
+  const harness = { accept: async () => { accepted.resolve(); }, stopConversation: async () => { stopped.resolve(); }, waitForSessionIdle: async () => {} } as unknown as Harness;
+  const bridge = new DispatcherRuntime(harness, {} as ExecutionStore, undefined, undefined, legacyValidatorRegistry(), undefined, 100);
+  const checked = assert.rejects(bridge.runTurn({ signal: new AbortController().signal } as never, "task:token", "input", "work", {}), /stalled/);
+  await accepted.promise;
+  await new Promise(resolve => setTimeout(resolve, 60));
+  bridge.channel.turnEvent!({ channel: "dispatch", target: "task:token" }, { type: "tool_progress", name: "bash", callId: "call-1" }, { sessionKey: "dispatch:task:token" } as never);
+  await new Promise(resolve => setTimeout(resolve, 60));
+  let fired = false; void stopped.promise.then(() => { fired = true; });
+  await Promise.resolve(); assert.equal(fired, false);
+  await stopped.promise; await checked;
+});
+
+test("silent concurrent tools suspend the watchdog until the last tool ends", async () => {
+  const accepted = gate(); const stopped = gate();
+  let stops = 0;
+  const harness = {
+    accept: async () => { accepted.resolve(); },
+    stopConversation: async () => { stops++; stopped.resolve(); },
+    waitForSessionIdle: async () => {},
+  } as unknown as Harness;
+  const bridge = new DispatcherRuntime(harness, {} as ExecutionStore, undefined, undefined, legacyValidatorRegistry(), undefined, 40);
+  const checked = assert.rejects(bridge.runTurn({ signal: new AbortController().signal } as never, "task:token", "input", "work", {}), /stalled/);
+  await accepted.promise;
+  const emit = (event: Parameters<NonNullable<typeof bridge.channel.turnEvent>>[1]) =>
+    bridge.channel.turnEvent!({ channel: "dispatch", target: "task:token" }, event, { sessionKey: "dispatch:task:token" } as never);
+  emit({ type: "tool", phase: "start", name: "bash", callId: "one" });
+  emit({ type: "tool", phase: "start", name: "read" });
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(stops, 0);
+  emit({ type: "tool", phase: "end", name: "bash", callId: "one" });
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(stops, 0);
+  emit({ type: "tool", phase: "end", name: "read" });
+  await stopped.promise; await checked;
+  assert.equal(stops, 1);
+});
+
+test("silent tool and slow cancellation produce durable diagnostics without releasing the owner", async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "dispatch-diagnostic-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const file = path.join(home, "ledger.json");
+  const store = new ExecutionStore(file); await store.load();
+  const task = await store.submit("parent", "diagnostic", "work", "direct");
+  const claim = await store.claim(task.id); const token = claim.token!;
+  const key = `${task.id}:${token}`;
+  await store.workerSession(task.id, token, `dispatch:${key}`);
+  const accepted = gate(); const idle = gate(); const idleEntered = gate();
+  let starts = 0; let stops = 0;
+  const harness = {
+    accept: async () => { starts++; accepted.resolve(); },
+    stopConversation: async () => { stops++; },
+    waitForSessionIdle: async () => { idleEntered.resolve(); await idle.promise; },
+  } as unknown as Harness;
+  const bridge = new DispatcherRuntime(harness, store, undefined, undefined, legacyValidatorRegistry(), undefined, 30);
+  const abort = new AbortController();
+  const checked = assert.rejects(bridge.runTurn({ signal: abort.signal, workerDiagnostic: (text: string) => store.workerDiagnostic(task.id, token, text) } as never, key, "input", "work", {}), /interrupted/);
+  await accepted.promise;
+  bridge.channel.turnEvent!({ channel: "dispatch", target: key }, { type: "tool", phase: "start", name: "bash" }, { sessionKey: `dispatch:${key}` } as never);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(stops, 0);
+  assert.match(store.events().at(-1)!.text, /Suspected worker inactivity/);
+  assert.equal(store.list()[0]!.status, "running");
+  await store.control(task.id, "cancel"); abort.abort(); await idleEntered.promise;
+  await new Promise(resolve => setTimeout(resolve, 100));
+  let done = false; void checked.then(() => { done = true; }); await Promise.resolve();
+  assert.equal(done, false); assert.equal(starts, 1); assert.equal(stops, 1);
+  const restored = new ExecutionStore(file); await restored.load();
+  assert.equal(restored.list()[0]!.status, "cancelled");
+  assert.ok(restored.events().some(event => /cancellation has not settled/.test(event.text)));
+  idle.resolve(); await checked;
+  const count = store.events().length;
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(store.events().length, count);
+});
+
+test("missing tool IDs match by name without ending other calls", async () => {
+  const accepted = gate(); let stops = 0;
+  const harness = { accept: async () => { accepted.resolve(); }, stopConversation: async () => { stops++; }, waitForSessionIdle: async () => {} } as unknown as Harness;
+  const bridge = new DispatcherRuntime(harness, {} as ExecutionStore, undefined, undefined, legacyValidatorRegistry(), undefined, 40);
+  const result = bridge.runTurn({ signal: new AbortController().signal } as never, "task:token", "input", "work", {});
+  await accepted.promise;
+  const to = { channel: "dispatch", target: "task:token" };
+  const input = { sessionKey: "dispatch:task:token" } as never;
+  bridge.channel.turnEvent!(to, { type: "tool", phase: "start", name: "read" }, input);
+  bridge.channel.turnEvent!(to, { type: "tool", phase: "start", name: "bash", callId: "other" }, input);
+  bridge.channel.turnEvent!(to, { type: "tool", phase: "end", name: "read", callId: "late-id" }, input);
+  bridge.channel.turnEvent!(to, { type: "tool", phase: "end", name: "read" }, input);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(stops, 0);
+  await bridge.channel.send(to, "done");
+  assert.equal(await result, "done");
+});
+
+test("stall during accept retains ownership until accept and stop settle", async () => {
+  const accepting = gate(); const releaseAccept = gate(); const stopped = gate();
+  const harness = {
+    accept: async () => { accepting.resolve(); await releaseAccept.promise; },
+    stopConversation: async () => { stopped.resolve(); },
+    waitForSessionIdle: async () => {},
+  } as unknown as Harness;
+  const bridge = new DispatcherRuntime(harness, {} as ExecutionStore, undefined, undefined, legacyValidatorRegistry(), undefined, 10);
+  let settled = false;
+  const checked = assert.rejects(bridge.runTurn({ signal: new AbortController().signal } as never, "task:token", "input", "work", {}), /stalled/)
+    .then(() => { settled = true; });
+  await accepting.promise; await stopped.promise;
+  assert.equal(settled, false);
+  releaseAccept.resolve(); await checked;
+});
+
+test("terminal result racing a stall retains ownership until the pump settles", async () => {
+  const accepted = gate(); const stopped = gate(); const idle = gate();
+  const harness = {
+    accept: async () => { accepted.resolve(); },
+    stopConversation: async () => { stopped.resolve(); },
+    waitForSessionIdle: async () => { await idle.promise; },
+  } as unknown as Harness;
+  const bridge = new DispatcherRuntime(harness, {} as ExecutionStore, undefined, undefined, legacyValidatorRegistry(), undefined, 10);
+  let settled = false;
+  const checked = assert.rejects(bridge.runTurn({ signal: new AbortController().signal } as never, "task:token", "input", "work", {}), /stalled/)
+    .then(() => { settled = true; });
+  await accepted.promise; await stopped.promise;
+  await bridge.channel.send({ channel: "dispatch", target: "task:token" }, "finished");
+  assert.equal(settled, false);
+  idle.resolve(); await checked;
 });
 
 test("cancelled runtime execution waits for stop and actual pump settlement", async () => {

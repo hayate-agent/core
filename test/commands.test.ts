@@ -56,6 +56,16 @@ test("/update routes bare, check and install to distinct lifecycle actions", asy
   } finally { await harness.stop(1000); }
 });
 
+test("/status exposes the retained suspicion without claiming the turn remains stalled", async () => {
+  const { harness, send, ch } = setup();
+  harness.state("mem:room1").inactivityDiagnostic = { turnId: "private-turn-id", observedAt: 0 };
+  try {
+    await send("/status");
+    assert.match(ch.texts().at(-1)!, /last suspected inactivity: 1970-01-01T00:00:00.000Z.*turn may have since settled/);
+    assert.doesNotMatch(ch.texts().at(-1)!, /private-turn-id/);
+  } finally { await harness.stop(1000); }
+});
+
 test("/status reports installed versions and safe model/gateway settings", async () => {
   const { ctx, harness, send, ch } = setup();
   ctx.modelSettings = { get: () => ({ model: "provider/model", reviewModel: "provider/reviewer", reviewThinking: "high", apiKey: "SECRET_MODEL" } as never), set: async () => {} };

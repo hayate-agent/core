@@ -182,7 +182,7 @@ export interface TurnSettlement {
   goal?: import("./harness.js").Goal;
   consumed: string[];
 }
-export interface DurableTurn { id: string; sessionKey: string; state: "running" | "settled"; stopped?: boolean; settlement?: TurnSettlement; scheduledOccurrence?: { taskId: string; ref: TaskRef }; takeoverTaskId?: string; takeoverExecutionIds?: string[] }
+export interface DurableTurn { id: string; sessionKey: string; state: "running" | "settled"; stopped?: boolean; runRejectedAt?: number; toolEvidence?: { coverage: "unknown"; calls: Array<{ id: string; name: string; state: "pending" | "settled" | "unknown" }> };  settlement?: TurnSettlement; scheduledOccurrence?: { taskId: string; ref: TaskRef }; takeoverTaskId?: string; takeoverExecutionIds?: string[] }
 export type WaitAuthorityDenialReason = "ownership" | "cancelled" | "deadline" | "missing-task" | "stopped-task" | "sequence";
 export interface WaitAuthorityDenialReceipt {
   reason: WaitAuthorityDenialReason;
@@ -367,6 +367,8 @@ export class ExecutionStore {
           if (!turn || typeof turn.id !== "string" || !turn.id || turnIds.has(turn.id) ||
               typeof turn.sessionKey !== "string" || !turn.sessionKey || !["running", "settled"].includes(turn.state)) throw Error("Invalid durable turn");
           if (turn.stopped !== undefined && typeof turn.stopped !== "boolean") throw Error("Invalid turn stop marker");
+          if (turn.runRejectedAt !== undefined && (!Number.isFinite(turn.runRejectedAt) || turn.runRejectedAt < 0)) throw Error("Invalid turn rejection marker");
+          if (turn.toolEvidence !== undefined && (turn.toolEvidence.coverage !== "unknown" || !Array.isArray(turn.toolEvidence.calls) || turn.toolEvidence.calls.length > 10000 || turn.toolEvidence.calls.some(call => !call || typeof call.id !== "string" || !call.id || typeof call.name !== "string" || !call.name || !["pending", "settled", "unknown"].includes(call.state)) || new Set(turn.toolEvidence.calls.map(call => call.id)).size !== turn.toolEvidence.calls.length)) throw Error("Invalid turn tool evidence");
           if (turn.takeoverTaskId !== undefined && (typeof turn.takeoverTaskId !== "string" || !turn.takeoverTaskId)) throw Error("Invalid takeover task");
           if (turn.takeoverExecutionIds !== undefined && (!Array.isArray(turn.takeoverExecutionIds) || turn.takeoverExecutionIds.some(id => typeof id !== "string" || !id))) throw Error("Invalid takeover executions");
           turnIds.add(turn.id);
@@ -560,6 +562,47 @@ export class ExecutionStore {
         delete old.takeoverTaskId;
         delete old.takeoverExecutionIds;
       }
+    });
+  }
+  /** Evidence only: runTurn rejected. This does not establish pump settlement,
+   * effect reconciliation, retry authority, or permission to clear a stop. */
+  recordTurnRunRejection(id: string, sessionKey: string, observedAt: number): Promise<void> {
+    return this.mutate(draft => {
+      if (!Number.isFinite(observedAt) || observedAt < 0) throw Error("Invalid turn rejection marker");
+      const turn = draft.turns?.find(item => item.id === id);
+      if (!turn || turn.sessionKey !== sessionKey || turn.state !== "running") throw Error("Unknown running turn");
+      turn.runRejectedAt = observedAt;
+    });
+  }
+  /** Event delivery is observational and not a write-ahead barrier. Coverage remains
+   * unknown even when all observed calls settled, including after a crash. */
+  recordTurnToolEvent(id: string, sessionKey: string, event?: { phase: "start" | "end"; callId?: string; name: string }): Promise<void> {
+    return this.mutate(draft => {
+      const turn = draft.turns?.find(item => item.id === id);
+      if (!turn || turn.sessionKey !== sessionKey || turn.state !== "running") throw Error("Unknown running turn");
+      const evidence = turn.toolEvidence ??= { coverage: "unknown", calls: [] };
+      if (!event?.callId || !event.name) return;
+      const call = evidence.calls.find(item => item.id === event.callId);
+      if (event.phase === "start") {
+        if (!call && evidence.calls.length < 10000) evidence.calls.push({ id: event.callId, name: event.name, state: "pending" });
+        else if (call) call.state = "unknown";
+      } else if (call && call.name === event.name && call.state === "pending") call.state = "settled";
+      else if (call && (call.name !== event.name || call.state !== "settled")) call.state = "unknown";
+      else if (!call && evidence.calls.length < 10000) evidence.calls.push({ id: event.callId, name: event.name, state: "unknown" });
+    });
+  }
+  /** Commit the identity before dispatch; an ambiguous prior observation stays unknown. */
+  recordTurnToolDispatch(id: string, sessionKey: string, callId: string, name: string): Promise<void> {
+    return this.mutate(draft => {
+      const turn = draft.turns?.find(item => item.id === id);
+      if (!turn || turn.sessionKey !== sessionKey || turn.state !== "running") throw Error("Unknown running turn");
+      if (!callId || !name) throw Error("Missing tool identity");
+      const evidence = turn.toolEvidence ??= { coverage: "unknown", calls: [] };
+      const call = evidence.calls.find(item => item.id === callId);
+      if (!call) {
+        if (evidence.calls.length >= 10000) throw Error("Turn tool evidence limit reached");
+        evidence.calls.push({ id: callId, name, state: "pending" });
+      } else if (call.name !== name || call.state !== "pending") call.state = "unknown";
     });
   }
   /** Release only the execution fence after the runtime has actually exited.
@@ -1009,6 +1052,17 @@ export class ExecutionStore {
       // Preserve the outcome independently of the strategy's next checkpoint.
       delete task.intent;
       task.restarts = 0;
+    });
+  }
+  /** Host-only observation for the exact retained worker, including a revoked claim. */
+  workerDiagnostic(id: string, token: string, text: string): Promise<void> {
+    return this.mutate(draft => {
+      const task = this.find(draft, id);
+      if (task.parentStopped) return; // Parent stop revokes all result/event delivery.
+      if (task.token !== token && (task.token || task.recoverySession !== `dispatch:${id}:${token}`)) throw Error("Stale worker diagnostic");
+      if (typeof text !== "string" || !text.trim() || text.length > 8000) throw Error("Invalid diagnostic message");
+      if (draft.events.filter(event => event.executionId === id).length >= 100) throw Error("Pending event limit reached");
+      this.event(draft, task, "status", text);
     });
   }
   report(id: string, token: string, text: string): Promise<void> {

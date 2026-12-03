@@ -156,6 +156,8 @@ export type TurnEvent =
   | { type: "text"; delta: string }
   /** Request-local semantic activity only; private reasoning/arguments are never exported. */
   | { type: "model_progress"; phase: "reasoning" | "tool_arguments" }
+  /** Tool emitted a partial result; no arguments or result content are exposed. */
+  | { type: "tool_progress"; name: string; callId?: string }
   /** Known host-local capacity wait; never evidence of provider/GPU progress. */
   | { type: "model_queue"; state: "waiting" | "admitted" | "cancelled" }
   | { type: "compaction"; state: "started" | "completed" | "failed" | "cancelled"; reason: "manual" | "threshold" | "overflow" }
@@ -187,6 +189,8 @@ export interface PromptOptions extends TurnOptions {
   onEvent?: (event: TurnEvent) => void;
   /** Host-only authorization guard, invoked after asynchronous runtime setup. */
   beforeExecution?: () => void;
+  /** Optional durable pre-dispatch observation; rejection prevents tool execution. */
+  beforeToolDispatch?: (call: { callId: string; name: string }) => Promise<void>;
 }
 
 /** How a turn ended, when it did not simply complete. */
