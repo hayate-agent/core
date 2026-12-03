@@ -1638,7 +1638,7 @@ test("checkpoint pressure archives completed results before admitting the remain
   const env = await setup(t, {}, { home, file });
   // Shared fixture cleanup stops every owner before removing this home.
   await env.dispatcher.start();
-  for (let i = 0; i < 300 && env.store.list()[0]!.status !== "completed"; i++) await new Promise(r => setTimeout(r, 10));
+  await env.dispatcher.waitForExecution(task.id);
   const current = env.store.list()[0]!;
   assert.equal(current.status, "completed"); assert.equal(current.intent, undefined);
   assert.equal(env.calls.worker.length, 1, "only remaining work, never the completed prefix");
@@ -1830,7 +1830,12 @@ test("decision arriving DURING assessment fences the stale verdict without worke
   assert.deepEqual(await env.dispatcher.decide("parent", task.id, "race-1", receipt.text), receipt);
   await assert.rejects(env.dispatcher.decide("parent", task.id, "race-1", "different"), /Conflicting/);
   release();
-  for (let i = 0; i < 500 && env.store.list()[0]!.status !== "completed"; i++) await new Promise(r => setTimeout(r, 10));
+  // The stale verdict yields its claim; the retained decision then gets a new
+  // scheduling pass. Drain each real owner rather than assuming one claim or 5s.
+  for (let pass = 0; pass < 10 && ["ready", "running"].includes(env.store.list()[0]!.status); pass++) {
+    await env.dispatcher.waitForExecution(task.id);
+    await env.dispatcher.kick();
+  }
   assert.equal(env.store.list()[0]!.status, "completed");
   assert.equal(env.calls.worker.length, 3, "two original working turns plus tool-free consistency report");
   assert.equal(reviews, 4, "stale assessment discarded; retained report consistency and step 2 verified");
