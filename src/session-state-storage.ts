@@ -32,14 +32,14 @@ export interface PreparedState { manifest: StateManifest; shards: Map<string, st
  * proportional to its node count, not to its (often megabyte-sized) text. */
 class MirrorArray { constructor(readonly items: unknown[]) {} }
 class MirrorObject { constructor(readonly keys: string[], readonly values: unknown[]) {} }
-const UNCACHEABLE = Symbol("uncacheable");
+export const UNCACHEABLE = Symbol("uncacheable");
 const plain = (value: object): boolean => {
   const proto = Object.getPrototypeOf(value);
   return (proto === Object.prototype || proto === null) && !Object.hasOwn(value, "toJSON");
 };
 /** Mirror of exactly what JSON.stringify serialises; anything it cannot prove (class
  * instances, toJSON, bigint, symbols, functions, cycles) makes the shard uncacheable. */
-function mirror(value: unknown, seen = new Set<object>()): unknown {
+export function mirror(value: unknown, seen = new Set<object>()): unknown {
   if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean" || value === undefined) return value;
   if (typeof value !== "object" || seen.has(value)) throw UNCACHEABLE;
   seen.add(value);
@@ -54,7 +54,7 @@ function mirror(value: unknown, seen = new Set<object>()): unknown {
   } finally { seen.delete(value); }
 }
 /** True only if `value` serialises to exactly the same JSON as the mirrored value. */
-function same(cached: unknown, value: unknown): boolean {
+export function same(cached: unknown, value: unknown): boolean {
   if (cached instanceof MirrorArray) {
     if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype || Object.hasOwn(value, "toJSON") || value.length !== cached.items.length) return false;
     for (let i = 0; i < value.length; i++) if (!same(cached.items[i], value[i])) return false;
