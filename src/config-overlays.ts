@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, open, readFile, rm } from "node:fs/promises";
+import { chmod, lstat, open, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { mkdirDurable, writeFileDurable } from "./durable.js";
 import type { PluginModule } from "./plugins.js";
@@ -71,7 +71,10 @@ export class ConfigOverlays {
     const text = await readSmall(this.keyFile);
     if (text !== undefined) {
       const stat = await lstat(this.keyFile);
-      if (stat.mode & 0o077 || typeof process.getuid === "function" && stat.uid !== process.getuid()) throw Error("Unsafe configuration overlay key");
+      if (!stat.isFile() || stat.mode & 0o007 || typeof process.getuid === "function" && stat.uid !== process.getuid()) throw Error("Unsafe configuration overlay key");
+      // Kubernetes fsGroup re-adds group read/write to every file of the volume on each pod start.
+      // Our own key with group bits only is tightened again; world access or another owner stays refused.
+      if (stat.mode & 0o070) await chmod(this.keyFile, 0o600);
       const key = Buffer.from(text.trim(), "base64url");
       if (key.length !== 32) throw Error("Invalid configuration overlay key");
       return key;
@@ -90,7 +93,8 @@ export class ConfigOverlays {
   async grants(): Promise<Grants["files"]> {
     const text = await readSmall(this.grantsFile);
     if (text === undefined) return {};
-    const key = await this.key(false);
+    // An unusable key grants nothing (base configuration only); it never stops the agent or its plugins.
+    const key = await this.key(false).catch(() => undefined);
     if (!key) return {};
     let parsed: { version?: unknown; files?: unknown; mac?: unknown };
     try { parsed = JSON.parse(text); } catch { return {}; }
