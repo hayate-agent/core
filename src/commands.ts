@@ -60,6 +60,8 @@ export interface CommandContext {
   restart: () => Promise<void>;
   /** Pinned model/reasoning benchmarking; absent when the dispatcher is not enabled. */
   benchmark?: import("./benchmark/index.js").BenchmarkService;
+  /** Agent overlays of read-only plugin configuration (installation `configOverlays`). */
+  configOverlays?: import("./config-overlays.js").ConfigOverlays;
   /** Optional superadmin level (/sudo, TOTP). Absent or unconfigured: every admin holds superadmin authority. */
   sudo?: { sessions: import("./sudo.js").SudoSessions; configured: () => Promise<boolean>; timezone?: string };
 }
@@ -682,6 +684,26 @@ export const COMMANDS: Command[] = [
       if (args.trim() === "off") ctx.harness.resume();
       else ctx.harness.paused = true;
       return ctx.harness.paused ? "⏸️ paused" : "▶️ resumed";
+    },
+  },
+  {
+    name: "config-overlay",
+    admin: true, superadmin: true,
+    help: "Release read-only configuration for agent overlays: status | allow <file> [key...] | revoke <file> [key...]",
+    run: async (args, input, ctx) => {
+      if (!ctx.configOverlays) throw Error("Configuration overlays unavailable");
+      // Authentic operator channel input only (like /sudo): API, host and model-produced input cannot release.
+      if (!ctx.harness.isAcceptingChannelInput(input) || !isOperatorInput(input, ctx.admins)) return "⛔ authenticated admin only";
+      const [action = "status", file, ...keys] = args.trim().split(/\s+/).filter(Boolean);
+      if (action === "status") {
+        const rows = await ctx.configOverlays.status();
+        return rows.length ? rows.map(row => `${row.file}: overlayable ${row.overlayable.join(", ")}; released ${row.released.join(", ") || "-"}; overlaid ${row.overlaid.join(", ") || "-"}`).join("\n")
+          : "No configuration is overlayable in this installation (configOverlays is empty).";
+      }
+      if (!file || !["allow", "revoke"].includes(action)) throw Error("usage: /config-overlay status | allow <file> [key...] | revoke <file> [key...]");
+      if (action === "allow") return `✅ ${file}: released for agent overlay: ${(await ctx.configOverlays.allow(file, keys, sudoActor(input) ?? "operator")).join(", ")}`;
+      const remaining = await ctx.configOverlays.revoke(file, keys);
+      return `✅ ${file}: ${remaining.length ? `still released: ${remaining.join(", ")}` : "no longer overlayable; installation values apply"}`;
     },
   },
   {
