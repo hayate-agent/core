@@ -1,5 +1,5 @@
 {
-  "contentDigest": "8436fd7d737a4cc2f498e4aba82cbf3cba07d1521d57e7daa35f8f670f0aa649",
+  "contentDigest": "2c04a7e9938205a2b765e3cb0bb14783a7784d6389b29669a0b857dc2bcdff9d",
   "files": [
     {
       "mode": "100644",
@@ -889,7 +889,7 @@
     {
       "mode": "100644",
       "path": "src/dispatcher-runtime.ts",
-      "sha256": "0b31dd1ec69b3ac4937f06696e61cedca497f22f6e632c28a9ef3db0f197ebbc"
+      "sha256": "ccc66a65e677180eac4d87610ee9c27f29ccf8c459e93c8367516821b25d7016"
     },
     {
       "mode": "100644",
@@ -939,7 +939,7 @@
     {
       "mode": "100644",
       "path": "src/execution.ts",
-      "sha256": "e55e14af47a0e77750147172b803365c9e91e190f5f78be50ccd897e2ec0764a"
+      "sha256": "29838dd1402dab67636c52b6f9b4b74c804c2b7e453794ca5033a59a610a63c4"
     },
     {
       "mode": "100644",
@@ -1409,7 +1409,7 @@
     {
       "mode": "100644",
       "path": "src/session-state-storage.ts",
-      "sha256": "05b439b6a52da212662436283b93edc2f63dc2b2137d3d76ad0ac2a68e51ef9d"
+      "sha256": "dcc5428a8d0066729719e2dfa2a3f4bcbfac4174cb73f8bd60b3e85180a30d2a"
     },
     {
       "mode": "100644",
@@ -1514,7 +1514,7 @@
     {
       "mode": "100644",
       "path": "src/task-book-storage.ts",
-      "sha256": "ae5ed8ec5aba534cd222c34608f0096fe82f2a02884ff3b073ad7223d5bfb58a"
+      "sha256": "15592c6b76ad97fc25e891d2504a0d41a3bbe9b2acca6df99ba99133d6cf6c23"
     },
     {
       "mode": "100644",
@@ -4428,6 +4428,11 @@
     },
     {
       "mode": "100644",
+      "path": "test/task-book-page-cache.test.ts",
+      "sha256": "2f783064ea39111a1ef9d05306876c757e93f35b0289bdf8e2710d2bffd3d17a"
+    },
+    {
+      "mode": "100644",
       "path": "test/task-book-page-reclaim.test.ts",
       "sha256": "c042f9030039f6ac4a849159eeb28881491c5d06679d25a5dda4a7c440a67a4c"
     },
@@ -5025,5 +5030,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "d6c02d3e9e5a82dad8d1417cfade29dc957a3656",
   "schema": 1,
-  "sourceSHA": "8b0bcae15272c5ae3a056ebe0491ab25174d3e23"
+  "sourceSHA": "63ff6809a03fa9d2b5fbfa22287caaeb5cb29a76"
 }
