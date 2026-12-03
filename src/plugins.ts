@@ -8,6 +8,8 @@ import type { MemoryProviderFactory } from "./memory.js";
 import type { CompactionStrategy } from "./compaction.js";
 import type { SessionProviderFactory } from "./sessions.js";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import type { PluginToolResult } from "./plugin-tool-result.js";
+export type { PluginToolResult, PluginToolTextPart, PluginToolImagePart } from "./plugin-tool-result.js";
 import type { Address, Channel, Inbound, SendMeta, TurnEvent } from "./types.js";
 
 export interface PluginTool {
@@ -15,7 +17,8 @@ export interface PluginTool {
   name: string;
   description: string;
   parameters: { type: "object"; properties?: Record<string, unknown>; required?: string[]; [key: string]: unknown };
-  execute(input: Record<string, unknown>, context: { sessionKey: string; signal?: AbortSignal; cwd?: string }): Promise<string>;
+  /** A plain string stays the normal text result; `PluginToolResult` adds native image parts. */
+  execute(input: Record<string, unknown>, context: { sessionKey: string; signal?: AbortSignal; cwd?: string }): Promise<string | PluginToolResult>;
 }
 
 /** Plain text only: no terminal escape sequences or focus/input ownership. */
