@@ -14,13 +14,14 @@ for (const external of [false, true]) test(`model precedence survives real PI re
     const code = `
 import assert from 'node:assert/strict';
 import {PiRuntime} from './src/runtime/pi.ts';
-import {ModelRuntime} from '@earendil-works/pi-coding-agent';
+import {ModelRuntime, ProjectTrustStore} from '@earendil-works/pi-coding-agent';
 import {FilesystemSessionProvider} from './src/sessions.ts';
 import {SettingsService} from './src/settings.ts';
-import {writeFile,unlink} from 'node:fs/promises';
+import {writeFile,unlink,mkdir} from 'node:fs/promises';
 const home=process.env.TEST_HOME;
 const models=await ModelRuntime.create();
 models.checkAuth=async()=>true;
+models.hasConfiguredAuth=()=>true;
 const available=models.getModels();
 const a=available.find(m=>m.reasoning && m.provider==='anthropic');
 const b=available.find(m=>m.reasoning && m.provider==='openai');
@@ -31,7 +32,21 @@ const provider=new FilesystemSessionProvider(home+'/store');
 const options={cwd:home,sessionsDir:home+'/sessions',skillPaths:[],tools:[],personaSections:async()=>[],approvals:{mode:'off',tools:[]},modelDefaults:()=>({...defaults}),...(${external} ? {sessionProvider:()=>provider}: {})};
 const make=()=>{const r=new PiRuntime(options);r.modelRuntime=async()=>models;return r};
 let runtime=make();
+// Compare SDK installation fallback with a real, unselected new session.
+const fallbackRuntime=new PiRuntime({...options,modelDefaults:undefined});
+fallbackRuntime.modelRuntime=async()=>models;
+const fallback=await fallbackRuntime.open('fallback');
+assert.deepEqual(await fallbackRuntime.newChatDefaults(), {model: fallback.status().model, thinking: fallback.status().thinking}, 'SDK fallback matches a real new session');
+await fallback.dispose();
+const selected=home+'/selected'; await mkdir(selected+'/.pi', {recursive:true});
+await writeFile(selected+'/.pi/settings.json', JSON.stringify({defaultProvider:b.provider,defaultModel:b.id,defaultThinkingLevel:'low'}));
+new ProjectTrustStore(home).set(selected,true);
+const selectedDefaults=await fallbackRuntime.newChatDefaults(selected);
+assert.equal(selectedDefaults.model,B, 'trusted selected cwd supplies its model');
+assert.equal(selectedDefaults.thinking,'low', 'trusted selected cwd supplies its effort');
+assert.notDeepEqual(await fallbackRuntime.newChatDefaults(),selectedDefaults,'agent cwd remains independent');
 let local=await runtime.open('local');
+assert.deepEqual(await runtime.newChatDefaults(), {model: local.status().model, thinking: local.status().thinking}, 'new-chat defaults match a real new session with global overrides');
 const id=local.status().sessionId;
 local.session.sessionManager.appendMessage({role:'user',content:'Persist conversation',timestamp:1});
 await local.setModel(B);

@@ -821,6 +821,30 @@ export class PiRuntime implements AgentRuntime {
     return { available: !!model, thinkingSupported: !!model && (thinking === undefined || getSupportedThinkingLevels(model).includes(thinking as Thinking)) };
   }
 
+  async newChatDefaults(cwd = this.opts.cwd): Promise<{ model?: string; thinking?: string }> {
+    const settingsManager = SettingsManager.create(cwd, getAgentDir(), {
+      projectTrusted: new ProjectTrustStore(getAgentDir()).get(cwd) === true,
+    });
+    const resourceLoader = new DefaultResourceLoader({ cwd, agentDir: getAgentDir(), settingsManager, noExtensions: true, noContextFiles: true, noSkills: true, noPromptTemplates: true, noThemes: true });
+    await resourceLoader.reload();
+    const { session } = await createAgentSession({ cwd, settingsManager, resourceLoader, modelRuntime: await this.modelRuntime(), sessionManager: SessionManager.inMemory(cwd), noTools: 'all' });
+    try {
+      const fallbackModel = session.model && `${session.model.provider}/${session.model.id}`;
+      const fallbackThinking = session.thinkingLevel;
+      const defaults = this.opts.modelDefaults?.();
+      const model = defaults?.model ?? this.opts.model ?? fallbackModel;
+      const thinking = defaults?.thinking ?? this.opts.thinking ?? fallbackThinking;
+      if (model && model !== fallbackModel) {
+        const ref = parseModelRef(model);
+        const resolved = (await this.modelRuntime()).getModel(ref.provider, ref.id);
+        if (!resolved) throw new Error(`unknown model: ${model}`);
+        await session.setModel(resolved);
+      }
+      if (thinking) session.setThinkingLevel(thinking as Thinking);
+      return { model, thinking: session.thinkingLevel };
+    } finally { session.dispose(); }
+  }
+
   async modelChoices(): Promise<Array<{ ref: string; reasoning: string[] }>> {
     const runtime = await this.modelRuntime();
     return (await runtime.getAvailable()).map(m => ({ ref: `${m.provider}/${m.id}`, reasoning: [...getSupportedThinkingLevels(m)].filter(level => (THINKING as readonly string[]).includes(level)) }));
