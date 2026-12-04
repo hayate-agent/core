@@ -1260,7 +1260,7 @@ test("correction is persisted before the corrected worker turn (restart-safe) an
       return "no\nSTEP-STATUS: blocked: x";
     } });
   await env.run("one");
-  assert.deepEqual(persisted?.correction, { index: 0, rounds: 1, note: "use --source internal", previousReport: "no\nSTEP-STATUS: blocked: x" });
+  assert.deepEqual(persisted?.correction, { index: 0, rounds: 1, admissionRounds: 1, decisionRevision: 0, note: "use --source internal", previousReport: "no\nSTEP-STATUS: blocked: x" });
 
   // Fresh process: persisted correction, nothing else; exact step resumes, earlier steps are not replayed.
   const home = await mkdtemp(path.join(os.tmpdir(), "seq-corr-"));
@@ -1438,13 +1438,22 @@ for (const release of ["decision", "resolution"] as const) test(`stalled step ac
   assert.match(env.calls.worker[4].prompt, /^CONTINUE STEP/);
 });
 
-test("more than 64 novel successful tool receipts keep legitimate continuations unthrottled", async t => {
-  let checks = 0;
+test("novel read results remain bounded; explicit parent evidence admits more work without replay", async t => {
+  let checks = 0, released = false;
   const env = await setup(t, { toolEvents: () => [{ name: "read", detail: "receipt", result: `verified receipt ${checks}` }],
-    verdict: () => ++checks <= 70 ? '{"state":"continue","next":"Inspect the receipt"}' : '{"state":"completed"}' }, { manualProgress: true });
+    verdict: () => ++checks > 15 && released ? '{"state":"completed"}' : '{"state":"continue","next":"Inspect the receipt"}' }, { manualProgress: true });
   const task = await env.run("inspect distinct receipts");
-  assert.equal(task.status, "completed", JSON.stringify({ checks, task, events: env.events.slice(-3) })); assert.equal(checks, 71);
-  assert.equal(env.calls.worker.length, 71); assert.equal(task.assessmentRetryAt, undefined);
+  assert.equal(task.diagnosticCode, "assessment-stalled");
+  assert.equal(env.calls.worker.length, 13); assert.equal(task.assessmentRetryAt, undefined);
+  const restored = await setup(t, { verdict: () => assert.fail("no assessment without a new admission") }, { home: env.home, file: env.file });
+  await restored.dispatcher.start(); await restored.dispatcher.kick();
+  assert.equal(restored.calls.worker.length, 0, "admission bound survives restart");
+  await restored.dispatcher.stop();
+  released = true;
+  await env.dispatcher.decide("parent", task.id, "fresh-batch", "New exact remaining receipts are available; finish that bounded batch without replaying prior results");
+  await env.dispatcher.waitForExecution(task.id);
+  assert.equal(env.store.list()[0].status, "completed");
+  assert.equal(env.calls.plan.length, 1);
 });
 
 test("only a novel successful receipt resets pacing, not new prose, call arguments or validator wording", async t => {
@@ -1638,7 +1647,7 @@ test("checkpoint pressure archives completed results before admitting the remain
   const env = await setup(t, {}, { home, file });
   // Shared fixture cleanup stops every owner before removing this home.
   await env.dispatcher.start();
-  for (let i = 0; i < 300 && env.store.list()[0]!.status !== "completed"; i++) await new Promise(r => setTimeout(r, 10));
+  await env.dispatcher.waitForExecution(task.id);
   const current = env.store.list()[0]!;
   assert.equal(current.status, "completed"); assert.equal(current.intent, undefined);
   assert.equal(env.calls.worker.length, 1, "only remaining work, never the completed prefix");
@@ -1830,7 +1839,12 @@ test("decision arriving DURING assessment fences the stale verdict without worke
   assert.deepEqual(await env.dispatcher.decide("parent", task.id, "race-1", receipt.text), receipt);
   await assert.rejects(env.dispatcher.decide("parent", task.id, "race-1", "different"), /Conflicting/);
   release();
-  for (let i = 0; i < 500 && env.store.list()[0]!.status !== "completed"; i++) await new Promise(r => setTimeout(r, 10));
+  // The stale verdict yields its claim; the retained decision then gets a new
+  // scheduling pass. Drain each real owner rather than assuming one claim or 5s.
+  for (let pass = 0; pass < 10 && ["ready", "running"].includes(env.store.list()[0]!.status); pass++) {
+    await env.dispatcher.waitForExecution(task.id);
+    await env.dispatcher.kick();
+  }
   assert.equal(env.store.list()[0]!.status, "completed");
   assert.equal(env.calls.worker.length, 3, "two original working turns plus tool-free consistency report");
   assert.equal(reviews, 4, "stale assessment discarded; retained report consistency and step 2 verified");
@@ -2002,6 +2016,23 @@ test("cross-agent: a long step whose turns keep producing new results continues 
   assert.equal(turns, 4);
   assert.ok(!env.events.some(e => /Assessment stopped without new evidence/.test(String(e.text))));
   assert.match(env.calls.worker[0]!.prompt, /STEP-STATUS: progress: <remaining work>/, "workers can report unfinished progress");
+});
+
+test("changing test durations cannot buy hundreds of correction rounds in one admission", async t => {
+  let turns = 0;
+  const env = await setup(t, {
+    plan: steps(["repair owned source", "medium"]),
+    toolEvents: () => [{ name: "bash", detail: "test", result: `Tests passed; duration ${++turns}ms` }],
+    worker: () => "Same source, tests run again\nSTEP-STATUS: progress: finish repair",
+    verdict: () => '{"state":"continue","next":"Reconcile current report and finish the same unmet requirement"}',
+  });
+  const task = await env.run("Repair owned source and verify");
+  assert.equal(task.diagnosticCode, "assessment-stalled");
+  assert.equal(env.calls.worker.length, 13, "one initial turn and twelve bounded corrections");
+  assert.equal(state(task.checkpoint).correction?.admissionRounds, 12);
+  const before = env.calls.worker.length;
+  for (let i = 0; i < 10; i++) await env.dispatcher.kick();
+  assert.equal(env.calls.worker.length, before, "ticks cannot reopen a bounded admission");
 });
 
 test("STEP-STATUS progress is unfinished work, never completion or a blocker", () => {

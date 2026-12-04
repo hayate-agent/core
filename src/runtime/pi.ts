@@ -32,6 +32,7 @@ import { projectToolResultPrefixes, type PruningPolicy, type ToolResultProjector
 import { nativeCompaction, type CompactionStrategy } from "../compaction.js";
 import type { SessionProvider, SessionRecord, SessionSummary } from "../sessions.js";
 import type { PluginTool } from "../plugins.js";
+import { normalizePluginToolResult } from "../plugin-tool-result.js";
 import { prepareStructuredToolArgs } from "../tool-args.js";
 import { mkdir, readFile, readdir, open } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
@@ -188,6 +189,14 @@ function toolDetail(value: unknown): string {
     if (typeof v === "string") { const s = v.slice(0, Math.min(budget, 600)); budget -= s.length; return s; }
     if (v === null || typeof v === "boolean" || typeof v === "number") return v;
     if (typeof v !== "object") return undefined;
+    if (Array.isArray(v)) {
+      const out: unknown[] = [];
+      for (let i = 0; i < Math.min(v.length, 8) && budget > 0; i++) {
+        const descriptor = Object.getOwnPropertyDescriptor(v, String(i));
+        out.push(descriptor && "value" in descriptor ? visit(descriptor.value, depth + 1) : null);
+      }
+      return out;
+    }
     const out: Record<string, unknown> = {};
     let count = 0;
     for (const key in v) {
@@ -1044,11 +1053,10 @@ export class PiRuntime implements AgentRuntime {
                 // see src/tool-args.ts for why (model-emitted double encoding).
                 prepareArguments: (args) => prepareStructuredToolArgs(tool.parameters, args),
                 execute: async (_id, input, signal) => {
-                  const text = await tool.execute(input as Record<string, unknown>, { sessionKey, signal, cwd });
-                  if (typeof text !== "string") throw new Error("Plugin tool must return text");
+                  const content = normalizePluginToolResult(await tool.execute(input as Record<string, unknown>, { sessionKey, signal, cwd }));
                   // One shared tool_result path retains and shortens output. Never
                   // throw after a completed effect because artifact storage failed.
-                  return { content: [{ type: "text" as const, text }], details: {} };
+                  return { content, details: {} };
                 },
               });
             }

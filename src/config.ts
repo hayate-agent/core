@@ -1,8 +1,10 @@
 import { validateHashtagConfig, type HashtagConfig } from "./hashtag-config.js";
+import { RETIRED_SESSION_SCOPE } from "./task-lifecycle.js";
 import { validateLanguagePolicy } from "./language.js";
 import { validateLocalModelScheduling, type LocalModelScheduling } from "./local-model-admission.js";
 import { readFile } from "node:fs/promises";
 import { agentHome, configurationFile } from "./product-paths.js";
+import { validateConfigOverlayPolicy } from "./config-overlays.js";
 import path from "node:path";
 import { parse } from "yaml";
 import { validateGatewayConfig, type GatewayConfig } from "./gateway-settings.js";
@@ -50,6 +52,9 @@ export interface HarnessConfig {
   tools?: string[];
   /** Trusted local ESM plugin paths, relative to Harness home or absolute. */
   plugins?: string[];
+  /** Installation-owned: top-level keys of plugin configuration files (in home) that a superadmin may
+   * release for agent overlays (/config-overlay). Absent: nothing is overlayable. Read at startup. */
+  configOverlays?: import("./config-overlays.js").ConfigOverlayPolicy;
   /** Models that accept reasoning_effort "none" for thinking "off" turns; merged with HAYATE_AGENT_REASONING_EFFORT_NONE_MODELS at the runtime call site. */
   reasoningEffortNoneModels?: string[];
   /** Trusted tool-only ESM modules with explicit generation replacement. */
@@ -67,7 +72,7 @@ export interface HarnessConfig {
   /** Infrastructure-owned semantic continuation grants, keyed by exact conversation. */
   completionCheck?: { provider?: string | false; authorizations?: Record<string, import("./completion-check.js").CompletionAuthorization>; timeoutMs?: number };
   /** No invented default inactivity period; explicit operator policy only. */
-  taskLifecycle?: { inactivityMs?: number };
+  taskLifecycle?: { inactivityMs?: number; retiredSessions?: string[] };
   /** Explicit installation review selections, before normalization adds defaults. */
   reviewOverrides?: { model?: string; thinking?: string };
   modelRoles?: ModelRoles;
@@ -155,6 +160,9 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
   if (overrides.reportProcessing !== undefined && (typeof overrides.reportProcessing !== "string" || !/^[a-z][a-z0-9_-]*$/.test(overrides.reportProcessing))) throw Error("Invalid reportProcessing");
   if (overrides.autoReloadToolPlugins !== undefined && typeof overrides.autoReloadToolPlugins !== "boolean") throw Error("autoReloadToolPlugins must be a boolean");
   if (overrides.taskLifecycle?.inactivityMs !== undefined && (!Number.isSafeInteger(overrides.taskLifecycle.inactivityMs) || overrides.taskLifecycle.inactivityMs < 60000)) throw Error("taskLifecycle.inactivityMs must be an integer >= 60000");
+  if (overrides.taskLifecycle?.retiredSessions !== undefined && (!Array.isArray(overrides.taskLifecycle.retiredSessions) || overrides.taskLifecycle.retiredSessions.length > 64 ||
+      overrides.taskLifecycle.retiredSessions.some(scope => typeof scope !== "string" || !RETIRED_SESSION_SCOPE.test(scope))))
+    throw Error("taskLifecycle.retiredSessions must be up to 64 exact conversation scopes like 'api:paperclip' (channel:name)");
   if (overrides.completionCheck?.provider !== undefined && overrides.completionCheck.provider !== false &&
       (typeof overrides.completionCheck.provider !== "string" || !/^[a-z][a-z0-9-]{0,79}$/.test(overrides.completionCheck.provider))) throw Error("Invalid completionCheck.provider");
   if (overrides.completionCheck?.timeoutMs !== undefined && (!Number.isSafeInteger(overrides.completionCheck.timeoutMs) ||
@@ -163,6 +171,7 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
       !Number.isFinite(overrides.typeSafeDecisions.minConfidence) || overrides.typeSafeDecisions.minConfidence < 0.5 || overrides.typeSafeDecisions.minConfidence > 0.9)) throw Error("typeSafeDecisions.minConfidence must be between 0.5 and 0.9");
   if (overrides.modelRoles !== undefined) validateModelRoles(overrides.modelRoles);
   validateHashtagConfig(overrides.hashtag);
+  validateConfigOverlayPolicy(overrides.configOverlays);
   dispatcherConfig(overrides.dispatcher);
   validateWasmTools(overrides.wasmTools ?? []);
   if (overrides.mcp !== undefined && (overrides.mcp === null || typeof overrides.mcp !== "object" || typeof overrides.mcp.enabled !== "boolean")) {
@@ -216,6 +225,7 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
     completionStrategy: overrides.completionStrategy,
     nightlyStrategy: overrides.nightlyStrategy,
     plugins: overrides.plugins ?? [],
+    configOverlays: overrides.configOverlays ?? {},
     reasoningEffortNoneModels: overrides.reasoningEffortNoneModels ?? [],
     reloadableToolPlugins: overrides.reloadableToolPlugins ?? [],
     autoReloadToolPlugins: overrides.autoReloadToolPlugins ?? false,

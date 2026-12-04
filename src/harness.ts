@@ -1,4 +1,4 @@
-import { renderTask, validatePlan, commitTaskOutcome, type TaskRef, type TaskTodo, type TaskOutcome } from "./task-lifecycle.js";
+import { renderTask, validatePlanUpdate, commitTaskOutcome, type TaskRef, type TaskTodo, type TaskOutcome } from "./task-lifecycle.js";
 import { completionFailureDetail } from "./validator.js";
 /**
  * The agent loop. One long-running process; per conversation (session key) a FIFO
@@ -60,7 +60,7 @@ export interface HarnessOptions {
   /** Trusted host snapshot; absent/failed evidence consumes repetition allowance. */
   progressEvidence?: (input: Inbound) => Promise<string | undefined>;
   executionStore?: import("./execution.js").ExecutionStore;
-  taskLifecycle?: { enabled: boolean; inactivityMs?: number };
+  taskLifecycle?: { enabled: boolean; inactivityMs?: number; retiredSessions?: readonly string[] };
   tickMs: number;
   busyMode: BusyMode;
   /** Host selection fence: retained conversations stay durable but inactive until explicitly selected. */
@@ -813,7 +813,7 @@ export class Harness {
     if (!input?.taskRef || !this.opts.taskLifecycle?.enabled || /^(dispatch|subagent):/.test(key)) throw Error("Current core task required");
     this.guardTaskAuthority(input);
     const task = this.opts.executionStore!.coreTask(input.taskRef.id)!;
-    validatePlan(task, plan); this.taskPlans.set(input, structuredClone(plan));
+    validatePlanUpdate(task, plan); this.taskPlans.set(input, structuredClone(plan));
   }
   private tasks(s: SessionState): DurableTask[] {
     const tasks = [...(s.tasks ?? [])];
@@ -2324,6 +2324,13 @@ export class Harness {
     catch { this.log("memory recall unavailable"); return ""; }
   }
 
+  // Task metadata needs a nonempty scope, but this is not operator-authored text.
+  // Keep the actual inbound text unchanged for the model and conversation history.
+  private taskOriginal(input: Inbound): string {
+    return !input.text.trim() && input.attachments?.length
+      ? "[Host metadata: operator sent an attachment without text]" : input.text;
+  }
+
   private readonly labeledInputs = new WeakSet<Inbound>();
 
   private needsTopic(input: Inbound): boolean {
@@ -3617,12 +3624,16 @@ export class Harness {
         if (!s.queue.length || this.paused) break;
         // Stable foreground priority also applies to restored inboxes and saved
         // wait/continuation turns. The durability gate below still applies.
-        const ready = (input: Inbound) => !this.cancellationFences.has(input) && (!input.topicPending || input.topicPending.nextAt <= this.now());
+        const workerOwnsInput = (input: Inbound) => input.source !== "host" && !input.waitCheck && !!input.taskId &&
+          this.tasks(s).some(task => task.id === input.taskId && !task.recoveryAdmission?.independent) &&
+          !this.opts.executionStore?.turn(input.executionTurnId ?? "", s.key)?.settlement &&
+          !!this.opts.executionStore?.list(s.key).some(child => child.dependency?.taskId === input.taskId && child.status === "running");
+        const ready = (input: Inbound) => !this.cancellationFences.has(input) && !workerOwnsInput(input) && (!input.topicPending || input.topicPending.nextAt <= this.now());
         let foregroundIndex = s.queue.findIndex(input => ready(input) && (input.source === "channel" || input.source === "api"));
         if (foregroundIndex < 0) foregroundIndex = s.queue.findIndex(ready);
         if (foregroundIndex > 0) s.queue.unshift(s.queue.splice(foregroundIndex, 1)[0]!);
         const input = s.queue[0]!;
-        if (this.cancellationFences.has(input)) break;
+        if (this.cancellationFences.has(input) || workerOwnsInput(input)) break;
         // Not yet durable (acceptance/inbox save pending) or restored before channels are ready.
         if (this.inbox.held(input)) break;
         if (input.topicPending) {
@@ -3722,11 +3733,14 @@ export class Harness {
             receivedAt: this.now(), language: input.language, languageContext: input.source === "api" ? "conversation" : "background", replyTo: structuredClone(input.replyTo ?? s.replyTo) };
           const existing = this.tasks(s).find(task => task.id === input.taskId);
           s.tasks = this.tasks(s);
-          const assigned: DurableTask = existing ?? { recoveryEnrollment: "current", id: input.taskId, original: input.text, state: "active", depth: 0, anchor: input.completionAnchor,
+          const assigned: DurableTask = existing ?? { recoveryEnrollment: "current", id: input.taskId, original: this.taskOriginal(input), state: "active", depth: 0, anchor: input.completionAnchor,
             recurringSource: input.recurringSource, cronScope: input.cronScope,
             // A restored input without a retained task cannot establish which
             // executions predated its original acceptance. Keep that case fenced.
             ...(!this.restoredTaskInputs.has(input) ? this.preexistingUnscoped(s.key) : {}) };
+          // Older persisted inboxes may already contain an empty durable task.
+          if (existing && !existing.original.trim() && input.attachments?.length && !existing.taskRef)
+            existing.original = this.taskOriginal(input);
           if (freshHostWork) {
             if (!existing) s.tasks.push(assigned);
             // Scheduled occurrence ownership is not a change of operator focus.
@@ -3736,12 +3750,21 @@ export class Harness {
         if (this.opts.taskLifecycle?.enabled && !/^(dispatch|subagent):/.test(s.key)) {
           const task = this.tasks(s).find(t => t.id === input.taskId);
           if (task) {
-            if (!task.taskRef) task.taskRef = await this.opts.executionStore!.enrollTask(s.key, task.id, task.original,
-              // A restored input that carries an acceptance-time ingress sequence was accepted as
-              // operator input by this host version: it stays an operator order in its ingress order.
-              task.anchor?.id ?? task.id, (input.source === "channel" || input.source === "api") &&
-                (!this.restoredTaskInputs.has(input) || Number.isSafeInteger(input.operatorSeq))
-                ? "operator" : freshHostWork ? "schedule" : "legacy", input.operatorSeq);
+            if (!task.taskRef) {
+              try {
+                task.taskRef = await this.opts.executionStore!.enrollTask(s.key, task.id, task.original,
+                  task.anchor?.id ?? task.id, (input.source === "channel" || input.source === "api") &&
+                    (!this.restoredTaskInputs.has(input) || Number.isSafeInteger(input.operatorSeq) ||
+                      input.source === "channel" && !!input.attachments?.length && !input.text.trim())
+                    ? "operator" : freshHostWork ? "schedule" : "legacy", input.operatorSeq);
+              } catch (err) {
+                // Retain accepted input instead of rejecting the detached pump.
+                s.current = undefined;
+                s.queue.unshift(input);
+                this.log(`task enrollment failed, input retained: ${err instanceof Error ? err.message : err}`);
+                break;
+              }
+            }
             input.taskRef ??= structuredClone(task.taskRef);
             input.taskRevision ??= this.opts.executionStore!.coreTask(input.taskRef.id)?.revision;
             // An operator-stopped order never runs a (restored or queued) turn; /orders start resumes it.
@@ -3851,6 +3874,11 @@ export class Harness {
               });
               // A concurrent durable stop may strip staged progress at settlement.
               // Never republish the working model's discarded candidate below.
+              if (committed.rejectedTaskPlan) {
+                input.continuation = structuredClone(committed.continuation);
+                this.taskPlans.delete(input);
+                this.supervisorDecisions.delete(input);
+              }
               if (!committed.cronCheckpoint) this.cronCheckpoints.delete(input);
               for (const entry of structuredClone(committed.outbox)) {
                 const index = s.outbox.findIndex(current => current.id === entry.id);
@@ -4923,6 +4951,10 @@ export class Harness {
     if (this.gatewayChanging) return;
     if (this.opts.taskLifecycle?.enabled && this.opts.taskLifecycle.inactivityMs !== undefined)
       await this.opts.executionStore!.expireTasks(this.opts.taskLifecycle.inactivityMs);
+    if (this.opts.taskLifecycle?.enabled && this.opts.taskLifecycle.retiredSessions?.length) {
+      const retired = await this.opts.executionStore!.retireTasks(this.opts.taskLifecycle.retiredSessions);
+      if (retired.length) { this.log(`closed ${retired.length} open orders of retired conversation scopes`); await this.onStateChange?.(); }
+    }
     await this.processOperatorBudgetGrants();
     await this.flushMaintenanceNotices();
     // Retry loop for undelivered replies / unsaved completions (homeserver or disk back),

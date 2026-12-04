@@ -8,6 +8,8 @@ import type { MemoryProviderFactory } from "./memory.js";
 import type { CompactionStrategy } from "./compaction.js";
 import type { SessionProviderFactory } from "./sessions.js";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import type { PluginToolResult } from "./plugin-tool-result.js";
+export type { PluginToolResult, PluginToolTextPart, PluginToolImagePart } from "./plugin-tool-result.js";
 import type { Address, Channel, Inbound, SendMeta, TurnEvent } from "./types.js";
 
 export interface PluginTool {
@@ -15,7 +17,8 @@ export interface PluginTool {
   name: string;
   description: string;
   parameters: { type: "object"; properties?: Record<string, unknown>; required?: string[]; [key: string]: unknown };
-  execute(input: Record<string, unknown>, context: { sessionKey: string; signal?: AbortSignal; cwd?: string }): Promise<string>;
+  /** A plain string stays the normal text result; `PluginToolResult` adds native image parts. */
+  execute(input: Record<string, unknown>, context: { sessionKey: string; signal?: AbortSignal; cwd?: string }): Promise<string | PluginToolResult>;
 }
 
 /** Plain text only: no terminal escape sequences or focus/input ownership. */
@@ -179,6 +182,8 @@ export interface PluginAPI {
   readonly cron?: HostCron;
   /** The usable models with their reasoning levels, read-only (for a model picker in the chat header). */
   readonly models?: HostModels;
+  /** Effective plugin configuration file in home (installation file plus operator-released agent overlay keys). */
+  readonly config?: import("./config-overlays.js").HostConfig;
   readonly services: PluginServices;
   registerService(name: string, version: number, implementation: object): void;
   readonly agent: string;
@@ -237,7 +242,7 @@ export class PluginHost {
   private loading?: Promise<void>;
   private stopping?: Promise<void>;
 
-  load(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "orders" | "models" | "cron">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
+  load(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "orders" | "models" | "cron" | "config">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
     if (this.closed || this.closing) return Promise.reject(new Error("Plugin host is closed"));
     if (this.loading) return Promise.reject(new Error("Plugin activation already in progress"));
     const loading = this.activate(files, context, reserved, reservedChannels, bundled, optionalModules);
@@ -246,7 +251,7 @@ export class PluginHost {
     return loading;
   }
 
-  private async activate(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "orders" | "models" | "cron">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
+  private async activate(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "orders" | "models" | "cron" | "config">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
     if (this.closed) throw new Error("Plugin host is closed");
     const names = new Set([...reserved, ...this.commands.keys()]);
     const channelNames = new Set([...reservedChannels, ...this.channels.keys()]);
