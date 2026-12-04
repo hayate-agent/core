@@ -511,7 +511,10 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   });
   if (size > MAX_BODY) throw new HttpError(413, "Request body too large", "body_too_large");
   try {
-    const v = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+    const text = Buffer.concat(chunks).toString("utf8");
+    // RFC 8259 permits ignoring one leading BOM for interoperability.
+    // Do not trim: repeated or non-leading BOMs remain invalid JSON.
+    const v = JSON.parse(text.startsWith("\uFEFF") ? text.slice(1) : text || "{}");
     if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error();
     return v as Record<string, unknown>;
   } catch {
