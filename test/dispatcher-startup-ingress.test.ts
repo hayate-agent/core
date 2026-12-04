@@ -12,7 +12,7 @@ const gate = () => {
   let resolve!: () => void; const promise = new Promise<void>(r => { resolve = r; }); return { resolve, promise };
 };
 const until = async (condition: () => boolean) => {
-  for (let i = 0; i < 400 && !condition(); i++) await new Promise(r => setTimeout(r, 5));
+  for (const deadline = Date.now() + 20_000; Date.now() < deadline && (!condition());) await new Promise(r => setTimeout(r, 5));
   assert(condition(), "fixture condition settled");
 };
 

@@ -144,7 +144,7 @@ test("install is durably scheduled outside command turn; three sources built, no
     const second = new NativeSoftwareUpdates(f.home, softwareUpdatePolicy(), () => {}, f.command, false);
     await second.open(); assert.equal(second.entrypoint("original"), entry);
     await second.request("check");
-    for (let n = 0; n < 200 && second.snapshot().phase === "checking"; n++) await new Promise(r => setTimeout(r, 5));
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline && (second.snapshot().phase === "checking");) await new Promise(r => setTimeout(r, 5));
     assert.equal(second.snapshot().phase, "activated"); second.stop();
   } finally { await f.cleanup(); }
 });

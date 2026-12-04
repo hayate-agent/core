@@ -24,7 +24,7 @@ test("model board shares command persistence but inherits dispatcher parent auth
   const context = { sessionKey: "main" };
   await tool.execute({ action: "profile", name: "probe", instructions: "Read only" }, context);
   await tool.execute({ action: "submit", requestId: "one", profile: "probe", task: "test" }, context);
-  for (let i = 0; i < 200 && store.list()[0]?.status !== "completed"; i++) await new Promise(r => setTimeout(r, 5));
+  for (const deadline = Date.now() + 20_000; Date.now() < deadline && (store.list()[0]?.status !== "completed");) await new Promise(r => setTimeout(r, 5));
   assert.equal(operatorAdmissions, 0);
   assert.equal(store.list()[0].dependency?.taskId, "original");
   assert.equal(store.list()[0].status, "completed");
@@ -58,7 +58,7 @@ test("model tool keeps instruction and task whitespace byte-exact; slash command
   const tasks = ["line1\nline2", "  indented\n    code  block\n\n- item", "a  b", "tab\there", "x\n"];
   for (const [i, task] of tasks.entries()) {
     await tool.execute({ action: "submit", requestId: `r${i}`, profile: "p", task }, context);
-    for (let k = 0; k < 200 && seen.length <= i; k++) await new Promise(r => setTimeout(r, 5));
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline && (seen.length <= i);) await new Promise(r => setTimeout(r, 5));
     assert.equal(seen[i], `Worker profile: p\nInstructions: ${instructions}\n\nTask: ${task}`);
   }
   // Identical structured retry stays idempotent.

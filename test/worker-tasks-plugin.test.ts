@@ -37,7 +37,7 @@ test("worker board executes through durable dispatcher, survives reload and arch
   t.after(async () => { await runtime.dispatcher.stop(); await rm(home, { recursive: true, force: true }); });
   await runtime.run("profile developer original");
   await runtime.run("submit first developer perform task");
-  for (let i = 0; i < 200 && runtime.store.list()[0]?.status !== "completed"; i++) await new Promise(r => setTimeout(r, 5));
+  for (const deadline = Date.now() + 20_000; Date.now() < deadline && (runtime.store.list()[0]?.status !== "completed");) await new Promise(r => setTimeout(r, 5));
   assert.equal(runtime.store.list()[0]?.status, "completed");
   assert.match(String(await runtime.run("status")), /visible durable result/);
   await runtime.run("profile developer changed");

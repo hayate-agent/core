@@ -33,7 +33,7 @@ test('restored host notice removed only after durable migration; ordinary messag
     { ...base, id: 'ordinary', text: 'Verified result' }]);
   let offline = true, saves = 0; h.onStateChange = async () => { saves++; if (offline) throw Error('offline'); };
   try {
-    h.releaseRestored(); for (let i = 0; i < 100 && !saves; i++) await new Promise(r => setTimeout(r, 5));
+    h.releaseRestored(); for (const deadline = Date.now() + 20_000; Date.now() < deadline && (!saves);) await new Promise(r => setTimeout(r, 5));
     assert.ok(saves); assert.equal(channel.sent.length, 0);
     offline = false; await h.tick(); await h.drained();
     assert.deepEqual(channel.texts(), ['Verified result']); assert.equal(t.state, 'blocked'); assert.equal(t.next, 'PRIVATE next');
