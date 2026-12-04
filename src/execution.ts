@@ -1,4 +1,4 @@
-import { retireTasks as retireBookTasks, retirableTaskIds, enrollTask, sourceSeqOf, operatorTransition, commitTaskOutcome, expireInactiveTasks, validateTaskBook, taskOpen, type TaskBook, type TaskRef, type TaskOutcome, type CoreTask, type TaskReceipt, taskDigest, renderTask, evidenceClose, laterOperatorInput } from "./task-lifecycle.js";
+import { TaskPlanError, retireTasks as retireBookTasks, retirableTaskIds, enrollTask, sourceSeqOf, operatorTransition, commitTaskOutcome, expireInactiveTasks, validateTaskBook, taskOpen, type TaskBook, type TaskRef, type TaskOutcome, type CoreTask, type TaskReceipt, taskDigest, renderTask, evidenceClose, laterOperatorInput } from "./task-lifecycle.js";
 import { validCronCheckpoint } from "./cron-checkpoint.js";
 import { executionMetadata, type ExecutionMetadata } from "./builtin-plugins/execution-metadata.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -74,7 +74,7 @@ export class ExecutionAssessmentHold extends Error {
 
 /** Retained work made no observed progress; automatic transport retries cannot release it. */
 export class ExecutionAssessmentStalled extends Error {
-  constructor() { super("Assessment stopped without new evidence. New information or an explicit continuation is required; prior results are retained."); }
+  constructor(reason = "Assessment stopped without new evidence. New information or an explicit continuation is required; prior results are retained.") { super(reason); }
 }
 
 export class ExecutionWorkerFailure extends Error {
@@ -170,6 +170,8 @@ function operatorMarkOf(book: TaskBook | undefined, sessionKey: string): string 
   return createHash("sha256").update(JSON.stringify(sources)).digest("hex").slice(0, 32);
 }
 export interface TurnSettlement {
+  /** Rejected advisory metadata is evidence, never a reason to replay a finished runtime. */
+  rejectedTaskPlan?: { plan: import("./task-lifecycle.js").TaskTodo[]; reason: string };
   taskOutcome?: TaskOutcome;
   taskPresentation?: { to: import("./types.js").Address };
   repetition?: import("./repetition-budget.js").RepetitionBudget;
@@ -617,7 +619,22 @@ export class ExecutionStore {
         if (order) await this.archiveTaskReceipts(order);
         const archived = order && await this.archivedTaskReceipt(order.id, settlement.taskOutcome.eventId);
         if (archived && archived.digest !== taskDigest(settlement.taskOutcome)) throw Error("Archived outcome identity conflict");
-        if (!archived) commitTaskOutcome(draft.taskBook, settlement.taskOutcome, this.now());
+        if (!archived) {
+          try { commitTaskOutcome(draft.taskBook, settlement.taskOutcome, this.now()); }
+          catch (error) {
+            if (!(error instanceof TaskPlanError) || !settlement.taskOutcome.plan) throw error;
+            committed.rejectedTaskPlan = { plan: structuredClone(settlement.taskOutcome.plan), reason: error.message };
+            // Fail the plan closed, not the already executed turn. Retain the
+            // exact rejected proposal in the turn ledger for reconciliation.
+            committed.taskOutcome = { ...settlement.taskOutcome, plan: undefined,
+              technical: { state: "blocked", evidence: `Task plan rejected: ${error.message}. Retained result: ${settlement.taskOutcome.technical.evidence ?? "See turn transcript"}`.slice(0, 8000) } };
+            commitTaskOutcome(draft.taskBook, committed.taskOutcome, this.now());
+            if (order) order.rejectedPlan = { eventId: id, ...structuredClone(committed.rejectedTaskPlan) };
+            // No completion/next working admission may derive from invalid
+            // metadata. Preserve the actual answer, hold only its continuation.
+            committed.continuation = { state: "blocked" };
+          }
+        }
         // The checklist is pull-only for chat operators (/orders show): re-posting the
         // whole order on every plan edit floods the conversation. API callers still
         // receive it as nonterminal progress; their run remains owned by its result.

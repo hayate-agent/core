@@ -23,6 +23,8 @@ export interface CoreTask {
   scheduled: boolean;
   technical: { state: "unknown" | "open" | "running" | "waiting" | "blocked" | "completed" | "failed"; evidence?: string };
   plan?: TaskTodo[];
+  /** Advisory proposal rejected after execution; retained beyond turn acknowledgement. */
+  rejectedPlan?: { eventId: string; plan: TaskTodo[]; reason: string };
   receipts: TaskReceipt[];
   receiptArchive?: { head: string; count: number };
 }
@@ -81,11 +83,27 @@ export function validateTaskBook(book: TaskBook): void {
     bindings.add(key);
   }
 }
+export class TaskPlanError extends Error {}
+
+/** Validate at proposal time as well as settlement; never compare object key order. */
+export function validatePlanUpdate(task: CoreTask, plan: TaskTodo[]): void {
+  validatePlan(task, plan);
+  for (const prior of task.plan ?? []) {
+    const next = plan.find(t => t.id === prior.id);
+    if (!next || next.kind !== prior.kind || next.sourceId !== prior.sourceId ||
+        ["done", "omitted"].includes(prior.status) &&
+        (next.title !== prior.title || next.status !== prior.status || next.outcome !== prior.outcome))
+      throw new TaskPlanError("Outcome cannot remove or reopen settled todos");
+    if (!["done", "omitted"].includes(prior.status) && !["done", "omitted"].includes(next.status) && next.title !== prior.title)
+      throw new TaskPlanError("Unfinished todos keep their title; settle it with an outcome and add a new todo instead");
+  }
+}
+
 export function validatePlan(task: CoreTask, plan: TaskTodo[]): void {
   if (!Array.isArray(plan) || !plan.length || plan.length > 48 || new Set(plan.map(t => t.id)).size !== plan.length ||
       plan.some(t => !nonempty(t.id, 100) || !nonempty(t.title, 500) || !kinds.includes(t.kind) ||
         !["open", "running", "waiting", "done", "omitted"].includes(t.status) || !task.sources.some(s => s.id === t.sourceId) ||
-        t.outcome !== undefined && !nonempty(t.outcome, 2000) || ["done", "omitted"].includes(t.status) && !t.outcome)) throw Error("Invalid task plan or missing outcome/source");
+        t.outcome !== undefined && !nonempty(t.outcome, 2000) || ["done", "omitted"].includes(t.status) && !t.outcome)) throw new TaskPlanError("Invalid task plan or missing outcome/source");
 }
 export function taskFor(book: TaskBook, ref: TaskRef): CoreTask {
   const task = book.tasks.find(t => t.id === ref.id);
@@ -203,17 +221,9 @@ export function commitTaskOutcome(book: TaskBook, update: TaskOutcome, now: numb
   if (!taskOpen(book, update.ref)) return;
   if (task.revision !== update.expectedRevision) return; // retain turn evidence, never overwrite concurrent operator steering
   if (update.plan) {
-    validatePlan(task, update.plan);
-    for (const prior of task.plan ?? []) {
-      const next = update.plan.find(t => t.id === prior.id);
-      if (!next || next.kind !== prior.kind || next.sourceId !== prior.sourceId ||
-          ["done", "omitted"].includes(prior.status) && JSON.stringify(next) !== JSON.stringify(prior)) throw Error("Outcome cannot remove or reopen settled todos");
-      // An unfinished todo is not a rolling cursor: retitling it ("TEST-266" -> "TEST-267" ...)
-      // hides progress and never reaches an end. Settle it with its outcome and add a new todo.
-      if (!["done", "omitted"].includes(prior.status) && !["done", "omitted"].includes(next.status) && next.title !== prior.title)
-        throw Error("Unfinished todos keep their title; settle it with an outcome and add a new todo instead");
-    }
+    validatePlanUpdate(task, update.plan);
     task.plan = structuredClone(update.plan);
+    delete task.rejectedPlan;
   }
   task.technical = structuredClone(update.technical);
   if (task.technical.state === "completed" && task.plan?.some(t => !["done", "omitted"].includes(t.status))) task.technical.state = "open";
