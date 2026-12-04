@@ -1,9 +1,25 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { currentTaskLifecycleVerdict, parseTaskLifecycleVerdict, reviewTaskLifecycleProposal } from "../src/task-lifecycle-review.js";
+import { currentTaskLifecycleVerdict, parseTaskLifecycleVerdict, reviewTaskLifecycleProposal, taskLifecycleAuthorizer } from "../src/task-lifecycle-review.js";
 import { runtimeReviewer } from "../src/runtime/reviewer.js";
 import { validatorRole } from "../src/dispatcher-sequential.js";
 import { FakeRuntime } from "./fakes.js";
+
+test("denial reasons are bounded, sanitized, and propagate through the authorizer", async () => {
+  const input = { source: "api", text: "request" };
+  const authorize = taskLifecycleAuthorizer(() => input, () => true, async () => JSON.stringify({ allowed: false, reason: `Unsupported\nstep\u001b[31m ${"x".repeat(400)}` }));
+  const result = await authorize("key", { action: "propose-plan" });
+  assert.equal(typeof result, "object");
+  if (typeof result === "object") {
+    assert.equal(result.reason.length, 300);
+    assert.doesNotMatch(result.reason, /[\n\u001b]/);
+    assert.match(result.reason, /^Unsupported step/);
+  }
+  assert.equal(parseTaskLifecycleVerdict('{"allowed":false}'), false);
+  assert.equal(parseTaskLifecycleVerdict('{"allowed":false,"reason":"  "}'), false);
+  assert.throws(() => parseTaskLifecycleVerdict('{"allowed":true,"reason":"x"}'), /invalid verdict/);
+  assert.throws(() => parseTaskLifecycleVerdict('{"allowed":false,"reason":4}'), /invalid verdict/);
+});
 
 test("superseded input is not classified as a supervisor rejection", () => {
   const input = { text: "original" };
