@@ -72,7 +72,7 @@ test("real command routing enforces admin access and refuses switching during an
     while (!session.busy) await new Promise(r => setTimeout(r, 1));
     const before = channel.texts().length;
     await h.submit(msg("/memory-orchestration disable", "owner", "mem:admin"));
-    for (let i = 0; i < 100 && channel.texts().length === before; i++) await new Promise(r => setTimeout(r, 2));
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline && (channel.texts().length === before);) await new Promise(r => setTimeout(r, 2));
     assert.match(channel.texts().at(-1)!, /plugin command failed/);
     assert.equal(host.memoryOrchestration.active, "default");
     assert.equal(settings.effective().memory?.orchestration, undefined);

@@ -60,7 +60,7 @@ async function fixture(options: { vendored?: boolean; tags?: string; history?: s
   const owner = new NativeSoftwareUpdates(home, policy, (event, detail) => events.push(event + ":" + detail), command, false, undefined, options.webuiEnabled ?? false);
   await owner.open();
   const settled = async (expected: string = "prepared") => {
-    for (let n = 0; n < 300; n++) {
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline;) {
       const value = owner.snapshot();
       if (value.phase === expected || value.phase === "failed") return value;
       await new Promise(r => setTimeout(r, 5));
@@ -144,7 +144,7 @@ test("install is durably scheduled outside command turn; three sources built, no
     const second = new NativeSoftwareUpdates(f.home, softwareUpdatePolicy(), () => {}, f.command, false);
     await second.open(); assert.equal(second.entrypoint("original"), entry);
     await second.request("check");
-    for (let n = 0; n < 200 && second.snapshot().phase === "checking"; n++) await new Promise(r => setTimeout(r, 5));
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline && (second.snapshot().phase === "checking");) await new Promise(r => setTimeout(r, 5));
     assert.equal(second.snapshot().phase, "activated"); second.stop();
   } finally { await f.cleanup(); }
 });

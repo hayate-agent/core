@@ -117,6 +117,8 @@ export interface HarnessConfig {
     busyMode: "queue" | "steer" | "interrupt";
     /** On SIGTERM / restart: wait this long for in-flight turns, then abort (Hermes restart_drain_timeout). */
     drainSeconds: number;
+    /** Release the live runtime of a conversation idle this long (ms, 0 = never; default 30 min). */
+    idleSessionReleaseMs?: number;
   };
   /** Total checkpoint/stop deadline shared by all owners, including cleanup. */
   lifecycle?: { restartTimeoutSeconds: number; agentRestart?: boolean };
@@ -184,6 +186,8 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
     throw new Error("loop.tickMs must be an integer between 1 and 2147483647 milliseconds");
   }
   if (!Number.isFinite(loop.drainSeconds) || loop.drainSeconds < 0 || loop.drainSeconds > 3600) throw Error("loop.drainSeconds must be between 0 and 3600");
+  if (loop.idleSessionReleaseMs !== undefined && (!Number.isSafeInteger(loop.idleSessionReleaseMs) || loop.idleSessionReleaseMs !== 0 && loop.idleSessionReleaseMs < 60_000))
+    throw Error("loop.idleSessionReleaseMs must be 0 (never) or an integer >= 60000");
   softwareUpdatePolicy(overrides.softwareUpdates);
   if (overrides.lifecycle !== undefined && (!overrides.lifecycle || typeof overrides.lifecycle !== "object" || Array.isArray(overrides.lifecycle) ||
       Object.keys(overrides.lifecycle).some(key => !["restartTimeoutSeconds", "agentRestart"].includes(key)) ||

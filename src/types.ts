@@ -241,6 +241,10 @@ export interface RuntimeSession {
   setTitle(title: string): void | Promise<void>;
   status(): RuntimeSessionStatus;
   dispose(): void | Promise<void>;
+  /** Idle release: make the conversation durable FIRST and reject (keeping the session open)
+   * if that fails; only then free live resources. A rejection carrying `sessionClosed: true`
+   * means the session was closed anyway and must not be reused. Runtimes without it are never released. */
+  release?(): Promise<void>;
 }
 
 export interface OpenSessionOptions {

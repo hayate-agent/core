@@ -4,8 +4,10 @@ import {Harness} from "../src/harness.js";
 import {FakeRuntime,MemoryChannel,ROOM} from "./fakes.js";
 import {Subagents,type SubagentHandover} from "../src/subagents.js";
 async function until(check:()=>boolean):Promise<void> {
- for(let i=0;i<200;i++){if(check())return;await new Promise(r=>setTimeout(r,5));}
- assert.fail("condition did not become true");
+  // A deadline, not an iteration count: under CI load a loop of N sleeps is only as long as the machine lets it be.
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) { if (check()) return; await new Promise(r => setTimeout(r, 5)); }
+  assert.fail("condition did not become true");
 }
 test("child approvals reach parent, never become results, and preserve approve/deny decisions",async()=>{
  let manager!:Subagents;
