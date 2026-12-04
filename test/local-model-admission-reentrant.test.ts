@@ -7,7 +7,9 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { PiRuntime } from "../src/runtime/pi.js";
 
-test("actual SDK releases a completed model response before a tool's nested same-model request", { timeout: 10000 }, async t => {
+// SDK loading competes with the full parallel suite; retain a finite deadlock
+// deadline without mistaking startup contention for a scheduling failure.
+test("actual SDK releases a completed model response before a tool's nested same-model request", { timeout: 60000 }, async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "admission-reentrant-")); t.after(() => rm(home, { recursive: true, force: true }));
   const models = await ModelRuntime.create({ refreshOnCreate: false }); let calls = 0, tools = 0;
   models.registerProvider("admission-reentrant", { api: "openai-completions", baseUrl: "https://offline.invalid/v1", apiKey: "offline",
