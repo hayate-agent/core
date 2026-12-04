@@ -35,7 +35,11 @@ export function boundedEvidence(text: string, limit: number): string {
 export function projectObservation(text: string, role: string, limit: number): { text: string; truncated: boolean; totalChars: number } {
   const result = (value: string, truncated: boolean) => ({ text: value, truncated, totalChars: text.length });
   let payload: Record<string, any> | undefined;
-  try { payload = JSON.parse(text); } catch { /* Do not repair legacy JSON. */ }
+  // Only JSON objects can carry recognized tool-envelope fields. Avoid throwing
+  // on ordinary legacy prose; primitives and arrays follow the same fallback.
+  if (text.trimStart().startsWith("{")) {
+    try { payload = JSON.parse(text); } catch { /* Do not repair legacy JSON. */ }
+  }
   if (text.length <= limit) {
     const known = payload?.type === "toolCall" || payload?.type === "toolResult" || payload?.type === "assistantBlocks";
     return result(text, known && payload?.truncated === true);
