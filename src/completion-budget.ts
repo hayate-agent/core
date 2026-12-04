@@ -78,6 +78,8 @@ export function projectObservation(text: string, role: string, limit: number): {
  * Nothing unique is removed, nothing is shortened; text without repeats is
  * returned unchanged. */
 export function losslessMandate(text: string, minimum = 160): string {
+  // Without a line boundary, the complete line has no later exact occurrence.
+  if (!text.includes("\n")) return text;
   const seen = new Set<string>();
   // Choose a namespace absent from the original, so operator prose cannot be
   // mistaken for an inserted anchor. Each retained line gets its own identity;
