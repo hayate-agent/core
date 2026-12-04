@@ -87,7 +87,9 @@ export function losslessMandate(text: string, minimum = 160): string {
   let nextId = 0;
   let out = text;
   for (const line of text.split("\n")) {
-    if (line.length < minimum || seen.has(line)) continue;
+    // Empty forms cannot advance the exact-match scan, even with a nonpositive
+    // or NaN caller-supplied minimum. Keep empty lines unchanged.
+    if (!line.length || line.length < minimum || seen.has(line)) continue;
     seen.add(line);
     const escaped = JSON.stringify(line).slice(1, -1);
     const forms = escaped === line ? [line] : [line, escaped];
