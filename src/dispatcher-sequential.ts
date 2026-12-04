@@ -50,7 +50,7 @@ export interface SequentialState {
   escalation?: { index: number; from: StepRole; to: StepRole };
   /** Last non-complete attempt of the current step; reconciled, never replayed blindly. */
   /** Bounded validator correction of the CURRENT step's retained worker; survives restart, binds the continuation budget. */
-  correction?: { index: number; rounds: number; note: string; previousReport?: string; reportOnly?: boolean };
+  correction?: { index: number; rounds: number; note: string; previousReport?: string; reportOnly?: boolean; decisionRevision?: number; admissionRounds?: number };
   /** Host-observed successful tool-result receipts, not prose or validator notes.
    * Three consecutive no-progress corrections hold the step, never mark it complete. */
   progress?: { index: number; stalls: number; receipts: string[] };
@@ -71,6 +71,9 @@ export function planView(state: Pick<SequentialState, "plan" | "outcomes" | "pla
 export const MAX_STEPS = 6;
 const STEP_RESULT_LIMIT = 8000;
 export const MAX_STALLED_CORRECTIONS = 3;
+/** Tool output novelty (timestamps, test durations, tmp paths) is not unbounded
+ * productive authority. Reconcile with Main after a bounded working admission. */
+export const MAX_CORRECTIONS_PER_ADMISSION = 12;
 /** Retry only tool-free inference, never the worker. Persist before each attempt. */
 const STEP_EVIDENCE_LIMIT = 36;
 /** Step validation judges a full worker report; observed reviewer latency for
@@ -196,7 +199,9 @@ function readState(task: Readonly<Execution>): SequentialState | undefined | "in
         state.outcomes.length > state.plan.length || parsePlan(JSON.stringify({ steps: state.plan }))?.length !== state.plan.length) return "invalid";
     const c = state.correction;
     if (c !== undefined && (!c || typeof c !== "object" || c.index !== state.outcomes.length || !Number.isSafeInteger(c.rounds) ||
-        c.reportOnly !== undefined && typeof c.reportOnly !== "boolean" || c.rounds < 1 || typeof c.note !== "string" || c.note.length > 1500 || c.previousReport !== undefined && (typeof c.previousReport !== "string" || c.previousReport.length > STEP_RESULT_LIMIT))) return "invalid";
+        c.reportOnly !== undefined && typeof c.reportOnly !== "boolean" ||
+        c.admissionRounds !== undefined && (!Number.isSafeInteger(c.admissionRounds) || c.admissionRounds < 1) ||
+        c.decisionRevision !== undefined && (!Number.isSafeInteger(c.decisionRevision) || c.decisionRevision < 0) || c.rounds < 1 || typeof c.note !== "string" || c.note.length > 1500 || c.previousReport !== undefined && (typeof c.previousReport !== "string" || c.previousReport.length > STEP_RESULT_LIMIT))) return "invalid";
     const p = state.progress;
     if (p !== undefined && (!p || p.index !== state.outcomes.length || !Number.isSafeInteger(p.stalls) || p.stalls < 0 ||
         !Array.isArray(p.receipts) || p.receipts.length > 64 || p.receipts.some(r => typeof r !== "string" || !/^[a-f0-9]{64}$/.test(r)))) return "invalid";
@@ -878,10 +883,15 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
           const note = reportOnly
             ? "Fresh parent facts or a reviewer have raised a consistency question; your previous report is missing a final status or says blocked. This proposal is NOT proof of success or permission. Using EXISTING facts ONLY, no tools, reconcile the contradiction: return STEP-STATUS complete only if every required outcome is actually satisfied. Reporting a failed required test is not passing it. If required outcomes still fail or approval is absent, state that explicitly and keep STEP-STATUS blocked. Never manufacture success, weaken the requirement or repeat effects."
             : (verdict?.next ?? "").slice(0, 1500);
+          const priorCorrection = state.correction;
+          const admissionRounds = priorCorrection?.decisionRevision !== undefined && priorCorrection.decisionRevision !== decisionRevision
+            ? 0 : priorCorrection?.admissionRounds ?? priorCorrection?.rounds ?? 0;
+          if (admissionRounds >= MAX_CORRECTIONS_PER_ADMISSION) throw new ExecutionAssessmentStalled(
+            "Working admission exhausted after 12 corrections of the same step. Retained results require bounded parent reconciliation; changing tool output alone cannot authorize another loop.");
           const correction: SequentialState = structuredClone(state!);
           const settledReport = state.assessment?.reply ?? reply;
           const previousReport = settledReport.length <= STEP_RESULT_LIMIT ? settledReport : `${settledReport.slice(0, 3900)}\n[earlier report shortened; original source transcript retained]\n${settledReport.slice(-3900)}`;
-          correction.correction = { index, rounds: round + 1, note, previousReport, ...(reportOnly ? { reportOnly: true } : {}) };
+          correction.correction = { index, rounds: round + 1, admissionRounds: admissionRounds + 1, decisionRevision, note, previousReport, ...(reportOnly ? { reportOnly: true } : {}) };
           // Do not discard the settled assessment before evidence transfer is
           // durable. An interrupted handover must retry from the same evidence.
           if (assessmentRecovery) {
