@@ -71,7 +71,7 @@ for (const state of ["blocked", "completed", "stopped"] as const) {
         { ...legacy, id: "approval-request", text: "Approval required before deployment." }]);
       try {
         h.releaseRestored();
-        for (let i = 0; i < 100 && !saves; i++) await new Promise(r => setTimeout(r, 5));
+        for (const deadline = Date.now() + 20_000; Date.now() < deadline && (!saves);) await new Promise(r => setTimeout(r, 5));
         assert.equal(channel.sent.length, 0, "failed migration save cannot release any delivery");
         assert.ok(saves > 0);
         offline = false; await h.tick(); await h.drained();

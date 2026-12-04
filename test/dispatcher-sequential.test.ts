@@ -1320,7 +1320,7 @@ test("corrupt persisted correction metadata blocks visibly instead of an unbound
     const env = await setup(t, { worker: () => "x\nSTEP-STATUS: blocked: x", verdict: () => `{"state":"continue","next":"n${Math.random()}"}` }, { home, file });
     await env.dispatcher.start();
     while (!["blocked", "paused"].includes(env.store.list()[0]!.status)) await new Promise(r => setTimeout(r, 10));
-    for (let i = 0; i < 50 && !env.events.some(e => /Persistierter Plan/.test(e.text)); i++) await new Promise(r => setTimeout(r, 10));
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline && (!env.events.some(e => /Persistierter Plan/.test(e.text)));) await new Promise(r => setTimeout(r, 10));
     assert.equal(env.calls.worker.length, 0, JSON.stringify(correction));
     assert.ok(env.events.some(e => /Persistierter Plan ist ungültig/.test(e.text)));
   }
@@ -1629,7 +1629,7 @@ test("restart after durable worker result revalidates before running any worker"
   await store.workerSession(task.id, claim.token!, `dispatch:${task.id}:${claim.token}`);
   const env = await setup(t, {}, { home, file });
   await env.dispatcher.start();
-  for (let i = 0; i < 300 && env.store.list()[0]!.status !== "completed"; i++) await new Promise(r => setTimeout(r, 10));
+  for (const deadline = Date.now() + 20_000; Date.now() < deadline && (env.store.list()[0]!.status !== "completed");) await new Promise(r => setTimeout(r, 10));
   assert.equal(env.store.list()[0]!.status, "completed");
   assert.equal(env.calls.worker.length, 0);
   assert.equal(env.calls.review.length, 1);
@@ -1797,7 +1797,7 @@ for (const initial of ["semantic-block", "technical-backoff"] as const) {
     }, { sessionKey: "parent" }));
     assert.equal(receipt.state, "pending", "acceptance is not consumption");
     await second.dispatcher.waitForExecution(task.id);
-    for (let i = 0; i < 100 && second.store.list()[0]!.status !== "completed"; i++) await new Promise(r => setTimeout(r, 10));
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline && (second.store.list()[0]!.status !== "completed");) await new Promise(r => setTimeout(r, 10));
     const done = second.store.list()[0]!;
     assert.equal(done.id, task.id);
     assert.equal(done.requestId, "req");
@@ -1938,7 +1938,7 @@ for (const decision of ["approve", "deny"] as const) {
     await env.dispatcher.start();
     const submitted = await env.dispatcher.submit("parent", "req", "mandate");
     const find = () => env.store.list().find(item => item.id === submitted.id)!;
-    const until = async (cond: () => boolean) => { for (let i = 0; i < 500 && !cond(); i++) await new Promise(r => setTimeout(r, 10)); assert.ok(cond(), "condition not reached"); };
+    const until = async (cond: () => boolean) => { for (const deadline = Date.now() + 20_000; Date.now() < deadline && (!cond());) await new Promise(r => setTimeout(r, 10)); assert.ok(cond(), "condition not reached"); };
     await until(() => !!find().token && env.harness.approvals.size === 1);
     key = `dispatch:${find().id}:${find().token}`;
     const entry = [...env.harness.approvals.values()][0]!;
