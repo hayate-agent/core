@@ -81,7 +81,10 @@ test('native reviewed variant prepares, activates only after exit, survives offl
  };
  const policy=softwareUpdatePolicy({variant:f.policy,sources:Object.fromEntries(Object.entries(f.bases).map(([c,b]:any)=>[c,{repository:b.repository}]))});
  const owner=new NativeSoftwareUpdates(home,policy,()=>{},command,false);t.after(()=>owner.close());await owner.open();await owner.request('update');
- for(let i=0;i<500&&!['prepared','failed'].includes(owner.snapshot().phase);i++)await new Promise(r=>setTimeout(r,10));
+ // Real Git and reviewer processes compete with the full parallel suite.
+ // Bound readiness by elapsed time, not an assumed five-second scheduler budget.
+ const prepareDeadline=Date.now()+60000;
+ while(!['prepared','failed'].includes(owner.snapshot().phase)&&Date.now()<prepareDeadline)await new Promise(r=>setTimeout(r,20));
  assert.equal(owner.snapshot().phase,'prepared',owner.snapshot().detail);assert.equal(owner.entrypoint('original'),'original');
  await owner.afterExit();const entry=owner.entrypoint('original');assert.notEqual(entry,'original');assert.equal(await readFile(path.join(path.dirname(path.dirname(entry)),'value.txt'),'utf8'),'private variant\n');
  const before=await readFile(path.join(home,'software-updates/selected.json'),'utf8');

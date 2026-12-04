@@ -1,4 +1,4 @@
-import { renderTask, validatePlan, commitTaskOutcome, type TaskRef, type TaskTodo, type TaskOutcome } from "./task-lifecycle.js";
+import { renderTask, validatePlanUpdate, commitTaskOutcome, type TaskRef, type TaskTodo, type TaskOutcome } from "./task-lifecycle.js";
 import { completionFailureDetail } from "./validator.js";
 /**
  * The agent loop. One long-running process; per conversation (session key) a FIFO
@@ -813,7 +813,7 @@ export class Harness {
     if (!input?.taskRef || !this.opts.taskLifecycle?.enabled || /^(dispatch|subagent):/.test(key)) throw Error("Current core task required");
     this.guardTaskAuthority(input);
     const task = this.opts.executionStore!.coreTask(input.taskRef.id)!;
-    validatePlan(task, plan); this.taskPlans.set(input, structuredClone(plan));
+    validatePlanUpdate(task, plan); this.taskPlans.set(input, structuredClone(plan));
   }
   private tasks(s: SessionState): DurableTask[] {
     const tasks = [...(s.tasks ?? [])];
@@ -3624,12 +3624,16 @@ export class Harness {
         if (!s.queue.length || this.paused) break;
         // Stable foreground priority also applies to restored inboxes and saved
         // wait/continuation turns. The durability gate below still applies.
-        const ready = (input: Inbound) => !this.cancellationFences.has(input) && (!input.topicPending || input.topicPending.nextAt <= this.now());
+        const workerOwnsInput = (input: Inbound) => input.source !== "host" && !input.waitCheck && !!input.taskId &&
+          this.tasks(s).some(task => task.id === input.taskId && !task.recoveryAdmission?.independent) &&
+          !this.opts.executionStore?.turn(input.executionTurnId ?? "", s.key)?.settlement &&
+          !!this.opts.executionStore?.list(s.key).some(child => child.dependency?.taskId === input.taskId && child.status === "running");
+        const ready = (input: Inbound) => !this.cancellationFences.has(input) && !workerOwnsInput(input) && (!input.topicPending || input.topicPending.nextAt <= this.now());
         let foregroundIndex = s.queue.findIndex(input => ready(input) && (input.source === "channel" || input.source === "api"));
         if (foregroundIndex < 0) foregroundIndex = s.queue.findIndex(ready);
         if (foregroundIndex > 0) s.queue.unshift(s.queue.splice(foregroundIndex, 1)[0]!);
         const input = s.queue[0]!;
-        if (this.cancellationFences.has(input)) break;
+        if (this.cancellationFences.has(input) || workerOwnsInput(input)) break;
         // Not yet durable (acceptance/inbox save pending) or restored before channels are ready.
         if (this.inbox.held(input)) break;
         if (input.topicPending) {
@@ -3870,6 +3874,11 @@ export class Harness {
               });
               // A concurrent durable stop may strip staged progress at settlement.
               // Never republish the working model's discarded candidate below.
+              if (committed.rejectedTaskPlan) {
+                input.continuation = structuredClone(committed.continuation);
+                this.taskPlans.delete(input);
+                this.supervisorDecisions.delete(input);
+              }
               if (!committed.cronCheckpoint) this.cronCheckpoints.delete(input);
               for (const entry of structuredClone(committed.outbox)) {
                 const index = s.outbox.findIndex(current => current.id === entry.id);
