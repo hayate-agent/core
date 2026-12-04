@@ -198,6 +198,16 @@ test("a failed install leaves no forced release; a failed removal stays retryabl
   overlays.set = set;
   assert.equal((await components.startupPlugins([])).length, 3, "the active component still verifies and loads");
   await components.confirmStartup();
+  // Same, but the active directory is damaged and gets replaced: a failure restores it exactly.
+  const dir = path.join(home, "components", (await readFile(path.join(home, "sudo", "components.json"), "utf8")).match(/"dir": "([^"]+)"/)![1]!);
+  await writeFile(path.join(dir, "docs/readme.md"), "damaged\n");
+  overlays.set = async () => { throw Error("overlay write failed"); };
+  await assert.rejects(components.install("agent-link", { release: "overlay-v0.4.15", relay: "https://other.example", by: "op" }), /overlay write failed/);
+  overlays.set = set;
+  assert.equal(await readFile(path.join(dir, "docs/readme.md"), "utf8"), "damaged\n", "previous directory restored, not deleted");
+  await components.install("agent-link", { release: "overlay-v0.4.15", by: "op" });
+  assert.equal((await components.startupPlugins([])).length, 3, "a successful reinstall repairs it");
+  await components.confirmStartup();
   // Withdrawal fails once: the component stays recorded and a retry removes everything.
   const unforce = overlays.unforce.bind(overlays); let fail = true;
   overlays.unforce = async (...args) => { if (fail) { fail = false; throw Error("disk full"); } return unforce(...args); };

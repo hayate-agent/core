@@ -214,9 +214,16 @@ export class Components {
       // The directory name carries the archive digest: an existing, intact directory already holds
       // these exact bytes (e.g. the active install being reinstalled) and is never replaced.
       const reused = await this.verify({ dir: dirName, files: hashes } as InstalledComponent);
-      let created = false;
+      // A damaged directory of the same name is moved aside (not deleted) until the new record is
+      // committed, so a failure restores exactly the previous state.
+      let created = false, aside: string | undefined;
       if (reused) await rm(stage, { recursive: true, force: true });
-      else { await rm(target, { recursive: true, force: true }); await rename(stage, target); created = true; }
+      else {
+        aside = `${target}.previous-${randomBytes(4).toString("hex")}`;
+        try { await rename(target, aside); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; aside = undefined; }
+        await rename(stage, target); created = true;
+      }
       // Configuration the component needs: never touch an installation file; create a forced
       // overlay for released keys and, without an installation file, the component defaults.
       // A failure before the record is written withdraws the releases of a first install again,
@@ -247,9 +254,13 @@ export class Components {
       } catch (error) {
         if (!previouslyInstalled) await this.withdrawConfig(name).catch(() => {});
         // Only a directory this run created; a reused one may be the active installation.
-        if (created) await rm(target, { recursive: true, force: true }).catch(() => {});
+        if (created) {
+          await rm(target, { recursive: true, force: true }).catch(() => {});
+          if (aside) await rename(aside, target).catch(() => {});
+        }
         throw error;
       }
+      if (aside) await rm(aside, { recursive: true, force: true }).catch(() => {});
       const replaced = previous;
       if (replaced && replaced.dir !== dirName) await rm(path.join(this.dir, replaced.dir), { recursive: true, force: true }).catch(() => {});
       return installed;
