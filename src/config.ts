@@ -5,6 +5,7 @@ import { validateLocalModelScheduling, type LocalModelScheduling } from "./local
 import { readFile } from "node:fs/promises";
 import { agentHome, configurationFile } from "./product-paths.js";
 import { validateConfigOverlayPolicy } from "./config-overlays.js";
+import { validateComponentPolicy } from "./components.js";
 import path from "node:path";
 import { parse } from "yaml";
 import { validateGatewayConfig, type GatewayConfig } from "./gateway-settings.js";
@@ -55,6 +56,8 @@ export interface HarnessConfig {
   /** Installation-owned: top-level keys of plugin configuration files (in home) that a superadmin may
    * release for agent overlays (/config-overlay). Absent: nothing is overlayable. Read at startup. */
   configOverlays?: import("./config-overlays.js").ConfigOverlayPolicy;
+  /** Operator-installed plugin components (`/component`, superadmin). Default enabled, official sources. */
+  components?: import("./components.js").ComponentPolicy;
   /** Models that accept reasoning_effort "none" for thinking "off" turns; merged with HAYATE_AGENT_REASONING_EFFORT_NONE_MODELS at the runtime call site. */
   reasoningEffortNoneModels?: string[];
   /** Trusted tool-only ESM modules with explicit generation replacement. */
@@ -174,6 +177,7 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
   if (overrides.modelRoles !== undefined) validateModelRoles(overrides.modelRoles);
   validateHashtagConfig(overrides.hashtag);
   validateConfigOverlayPolicy(overrides.configOverlays);
+  validateComponentPolicy(overrides.components);
   dispatcherConfig(overrides.dispatcher);
   validateWasmTools(overrides.wasmTools ?? []);
   if (overrides.mcp !== undefined && (overrides.mcp === null || typeof overrides.mcp !== "object" || typeof overrides.mcp.enabled !== "boolean")) {
