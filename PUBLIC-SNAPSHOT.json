@@ -1,5 +1,5 @@
 {
-  "contentDigest": "c49b1df3ffdb7e6ce4ad77877d40f87e9b5f0debe0adad03abb17555479a35b4",
+  "contentDigest": "f9081c217f9cc16bf876de349c86852cd1a7b7319e9931733bc2f557af29de0f",
   "files": [
     {
       "mode": "100644",
@@ -83,13 +83,18 @@
     },
     {
       "mode": "100644",
+      "path": "docs/components.md",
+      "sha256": "f7eae21714c3f41cccfed969ee4d61428657c1bb0826af2a46b86530041d6ce3"
+    },
+    {
+      "mode": "100644",
       "path": "docs/config-overlays.md",
-      "sha256": "f457d19ce08e95a0b3aa3c147432fd9e2ffe7e285c787cc5810470eb9db76d09"
+      "sha256": "382f59777b4fedb88e5908fa83e5e1d01ba34fe27ba3401190ccd7b923346ab9"
     },
     {
       "mode": "100644",
       "path": "docs/configuration.md",
-      "sha256": "89969f4b0f8174607b1f982fbd4bc3f990a60294661ad57239f4aa6f73a8108c"
+      "sha256": "eb622470ec393a6ead562e75211cac5ddf6121f567169cd117c4e6ec9d85ac05"
     },
     {
       "mode": "100644",
@@ -744,12 +749,12 @@
     {
       "mode": "100644",
       "path": "src/cli.ts",
-      "sha256": "413e68d17a58acafbb0f63731ceffc990d4ad040f01380f50e16f6fdbe7c0e02"
+      "sha256": "396dd0f1d4c09c0aac55b18893638913dacef099f474e9a73317bf68442664c4"
     },
     {
       "mode": "100644",
       "path": "src/commands.ts",
-      "sha256": "291c9367c847a1611c2f95227848396cb731e9b8d1ca82a8e0b2e2ba3cb223d3"
+      "sha256": "030a7399954b8031d71bddb7e6a5f0a020c90aa859714db21e2e7072506574d9"
     },
     {
       "mode": "100644",
@@ -788,18 +793,23 @@
     },
     {
       "mode": "100644",
+      "path": "src/components.ts",
+      "sha256": "523f9802d69eef4dab31e43d3afceb2812d044044ba2e1fc65339143580080d7"
+    },
+    {
+      "mode": "100644",
       "path": "src/compose-agent-variant.ts",
       "sha256": "2d20f8d7451de71846158b2a12cd4e87d2c5fa43160d4684b8c58cbc90261209"
     },
     {
       "mode": "100644",
       "path": "src/config-overlays.ts",
-      "sha256": "f9985dd941d84cc1c1c0c6ab3634022b2476af939802fefc6fd83af15219b7cc"
+      "sha256": "262ab319420916fb87c4cbe6fb32746c451bc115ee8e66b4adef2b1626f1a0e6"
     },
     {
       "mode": "100644",
       "path": "src/config.ts",
-      "sha256": "2d129ab41121673ef49c5113f608e873254bbd4f345acc4b3a4c1f4b5ad898a5"
+      "sha256": "5e9b3f2a0079c60a24a75fd5c1b8830d6d69108cfd3423426c646ac2bacc27ea"
     },
     {
       "mode": "100644",
@@ -2133,13 +2143,18 @@
     },
     {
       "mode": "100644",
+      "path": "test/components.test.ts",
+      "sha256": "5266dd7be3bc56a6f6abc9bfa3913f9b5ec6fee0ba9259d17baf8e1cd4977736"
+    },
+    {
+      "mode": "100644",
       "path": "test/config-blank-env.test.ts",
       "sha256": "89bd0a793adb8ebe2abc9853db5c3eab58cc4b1d9b636d12129ae92e1fbcdb40"
     },
     {
       "mode": "100644",
       "path": "test/config-overlays.test.ts",
-      "sha256": "6c34c660c1cdbddbc37ee32c4f37dabedbddc64eeaf7281fec30e72e5a5cc449"
+      "sha256": "77ff2a25b0237ff22e5880d35dee20134cbf95170995930133d1e970b13c72aa"
     },
     {
       "mode": "100644",
@@ -2670,6 +2685,11 @@
       "mode": "100644",
       "path": "test/fast-topic-labels.test.ts",
       "sha256": "9c76cb3f912dba993effa2c29d3c080c5767f8e43ab64841ae1d5e1554fe8b36"
+    },
+    {
+      "mode": "100644",
+      "path": "test/fixtures/components-dirsync-einval.ts",
+      "sha256": "6a4348f1e16b6a68d606494430f734cbb44dfefcd77e4cae7e6c8d40d9f68358"
     },
     {
       "mode": "100644",
@@ -5075,5 +5095,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "bec19c990eee9c731be801bf9ef6d4e9b575989a",
   "schema": 1,
-  "sourceSHA": "ef955fb6c12fd8572e733c96697943c10ad89f4b"
+  "sourceSHA": "3658439e3e057f33c2a4ca872cb70a3808ab0b4a"
 }
