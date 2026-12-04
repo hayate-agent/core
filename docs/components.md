@@ -55,6 +55,26 @@ How the configuration is handled:
 - The configuration the component needs is released as a **forced** configuration overlay. A forced
   overlay is a superadmin decision beyond the installation's `configOverlays` policy.
 
+## Crash safety
+
+An install or removal is a transaction:
+
+- The component files go into a fresh, uniquely named directory, are written and fsynced, then
+  renamed into place. Existing installs are never touched before the commit.
+- Before the first configuration change, a signed journal in the sudo directory records the exact
+  previous overlay state.
+- The durable, signed component record is the commit point.
+- A failure before the commit restores the previous configuration exactly. A crash is rolled back at
+  the next start.
+- Overlay changes made by the agent or the operator wait while an install or recovery runs. They
+  settle an open journal first, so a rollback never overwrites an acknowledged update.
+- If the outcome cannot be decided or made durable, the agent fails closed:
+  - an unreadable or unverifiable record;
+  - a failing directory fsync.
+
+  In that case no component loads, forced overlays stop applying, nothing is rolled back or
+  overwritten, and the next start decides again.
+
 The threat model is the same as for `/sudo`. Within the agent's own uid, the sudo-directory guard is
 a deterrent, not a security boundary. Installations that need a hard boundary switch the mechanism
 off:

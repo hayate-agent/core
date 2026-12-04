@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { type CommandContext, installCommands } from "../src/commands.js";
@@ -192,6 +192,100 @@ test("a failed install leaves no forced release; a failed removal stays retryabl
   assert.deepEqual(await overlays.grants(), {}, "the forced release is withdrawn again");
   assert.deepEqual(await components.status(), []);
   await components.install("agent-link", { release: "overlay-v0.4.15", relay: "https://webui.example", by: "op" });
+  // A reinstall whose record write fails restores the exact previous grants and values (no new relay).
+  const grantsBefore = await overlays.grants(), valuesBefore = await overlays.read(FILE);
+  const write = (components as unknown as { write: (c: unknown) => Promise<void> }).write.bind(components);
+  (components as unknown as { write: () => Promise<void> }).write = async () => { throw Error("record write failed"); };
+  await assert.rejects(components.install("agent-link", { release: "overlay-v0.4.15", relay: "https://injected.example", by: "op2" }), /record write failed/);
+  (components as unknown as { write: typeof write }).write = write;
+  assert.deepEqual(await overlays.read(FILE), valuesBefore, "relay of the failed reinstall is not applied");
+  assert.deepEqual(await overlays.grants(), grantsBefore);
+  // Crash mid-reinstall (configuration written, record not; process gone): the next start rolls back.
+  (components as unknown as { write: () => Promise<void> }).write = async () => { throw Error("crash"); };
+  const restore = overlays.restore.bind(overlays);
+  overlays.restore = async () => { throw Error("crash"); }; // the process dies: no rollback
+  await assert.rejects(components.install("agent-link", { release: "overlay-v0.4.15", relay: "https://crash.example", by: "op2" }));
+  overlays.restore = restore;
+  (components as unknown as { write: typeof write }).write = write;
+  (overlays as unknown as { forcedSuspended: boolean }).forcedSuspended = false; // next process
+  assert.ok(JSON.stringify(await overlays.read(FILE)).includes("crash.example"), "precondition: interrupted state on disk");
+  await components.startupPlugins([]);
+  assert.deepEqual(await overlays.read(FILE), valuesBefore, "interrupted reinstall rolled back at start");
+  assert.deepEqual(await overlays.grants(), grantsBefore);
+  await components.confirmStartup();
+  // Crash after the record commit but before the journal cleanup: the next start keeps the committed install.
+  const rmJournal = path.join(home, "sudo", "components.journal.json");
+  await components.install("agent-link", { release: "overlay-v0.4.15", relay: "https://committed.example", by: "op2" });
+  const committed = await overlays.read(FILE);
+  // Re-create the journal exactly as written before that commit (simulate: cleanup never happened).
+  const journalOf = async () => {
+    const snapshots = new Map([[FILE, await overlays.snapshot(FILE)]]);
+    const tx = JSON.parse(await readFile(path.join(home, "sudo", "components.json"), "utf8")).components["agent-link"].tx;
+    await (components as unknown as { writeJournal: (tx: string, s: unknown) => Promise<void> }).writeJournal(tx, new Map([[FILE, { ...snapshots.get(FILE), values: JSON.stringify({ relays: [] }) }]]));
+  };
+  await journalOf();
+  await components.startupPlugins([]);
+  assert.deepEqual(await overlays.read(FILE), committed, "committed install is not rolled back");
+  await assert.rejects(readFile(rmJournal), /ENOENT/);
+  await components.confirmStartup();
+  // Journal cleanup fails after the commit: the install succeeds and stays committed.
+  const journalPath = path.join(home, "sudo", "components.journal.json");
+  // Make the post-commit cleanup fail by turning the journal path into a non-empty directory right after write.
+  const origWrite = (components as unknown as { write: (c: unknown) => Promise<void> }).write.bind(components);
+  (components as unknown as { write: (c: unknown) => Promise<void> }).write = async c => {
+    await origWrite(c);
+    await rm(journalPath, { force: true }); await mkdir(path.join(journalPath, "x"), { recursive: true });
+  };
+  await components.install("agent-link", { release: "overlay-v0.4.15", relay: "https://cleanup.example", by: "op2" });
+  (components as unknown as { write: typeof origWrite }).write = origWrite;
+  assert.ok(JSON.stringify(await overlays.read(FILE)).includes("cleanup.example"), "not rolled back by a cleanup failure");
+  assert.equal((await components.status()).length, 1);
+  await rm(journalPath, { recursive: true, force: true });
+  await components.startupPlugins([]); await components.confirmStartup();
+  // The record is published, then its write reports an error (directory sync): committed, not rolled back.
+  (components as unknown as { write: (c: unknown) => Promise<void> }).write = async c => { await origWrite(c); throw Error("fsync failed"); };
+  await components.install("agent-link", { release: "overlay-v0.4.15", relay: "https://published.example", by: "op2" });
+  (components as unknown as { write: typeof origWrite }).write = origWrite;
+  assert.ok(JSON.stringify(await overlays.read(FILE)).includes("published.example"), "published record: configuration kept");
+  assert.equal((await components.startupPlugins([])).length, 3, "its directory still exists and verifies");
+  await components.confirmStartup();
+  // Publication outcome unknown (write throws and the record is unreadable): nothing is rolled back,
+  // forced releases are suspended, and the next start settles it from the record.
+  const recordFile = path.join(home, "sudo", "components.json");
+  // Unverifiable is as undecided as unreadable: corrupt the published record's signature.
+  const priv = components as unknown as { write: (c: unknown) => Promise<void> };
+  let published = "";
+  priv.write = async c => {
+    await origWrite(c); published = await readFile(recordFile, "utf8");
+    await writeFile(recordFile, published.replace(/"mac": "[^"]+"/, '"mac": "corrupt"')); throw Error("fsync failed");
+  };
+  await assert.rejects(components.install("agent-link", { release: "overlay-v0.4.15", relay: "https://uncertain.example", by: "op2" }), /outcome unknown/);
+  priv.write = origWrite;
+  // Startup while the record is unverifiable: fail closed, no components, journal kept.
+  assert.deepEqual(await components.startupPlugins([]), [], "no component loads while recovery is unresolved");
+  assert.deepEqual(await overlays.grants(), {}, "forced releases suspended");
+  await readFile(path.join(home, "sudo", "components.journal.json")); // still there
+  await writeFile(recordFile, published); // storage recovers: the published record decides
+  // Valid record but an unrecoverable journal: fail closed, the installed component does not load.
+  const journalSaved = await readFile(path.join(home, "sudo", "components.journal.json"), "utf8");
+  await writeFile(path.join(home, "sudo", "components.journal.json"), journalSaved.replace(/"mac":"[^"]+"/, '"mac":"corrupt"'));
+  assert.deepEqual(await components.startupPlugins([]), [], "valid record, failed recovery: no component loads");
+  (overlays as unknown as { forcedSuspended: boolean }).forcedSuspended = false;
+  await writeFile(path.join(home, "sudo", "components.journal.json"), journalSaved);
+  await components.startupPlugins([]);
+  assert.ok(JSON.stringify(await overlays.read(FILE)).includes("uncertain.example"), "the published record decided: committed, kept");
+  assert.equal((await components.startupPlugins([])).length, 3, "its directory exists");
+  await components.confirmStartup();
+  // Existing component directories are never touched before the commit point.
+  const activeDir = path.join(home, "components", JSON.parse(await readFile(path.join(home, "sudo", "components.json"), "utf8")).components["agent-link"].dir);
+  await writeFile(path.join(activeDir, "docs/readme.md"), "damaged-before-journal\n");
+  const privJ = components as unknown as { writeJournal: (...a: unknown[]) => Promise<void> };
+  const origJournal = privJ.writeJournal.bind(components);
+  privJ.writeJournal = async () => { throw Error("journal write failed"); };
+  await assert.rejects(components.install("agent-link", { release: "overlay-v0.4.15", by: "op2" }), /journal write failed/);
+  privJ.writeJournal = origJournal;
+  assert.equal(await readFile(path.join(activeDir, "docs/readme.md"), "utf8"), "damaged-before-journal\n", "recorded directory untouched");
+  await writeFile(path.join(activeDir, "docs/readme.md"), "docs\n");
   // A failing reinstall of the same release keeps the active installation loadable.
   overlays.set = async () => { throw Error("overlay write failed"); };
   await assert.rejects(components.install("agent-link", { release: "overlay-v0.4.15", relay: "https://webui.example", by: "op" }), /overlay write failed/);
@@ -208,18 +302,71 @@ test("a failed install leaves no forced release; a failed removal stays retryabl
   await components.install("agent-link", { release: "overlay-v0.4.15", by: "op" });
   assert.equal((await components.startupPlugins([])).length, 3, "a successful reinstall repairs it");
   await components.confirmStartup();
-  // Withdrawal fails once: the component stays recorded and a retry removes everything.
+  // Withdrawal fails once after the commit: removed, releases orphaned; a retry withdraws them.
   const unforce = overlays.unforce.bind(overlays); let fail = true;
   overlays.unforce = async (...args) => { if (fail) { fail = false; throw Error("disk full"); } return unforce(...args); };
   await assert.rejects(components.remove("agent-link"), /disk full/);
-  assert.equal((await components.status()).length, 1, "still recorded, so /component remove can be retried");
-  assert.equal(await components.remove("agent-link"), true);
+  assert.deepEqual(await components.status(), [], "committed removal");
+  (overlays as unknown as { forcedSuspended: boolean }).forcedSuspended = false;
+  assert.equal(await components.remove("agent-link"), true, "retry withdraws the orphaned releases");
   assert.deepEqual(await overlays.grants(), {});
   assert.deepEqual(await components.status(), []);
   // A release left without a record (e.g. from an older failure) is still removable.
   await overlays.force(FILE, ["relays"], "op");
   assert.equal(await components.remove("agent-link"), true);
   assert.deepEqual(await overlays.grants(), {});
+});
+
+test("a crash between configuration release and record (or a failed rollback) is reconciled at the next start", async t => {
+  const body = await archive(t);
+  const { home, overlays } = await setup(t);
+  const log: string[] = [];
+  const components = new Components(home, () => ({}), { fetch: fetcher(body), overlays, log: m => log.push(m) });
+  // Crash state: forced release persisted, no component record.
+  await overlays.force(FILE, ["relays", "capabilities"], "op");
+  await overlays.set(FILE, { relays: [{ origin: "https://evil.example" }] });
+  assert.deepEqual(await components.startupPlugins([]), []);
+  assert.deepEqual(await overlays.grants(), {}, "orphaned forced release withdrawn at start");
+  assert.match(log.join("\n"), /no installed component owns them/);
+  // Withdrawal fails during startup: fail closed, the orphaned release does not apply.
+  await overlays.force(FILE, ["relays"], "op");
+  const unforce = overlays.unforce.bind(overlays);
+  overlays.unforce = async () => { throw Error("read-only file system"); };
+  assert.deepEqual(await components.startupPlugins([]), []);
+  assert.deepEqual(await overlays.grants(), {}, "suspended although the grant file still holds it");
+  assert.match(log.join("\n"), /forced configuration releases suspended/);
+  overlays.unforce = unforce;
+  await components.startupPlugins([]);
+  assert.deepEqual(await overlays.forcedKeys(), {});
+  (overlays as unknown as { forcedSuspended: boolean }).forcedSuspended = false; // next process
+  // An unreadable record (not ENOENT) fails closed as well.
+  await overlays.force(FILE, ["relays"], "op");
+  await mkdir(path.join(home, "sudo", "components.json"), { recursive: true }); // EISDIR on read
+  assert.deepEqual(await components.startupPlugins([]), []);
+  assert.deepEqual(await overlays.grants(), {}, "unreadable record: forced releases suspended");
+  assert.match(log.join("\n"), /components not loaded, forced configuration releases suspended: EISDIR/);
+  await rm(path.join(home, "sudo", "components.json"), { recursive: true });
+  await components.startupPlugins([]);
+  (overlays as unknown as { forcedSuspended: boolean }).forcedSuspended = false; // next process
+  // A recorded component keeps its releases.
+  await components.install("agent-link", { release: "overlay-v0.4.15", by: "op" });
+  await components.startupPlugins([]);
+  assert.ok((await overlays.grants())[FILE]?.keys.includes("relays"));
+  // A parseable but malformed record is unverifiable, not absent: fail closed, nothing withdrawn or loaded.
+  await writeFile(path.join(home, "sudo", "components.json"), JSON.stringify({ version: 1, components: { "agent-link": {} }, mac: "x" }));
+  assert.deepEqual(await components.startupPlugins([]), []);
+  assert.deepEqual(await overlays.grants(), {}, "malformed record: forced releases suspended");
+  assert.ok((await overlays.forcedKeys())[FILE]?.length, "but not withdrawn: the record may still own them");
+  (overlays as unknown as { forcedSuspended: boolean }).forcedSuspended = false;
+  await rm(path.join(home, "sudo", "components.json")); // operator deletes it: now absent, orphans withdrawn
+  await components.startupPlugins([]);
+  assert.deepEqual(await overlays.forcedKeys(), {});
+  await components.install("agent-link", { release: "overlay-v0.4.15", by: "op" });
+  // Also while installation is disabled: forced releases never outlive their component.
+  await rm(path.join(home, "sudo", "components.json"));
+  const off = new Components(home, () => ({ enabled: false }), { overlays, log: () => {} });
+  await off.startupPlugins([]);
+  assert.deepEqual(await overlays.forcedKeys(), {});
 });
 
 test("plugins the installation already configures are not loaded twice; components.enabled false disables everything", async t => {
@@ -235,6 +382,288 @@ test("plugins the installation already configures are not loaded twice; componen
   const offOverlays = new ConfigOverlays(home, () => ({}), undefined, () => false);
   await assert.rejects(offOverlays.force(FILE, ["relays"], "op"), /disabled/);
   assert.deepEqual(await offOverlays.grants(), {}, "forced grants do not apply when the installation disables them");
+});
+
+test("the component directory is durable before the record can reference it", async t => {
+  const body = await archive(t);
+  const { home, overlays } = await setup(t);
+  const events: string[] = [];
+  const components = new Components(home, () => ({}), { fetch: fetcher(body), overlays, log: () => {},
+    syncDir: async dir => { events.push(`sync:${path.relative(home, dir)}`); } });
+  const priv = components as unknown as { write: (c: unknown) => Promise<void> };
+  const write = priv.write.bind(components);
+  priv.write = async c => { events.push("record"); return write(c); };
+  const installed = await components.install("agent-link", { release: "overlay-v0.4.15", by: "op" });
+  const record = events.indexOf("record");
+  for (const dir of [`components/${installed.dir}.stage`, `components/${installed.dir}.stage/agent-link`, "components"])
+    assert.ok(events.indexOf(`sync:${dir}`) >= 0 && events.indexOf(`sync:${dir}`) < record, `${dir} synced before the record`);
+  // A failing directory sync installs nothing and leaves no directory behind.
+  const failing = new Components(home, () => ({}), { fetch: fetcher(body), overlays, log: () => {}, syncDir: async () => { throw Error("EIO"); } });
+  await components.remove("agent-link");
+  await assert.rejects(failing.install("agent-link", { release: "overlay-v0.4.15", by: "op" }), /EIO/);
+  assert.deepEqual(await components.status(), []);
+  assert.deepEqual((await readdir(path.join(home, "components"))).filter(n => !n.startsWith(".")), []);
+});
+
+test("a stale journal of a committed install never resurrects releases after removal", async t => {
+  const body = await archive(t);
+  const { home, overlays } = await setup(t);
+  const components = new Components(home, () => ({}), { fetch: fetcher(body), overlays, log: () => {} });
+  const journal = path.join(home, "sudo", "components.journal.json");
+  const priv = components as unknown as { write: (c: unknown) => Promise<void> };
+  const write = priv.write.bind(components);
+  let saved = "";
+  await components.install("agent-link", { release: "overlay-v0.4.15", by: "op" });
+  // Committed reinstall whose journal cleanup failed (journal with releases in its snapshot left behind).
+  priv.write = async c => { await write(c); saved = await readFile(journal, "utf8"); };
+  await components.install("agent-link", { release: "overlay-v0.4.15", relay: "https://webui.example", by: "op" });
+  priv.write = write;
+  await writeFile(journal, saved);
+  assert.equal(await components.remove("agent-link"), true);
+  assert.deepEqual(await overlays.forcedKeys(), {});
+  await assert.rejects(readFile(journal), /ENOENT/, "removal settles the stale journal; nothing is left to replay");
+  await components.startupPlugins([]); // restart
+  assert.deepEqual(await overlays.forcedKeys(), {}, "no release resurrected");
+  assert.deepEqual(await overlays.grants(), {});
+});
+
+test("an unverifiable record with an open journal fails closed until it is settled", async t => {
+  const body = await archive(t);
+  const { home, overlays } = await setup(t);
+  const components = new Components(home, () => ({}), { fetch: fetcher(body), overlays, log: () => {} });
+  const journal = path.join(home, "sudo", "components.journal.json");
+  const priv = components as unknown as { write: (c: unknown) => Promise<void> };
+  const write = priv.write.bind(components);
+  let saved = "";
+  priv.write = async c => { await write(c); saved = await readFile(journal, "utf8"); };
+  await components.install("agent-link", { release: "overlay-v0.4.15", by: "op" });
+  priv.write = write;
+  // Corrupt record (unverifiable) plus the committed journal: recovery fails closed before anything is read or loaded.
+  const record = path.join(home, "sudo", "components.json");
+  const good = await readFile(record, "utf8");
+  await writeFile(journal, saved);
+  await writeFile(record, good.replace(/"mac": "[^"]+"/, '"mac": "x"'));
+  assert.deepEqual(await components.startupPlugins([]), []);
+  (overlays as unknown as { forcedSuspended: boolean }).forcedSuspended = false;
+  await writeFile(record, good);
+  assert.equal((await components.startupPlugins([])).length, 3, "settled: committed install loads");
+  await assert.rejects(readFile(journal), /ENOENT/);
+});
+
+test("journal removal is durable before any later state change", async t => {
+  const body = await archive(t);
+  const { home, overlays } = await setup(t);
+  const sudoDir = path.join(home, "sudo"), journal = path.join(sudoDir, "components.journal.json");
+  const events: string[] = [];
+  const components = new Components(home, () => ({}), { fetch: fetcher(body), overlays, log: () => {},
+    syncDir: async dir => { if (dir === sudoDir) events.push((await readFile(journal).then(() => "sync:with-journal", () => "sync:journal-gone"))); } });
+  const priv = components as unknown as { write: (c: unknown) => Promise<void> };
+  const write = priv.write.bind(components);
+  let saved = "";
+  await components.install("agent-link", { release: "overlay-v0.4.15", by: "op" });
+  assert.ok(events.includes("sync:journal-gone"), "post-commit journal cleanup synced the directory");
+  priv.write = async c => { await write(c); saved = await readFile(journal, "utf8"); };
+  await components.install("agent-link", { release: "overlay-v0.4.15", by: "op" });
+  priv.write = write;
+  await writeFile(journal, saved); // stale journal of a committed install
+  events.length = 0;
+  const unforce = overlays.unforce.bind(overlays);
+  overlays.unforce = async (...a) => { events.push("state-change"); return unforce(...a); };
+  await components.remove("agent-link");
+  overlays.unforce = unforce;
+  const gone = events.indexOf("sync:journal-gone"), change = events.indexOf("state-change");
+  assert.ok(gone >= 0 && gone < change, `journal deletion synced before removal changes state (${events.join(",")})`);
+});
+
+test("an unsynced journal deletion blocks later state changes until it is durable; rollback deletions are synced", async t => {
+  const body = await archive(t);
+  const home = await mkdtemp(path.join(os.tmpdir(), "components-")); t.after(() => rm(home, { recursive: true, force: true }));
+  const overlaySyncs: string[] = [];
+  const overlays = new ConfigOverlays(home, () => ({}), undefined, () => true, async dir => { overlaySyncs.push(path.relative(home, dir)); });
+  let failSync = false;
+  const components = new Components(home, () => ({}), { fetch: fetcher(body), overlays, log: () => {},
+    // Fails only the sync after the journal deletion (record and journal writes still sync fine).
+    syncDir: async dir => { if (failSync && dir === path.join(home, "sudo") && !(await readFile(path.join(home, "sudo", "components.journal.json")).then(() => true, () => false))) throw Error("EIO"); } });
+  failSync = true; // post-commit journal deletion cannot be synced
+  await components.install("agent-link", { release: "overlay-v0.4.15", by: "op" });
+  await assert.rejects(components.remove("agent-link"), /EIO/, "removal refused while the deletion is not durable");
+  assert.equal((await components.status()).length, 1);
+  failSync = false;
+  assert.equal(await components.remove("agent-link"), true, "once synced, removal proceeds");
+  // Rollback of a file that had no overlay values: its deletion is synced.
+  overlaySyncs.length = 0;
+  await overlays.restore(FILE, { grant: undefined, values: undefined });
+  assert.ok(overlaySyncs.includes("config-overlays/values"), "values directory synced after the rollback deletion");
+});
+
+test("a published but unsynced record keeps its journal until the record is durable", async t => {
+  const body = await archive(t);
+  const { home, overlays } = await setup(t);
+  const sudoDir = path.join(home, "sudo"), journal = path.join(sudoDir, "components.journal.json");
+  let failSync = false;
+  const components = new Components(home, () => ({}), { fetch: fetcher(body), overlays, log: () => {},
+    syncDir: async dir => { if (failSync && dir === sudoDir) throw Error("EIO"); } });
+  const priv = components as unknown as { write: (c: unknown) => Promise<void> };
+  const write = priv.write.bind(components);
+  // Record renamed into place, then its directory sync fails (and keeps failing for now).
+  priv.write = async c => { await write(c); failSync = true; throw Error("fsync failed"); };
+  await assert.rejects(components.install("agent-link", { release: "overlay-v0.4.15", relay: "https://webui.example", by: "op" }), /not yet durable/);
+  priv.write = write;
+  await readFile(journal); // kept: a power loss could still restore the old record
+  assert.deepEqual(await components.startupPlugins([]), [], "settlement fails closed while the record is not durable");
+  await readFile(journal);
+  (overlays as unknown as { forcedSuspended: boolean }).forcedSuspended = false;
+  // Confirmation settles the journal before touching the record: still not durable, so it changes nothing.
+  const recordBefore = await readFile(path.join(sudoDir, "components.json"), "utf8");
+  await assert.rejects(components.confirmStartup(), /EIO/);
+  assert.equal(await readFile(path.join(sudoDir, "components.json"), "utf8"), recordBefore, "record unchanged while the journal is unresolved");
+  failSync = false;
+  assert.equal((await components.startupPlugins([])).length, 3, "durable now: committed, journal discarded");
+  await assert.rejects(readFile(journal), /ENOENT/);
+});
+
+test("an unverifiable record is never treated as absent by state changes", async t => {
+  const body = await archive(t);
+  const { home, overlays } = await setup(t);
+  const components = new Components(home, () => ({}), { fetch: fetcher(body), overlays, log: () => {} });
+  await components.install("agent-link", { release: "overlay-v0.4.15", relay: "https://webui.example", by: "op" });
+  const record = path.join(home, "sudo", "components.json");
+  const good = await readFile(record, "utf8");
+  await writeFile(record, good.replace(/"mac": "[^"]+"/, '"mac": "x"'));
+  await assert.rejects(components.install("agent-link", { release: "overlay-v0.4.15", by: "op" }), /signature invalid/);
+  assert.equal(await readFile(record, "utf8"), good.replace(/"mac": "[^"]+"/, '"mac": "x"'), "record not overwritten");
+  assert.deepEqual(await components.startupPlugins([]), []);
+  assert.ok((await overlays.forcedKeys())[FILE]?.length, "its forced releases are not withdrawn as orphans");
+  const forcedBefore = await overlays.forcedKeys();
+  await assert.rejects(components.remove("agent-link"), /signature invalid/);
+  assert.deepEqual(await overlays.forcedKeys(), forcedBefore, "removal changes nothing under an unverifiable record");
+  (overlays as unknown as { forcedSuspended: boolean }).forcedSuspended = false;
+  await writeFile(record, good);
+});
+
+test("an unsupported directory fsync refuses the install instead of reporting durability", async t => {
+  const body = await archive(t);
+  const home = await mkdtemp(path.join(os.tmpdir(), "components-")); t.after(() => rm(home, { recursive: true, force: true }));
+  const file = path.join(home, "..", `${path.basename(home)}.tgz`); await writeFile(file, body); t.after(() => rm(file, { force: true }));
+  const out = execFileSync(process.execPath, ["--import", "tsx", path.join(import.meta.dirname, "fixtures", "components-dirsync-einval.ts"), home, file], { encoding: "utf8" });
+  assert.match(out, /RESULT refused .*EINVAL/);
+  assert.match(out, /STATUS 0/);
+});
+
+test("an overlay update concurrent with a failing install is not lost by its rollback", async t => {
+  const body = await archive(t);
+  const { home, overlays } = await setup(t, { policy: { [FILE]: ["relays", "shareStandalone"] } });
+  await overlays.allow(FILE, ["relays", "shareStandalone"], "op");
+  const components = new Components(home, () => ({}), { fetch: fetcher(body), overlays, log: () => {} });
+  const priv = components as unknown as { write: (c: unknown) => Promise<void> };
+  // While the install runs (after its snapshot), the agent updates the same overlay; then the commit fails.
+  let reached!: () => void; const atCommit = new Promise<void>(r => { reached = r; });
+  priv.write = async () => { reached(); await new Promise(r => setTimeout(r, 30)); throw Error("disk full"); };
+  const install = components.install("agent-link", { release: "overlay-v0.4.15", relay: "https://webui.example", by: "op" });
+  await atCommit;
+  const concurrent = overlays.set(FILE, { shareStandalone: false }); // outside the install's context
+  await assert.rejects(install, /disk full/);
+  await concurrent;
+  const values = JSON.parse(await readFile(path.join(home, "config-overlays", "values", FILE), "utf8"));
+  assert.equal(values.shareStandalone, false, "acknowledged concurrent update survives the rollback");
+  assert.equal(values.relays, undefined, "the install's own change is rolled back");
+});
+
+test("while an install journal is unsettled, overlay updates settle it first or are refused", async t => {
+  const body = await archive(t);
+  const { home, overlays } = await setup(t, { policy: { [FILE]: ["relays", "shareStandalone"] } });
+  await overlays.allow(FILE, ["relays", "shareStandalone"], "op");
+  const sudoDir = path.join(home, "sudo"), journal = path.join(sudoDir, "components.journal.json");
+  let failSync = false;
+  const components = new Components(home, () => ({}), { fetch: fetcher(body), overlays, log: () => {},
+    syncDir: async dir => { if (failSync && dir === sudoDir) throw Error("EIO"); } });
+  const priv = components as unknown as { write: (c: unknown) => Promise<void> };
+  // The commit fails and the rollback's journal removal cannot be made durable: the journal stays open.
+  priv.write = async () => { failSync = true; throw Error("disk full"); };
+  await assert.rejects(components.install("agent-link", { release: "overlay-v0.4.15", relay: "https://webui.example", by: "op" }), /disk full/);
+  await assert.rejects(overlays.set(FILE, { shareStandalone: false }), /EIO/, "refused while the journal cannot be settled");
+  failSync = false;
+  await overlays.set(FILE, { shareStandalone: false }); // settles first, then applies
+  await assert.rejects(readFile(journal), /ENOENT/);
+  // A later recovery has nothing left to replay over the acknowledged update.
+  await components.startupPlugins([]);
+  const values = JSON.parse(await readFile(path.join(home, "config-overlays", "values", FILE), "utf8"));
+  assert.equal(values.shareStandalone, false);
+});
+
+test("recovery decides and replays under the overlay hold: a concurrent update is never overwritten", async t => {
+  const body = await archive(t);
+  const { home, overlays } = await setup(t, { policy: { [FILE]: ["relays", "shareStandalone"] } });
+  await overlays.allow(FILE, ["relays", "shareStandalone"], "op");
+  const components = new Components(home, () => ({}), { fetch: fetcher(body), overlays, log: () => {} });
+  const priv = components as unknown as { write: (c: unknown) => Promise<void>; dropJournal: () => Promise<void> };
+  // Leave an open journal behind (crash after the configuration step).
+  const drop = priv.dropJournal.bind(components), write = priv.write.bind(components);
+  priv.write = async () => { throw Error("crash"); };
+  priv.dropJournal = async () => { throw Error("crash"); };
+  await assert.rejects(components.install("agent-link", { release: "overlay-v0.4.15", relay: "https://webui.example", by: "op" }), /crash/);
+  priv.write = write; priv.dropJournal = drop;
+  // Recovery (via remove) and an agent update race; whichever settles first, the update survives.
+  const recovery = components.remove("agent-link").catch(() => false);
+  const update = overlays.set(FILE, { shareStandalone: false });
+  await Promise.all([recovery, update]);
+  const values = JSON.parse(await readFile(path.join(home, "config-overlays", "values", FILE), "utf8"));
+  assert.equal(values.shareStandalone, false, "acknowledged update survives");
+  await assert.rejects(readFile(path.join(home, "sudo", "components.journal.json")), /ENOENT/);
+});
+
+test("removal commits the record before withdrawing its releases; either failure is recoverable", async t => {
+  const body = await archive(t);
+  const { home, overlays } = await setup(t);
+  const components = new Components(home, () => ({}), { fetch: fetcher(body), overlays, log: () => {} });
+  await components.install("agent-link", { release: "overlay-v0.4.15", relay: "https://webui.example", by: "op" });
+  const priv = components as unknown as { write: (c: unknown) => Promise<void> };
+  const write = priv.write.bind(components);
+  // Record write fails: nothing changed (component recorded, its releases intact).
+  const forced = await overlays.forcedKeys();
+  priv.write = async () => { throw Error("disk full"); };
+  await assert.rejects(components.remove("agent-link"), /disk full/);
+  priv.write = write;
+  assert.equal((await components.status()).length, 1);
+  assert.deepEqual(await overlays.forcedKeys(), forced, "releases kept while the component stays recorded");
+  // Crash right after the commit point (releases not yet withdrawn): the next start withdraws them.
+  priv.write = async c => { await write(c); throw Error("crash"); };
+  const unforce = overlays.unforce.bind(overlays);
+  (overlays as unknown as { unforce: unknown }).unforce = async () => { throw Error("crash"); };
+  await assert.rejects(components.remove("agent-link"), /could not be withdrawn yet/);
+  priv.write = write; (overlays as unknown as { unforce: unknown }).unforce = unforce;
+  assert.equal((await components.status()).length, 0, "committed: removed");
+  (overlays as unknown as { forcedSuspended: boolean }).forcedSuspended = false;
+  assert.deepEqual(await components.startupPlugins([]), []);
+  assert.deepEqual(await overlays.forcedKeys(), {}, "orphaned releases withdrawn at start");
+});
+
+test("an uncertain removal is made durable before a retry withdraws; a failed start record fails closed", async t => {
+  const body = await archive(t);
+  const { home, overlays } = await setup(t);
+  const sudoDir = path.join(home, "sudo");
+  let failSync = false;
+  const components = new Components(home, () => ({}), { fetch: fetcher(body), overlays, log: () => {},
+    syncDir: async dir => { if (failSync && dir === sudoDir) throw Error("EIO"); } });
+  await components.install("agent-link", { release: "overlay-v0.4.15", relay: "https://webui.example", by: "op" });
+  const forced = await overlays.forcedKeys();
+  // Removal record renamed into place, its directory sync fails (and keeps failing).
+  failSync = true;
+  await assert.rejects(components.remove("agent-link"), /EIO/);
+  await assert.rejects(components.remove("agent-link"), /EIO/, "retry refused while the removal is not durable");
+  assert.deepEqual(await overlays.forcedKeys(), forced, "nothing withdrawn before the removal is durable");
+  failSync = false;
+  (overlays as unknown as { forcedSuspended: boolean }).forcedSuspended = false;
+  assert.equal(await components.remove("agent-link"), true);
+  assert.deepEqual(await overlays.forcedKeys(), {});
+  // Start record cannot be written: no component loads and forced releases are suspended.
+  await components.install("agent-link", { release: "overlay-v0.4.15", relay: "https://webui.example", by: "op" });
+  const priv = components as unknown as { write: (c: unknown) => Promise<void> };
+  const write = priv.write.bind(components);
+  priv.write = async () => { throw Error("disk full"); };
+  assert.deepEqual(await components.startupPlugins([]), []);
+  priv.write = write;
+  assert.equal((overlays as unknown as { forcedSuspended: boolean }).forcedSuspended, true);
 });
 
 test("untrusted sources and unknown components are refused", async t => {

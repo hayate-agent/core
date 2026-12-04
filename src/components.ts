@@ -1,9 +1,9 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
-import { mkdirDurable, writeFileDurable } from "./durable.js";
+import { mkdirDurable, syncDirStrict, writeFileDurable } from "./durable.js";
 import type { ConfigOverlays } from "./config-overlays.js";
 
 /**
@@ -64,6 +64,8 @@ interface InstalledComponent {
   plugins: string[]; files: Record<string, string>; by: string; at: string;
   /** Starts not yet confirmed (any state); disabled at MAX_ATTEMPTS. */
   attempts: number; state: "pending" | "active" | "disabled";
+  /** Install transaction id: a journal with this id belongs to a committed install. */
+  tx: string;
 }
 interface Record_ { version: 1; components: Record<string, InstalledComponent>; mac?: string }
 
@@ -103,16 +105,25 @@ export class Components {
   readonly dir: string;
   private readonly recordFile: string;
   private readonly keyFile: string;
+  /** Pre-install configuration snapshots; present only while an install transaction is open. */
+  private readonly journalFile: string;
   private queue: Promise<unknown> = Promise.resolve();
   constructor(readonly home: string, private readonly policy: () => ComponentPolicy, private readonly opts: {
-    fetch?: typeof fetch; now?: () => Date; overlays?: ConfigOverlays; log?: (m: string) => void;
+    fetch?: typeof fetch; now?: () => Date; overlays?: ConfigOverlays; log?: (m: string) => void; syncDir?: (dir: string) => Promise<void>;
   } = {}) {
     this.dir = path.join(home, "components");
     this.recordFile = path.join(home, "sudo", "components.json");
+    this.journalFile = path.join(home, "sudo", "components.journal.json");
+    // Any other overlay mutation first settles an open install journal (rollback or discard), so a
+    // later rollback can never overwrite an update acknowledged meanwhile; unsettleable: refused.
+    opts.overlays?.setSettlement(() => this.recoverJournal());
     this.keyFile = path.join(home, "sudo", "components.key");
   }
   get enabled(): boolean { return this.policy().enabled !== false; }
   get sources(): string[] { return this.policy().sources ?? DEFAULT_COMPONENT_SOURCES; }
+  /** Directory fsync (injectable for fault tests). */
+  /** Transaction boundaries need a real directory fsync: an unsupported one is an error, never success. */
+  private syncDirectory(dir: string): Promise<void> { return (this.opts.syncDir ?? syncDirStrict)(dir); }
   private serial<T>(work: () => Promise<T>): Promise<T> { const run = this.queue.catch(() => {}).then(work); this.queue = run; return run; }
   private log(m: string) { (this.opts.log ?? (x => console.error(`[components] ${x}`)))(m); }
 
@@ -137,27 +148,101 @@ export class Components {
   private sign(key: Buffer, components: Record_["components"]): string {
     const canonical = JSON.stringify(Object.keys(components).sort().map(name => {
       const c = components[name]!;
-      return [name, c.release, c.source, c.sha256, c.dir, c.plugins, Object.keys(c.files).sort().map(f => [f, c.files[f]]), c.by, c.at, c.attempts, c.state];
+      return [name, c.release, c.source, c.sha256, c.dir, c.plugins, Object.keys(c.files).sort().map(f => [f, c.files[f]]), c.by, c.at, c.attempts, c.state, c.tx];
     }));
     return createHmac("sha256", key).update(`hayate-components\0${canonical}`).digest("base64url");
   }
   /** Verified record; a tampered or unsigned record installs nothing. */
   private async read(): Promise<Record_["components"]> {
+    try { return await this.readStrict(); }
+    catch (error) {
+      if (!(error instanceof Unverifiable)) throw error;
+      this.log(`${error.message}; no components loaded`);
+      return {};
+    }
+  }
+  /**
+   * Verified record; `{}` only when there is none. A present but unverifiable record (malformed,
+   * bad signature, unusable key) throws `Unverifiable`: transaction decisions never read it as absent.
+   */
+  private async readStrict(): Promise<Record_["components"]> {
     let text: string;
     try { text = await readFile(this.recordFile, "utf8"); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return {}; throw error; }
     const key = await this.key(false).catch(() => undefined);
-    if (!key) return {};
+    if (!key) throw new Unverifiable("component record present but its key is unusable");
     let parsed: Record_;
-    try { parsed = JSON.parse(text); } catch { return {}; }
-    if (parsed?.version !== 1 || !parsed.components || typeof parsed.components !== "object" || typeof parsed.mac !== "string") return {};
+    try { parsed = JSON.parse(text); } catch { throw new Unverifiable("component record unparseable"); }
+    if (parsed?.version !== 1 || !parsed.components || typeof parsed.components !== "object" || Array.isArray(parsed.components) || typeof parsed.mac !== "string" ||
+      !Object.entries(parsed.components).every(([name, c]) => wellFormed(name, c))) throw new Unverifiable("component record malformed");
     const expected = Buffer.from(this.sign(key, parsed.components)), actual = Buffer.from(parsed.mac);
-    if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) { this.log("component record signature invalid; no components loaded"); return {}; }
+    if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) throw new Unverifiable("component record signature invalid");
     return parsed.components;
   }
   private async write(components: Record_["components"]): Promise<void> {
     const key = await this.key(true);
-    await writeFileDurable(this.recordFile, JSON.stringify({ version: 1, components, mac: this.sign(key!, components) }, null, 2) + "\n", 0o600);
+    // Unsettled until written durably: a failed write may be visible but not durable; every later
+    // state change first makes the visible record durable (settleJournal) before acting on it.
+    this.recordUnsynced = true;
+    await writeFileDurable(this.recordFile, JSON.stringify({ version: 1, components, mac: this.sign(key!, components) }, null, 2) + "\n", 0o600, undefined, dir => this.syncDirectory(dir));
+    this.recordUnsynced = false;
+  }
+  private recordUnsynced = false;
+
+  private async writeJournal(tx: string, states: Map<string, Snapshot>): Promise<void> {
+    const key = await this.key(true), body = JSON.stringify({ tx, states: [...states] });
+    const mac = createHmac("sha256", key!).update(`hayate-components-journal\0${body}`).digest("base64url");
+    await writeFileDurable(this.journalFile, JSON.stringify({ version: 1, body, mac }) + "\n", 0o600, undefined, dir => this.syncDirectory(dir));
+  }
+  /**
+   * Durable journal removal: the deletion survives power loss before any later state change (a
+   * resurrected journal of a committed install would otherwise restore its pre-install snapshot).
+   */
+  private async dropJournal(): Promise<void> {
+    // Unsettled until the directory sync succeeded: recovery retries it before any state change.
+    this.journalUnsynced = true;
+    await rm(this.journalFile, { force: true });
+    await this.syncDirectory(path.dirname(this.journalFile));
+    this.journalUnsynced = false;
+  }
+  private journalUnsynced = false;
+  /**
+   * Rolls back an install interrupted between its configuration step and its record (crash, failed
+   * rollback): restores the journaled configuration. Throws when that is not possible (fail closed).
+   */
+  private recoverJournal(): Promise<void> {
+    // Read, decision, restore and durable removal under one overlay hold: a concurrent settlement
+    // cannot remove the journal and apply an update between this decision and its replay.
+    return this.opts.overlays ? this.opts.overlays.transaction(() => this.settleJournal()) : this.settleJournal();
+  }
+  private async settleJournal(): Promise<void> {
+    // A deletion not yet durable could be undone by power loss: settle it first (throws: fail closed).
+    if (this.journalUnsynced) { await this.syncDirectory(path.dirname(this.journalFile)); this.journalUnsynced = false; }
+    // Same for a record write that failed after becoming visible (e.g. its directory sync failed).
+    if (this.recordUnsynced) { await this.syncDirectory(path.dirname(this.recordFile)); this.recordUnsynced = false; }
+    let text: string;
+    try { text = await readFile(this.journalFile, "utf8"); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
+    const key = await this.key(false);
+    const parsed = JSON.parse(text) as { version?: number; body?: string; mac?: string };
+    if (!key || parsed.version !== 1 || typeof parsed.body !== "string" || typeof parsed.mac !== "string") throw Error("invalid component journal");
+    const expected = Buffer.from(createHmac("sha256", key).update(`hayate-components-journal\0${parsed.body}`).digest("base64url")), actual = Buffer.from(parsed.mac);
+    if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) throw Error("component journal signature invalid");
+    const journal = JSON.parse(parsed.body) as { tx: string; states: [string, Snapshot][] };
+    // Committed (the record carries this transaction): the configuration belongs to it; only the journal is stale.
+    // Strict: an unverifiable record decides nothing (throws: fail closed, journal kept).
+    if (Object.values(await this.readStrict()).some(c => c.tx === journal.tx)) {
+      // The record may be visible but not yet durable (its directory sync failed): make it durable
+      // before discarding the journal that could otherwise roll its configuration back (throws: kept).
+      await this.syncDirectory(path.dirname(this.recordFile));
+      await this.dropJournal(); return;
+    }
+    if (!this.opts.overlays) throw Error("Configuration overlays unavailable");
+    const overlays = this.opts.overlays;
+    // Inside the caller's hold; after a failure every later mutation settles this journal first.
+    for (const [file, state] of journal.states) await overlays.restore(file, state);
+    this.log("rolled back the configuration of an interrupted component install");
+    await this.dropJournal();
   }
 
   async status(): Promise<{ name: string; release: string; sha256: string; state: string; plugins: string[] }[]> {
@@ -201,34 +286,52 @@ export class Components {
       if (options.sha256 && digest !== options.sha256) throw Error("Component archive integrity mismatch (sha256)");
       const files = untar(archive);
       for (const plugin of entry.plugins) if (!files.has(plugin)) throw Error(`Release ${release} lacks ${plugin}`);
-      const dirName = `${release}-${digest.slice(0, 12)}`;
-      const target = path.join(this.dir, dirName), stage = `${target}.stage-${randomBytes(4).toString("hex")}`;
-      await mkdir(this.dir, { recursive: true, mode: 0o700 });
-      await rm(stage, { recursive: true, force: true });
+      // An open journal from an earlier interrupted install is rolled back first; otherwise its
+      // snapshot (the true previous state) would be overwritten by the interrupted state.
+      await this.recoverJournal();
       const hashes: Record<string, string> = {};
-      for (const [file, body] of files) {
-        await mkdir(path.dirname(path.join(stage, file)), { recursive: true, mode: 0o700 });
-        await writeFile(path.join(stage, file), body, { mode: 0o600, flag: "wx" });
-        hashes[file] = sha(body);
-      }
-      // The directory name carries the archive digest: an existing, intact directory already holds
-      // these exact bytes (e.g. the active install being reinstalled) and is never replaced.
-      const reused = await this.verify({ dir: dirName, files: hashes } as InstalledComponent);
-      // A damaged directory of the same name is moved aside (not deleted) until the new record is
-      // committed, so a failure restores exactly the previous state.
-      let created = false, aside: string | undefined;
-      if (reused) await rm(stage, { recursive: true, force: true });
-      else {
-        aside = `${target}.previous-${randomBytes(4).toString("hex")}`;
-        try { await rename(target, aside); }
-        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; aside = undefined; }
-        await rename(stage, target); created = true;
+      for (const [file, body] of files) hashes[file] = sha(body);
+      const tx = randomBytes(12).toString("base64url");
+      // Existing directories are never modified before the commit. The installed directory of the
+      // same archive is reused when intact; otherwise a fresh, uniquely named directory is created.
+      const recorded = (await this.readStrict())[name];
+      const reusable = recorded && recorded.sha256 === digest && await this.verify({ ...recorded, files: hashes });
+      const dirName = reusable ? recorded.dir : `${release}-${digest.slice(0, 12)}-${randomBytes(4).toString("hex")}`;
+      const target = path.join(this.dir, dirName);
+      let created = false;
+      if (!reusable) {
+        const stage = `${target}.stage`;
+        await mkdirDurable(this.dir);
+        try {
+          // Crash-durable before the record can reference it: every file and directory is synced,
+          // then the stage is published by rename and its parent synced.
+          const dirs = new Set<string>([stage]);
+          for (const [file, body] of files) {
+            const dir = path.dirname(path.join(stage, file));
+            await mkdir(dir, { recursive: true, mode: 0o700 });
+            for (let d = dir; d.startsWith(stage); d = path.dirname(d)) dirs.add(d);
+            const h = await open(path.join(stage, file), "wx", 0o600);
+            try { await h.writeFile(body); await h.sync(); } finally { await h.close(); }
+          }
+          for (const dir of [...dirs].sort((a, b) => b.length - a.length)) await this.syncDirectory(dir);
+          await rename(stage, target);
+          await this.syncDirectory(this.dir);
+        } catch (error) { await rm(stage, { recursive: true, force: true }).catch(() => {}); throw error; }
+        created = true;
       }
       // Configuration the component needs: never touch an installation file; create a forced
       // overlay for released keys and, without an installation file, the component defaults.
-      // A failure before the record is written withdraws the releases of a first install again,
-      // so no forced release can exist without a component that `/component remove` can withdraw.
-      const previouslyInstalled = !!(await this.read())[name];
+      // Transactional: snapshots are journaled durably before the first change; the signed record
+      // carrying `tx` is the commit point. Before it, a failure restores the snapshots exactly and a
+      // crash is rolled back at the next start.
+      const configFiles = Object.keys(entry.configs ?? {});
+      if (configFiles.length && !this.opts.overlays) throw Error("Configuration overlays unavailable");
+      // Snapshot to commit/rollback holds the overlay queue: no concurrent overlay update can be lost.
+      const transact = <T>(work: () => Promise<T>) => this.opts.overlays ? this.opts.overlays.transaction(work) : work();
+      return transact(async () => {
+      const before = new Map<string, Snapshot>();
+      for (const file of configFiles) before.set(file, await this.opts.overlays!.snapshot(file));
+      if (before.size) await this.writeJournal(tx, before);
       let previous: InstalledComponent | undefined, installed!: InstalledComponent;
       try {
       for (const [file, config] of Object.entries(entry.configs ?? {})) {
@@ -245,25 +348,53 @@ export class Components {
         }
         if (Object.keys(values).length) await this.opts.overlays.set(file, values);
       }
-      const components = await this.read();
+      const components = await this.readStrict();
       installed = { name, release, source, sha256: digest, dir: dirName, plugins: entry.plugins, files: hashes,
-        by: options.by, at: (this.opts.now ?? (() => new Date()))().toISOString(), attempts: 0, state: "pending" };
+        by: options.by, at: (this.opts.now ?? (() => new Date()))().toISOString(), attempts: 0, state: "pending", tx };
       previous = components[name];
       components[name] = installed;
-      await this.write(components);
-      } catch (error) {
-        if (!previouslyInstalled) await this.withdrawConfig(name).catch(() => {});
-        // Only a directory this run created; a reused one may be the active installation.
-        if (created) {
-          await rm(target, { recursive: true, force: true }).catch(() => {});
-          if (aside) await rename(aside, target).catch(() => {});
+      try { await this.write(components); } // commit point
+      catch (error) {
+        // Publication is uncertain (e.g. renamed into place, then the directory sync failed): the
+        // record on disk decides. Carrying this transaction means committed: never roll back.
+        let onDisk: Record_["components"];
+        try { onDisk = await this.readStrict(); }
+        catch (readError) {
+          // Unknown outcome: neither commit nor roll back. Keep directory, configuration and journal
+          // (the next start decides from the record) and stop applying forced releases meanwhile.
+          this.opts.overlays?.suspendForced();
+          throw new UncertainInstall(`Component ${name} install outcome unknown (${error instanceof Error ? error.message : error}; record unreadable: ${readError instanceof Error ? readError.message : readError}); restart to settle it`);
         }
+        if (!Object.values(onDisk).some(c => c.tx === tx)) throw error;
+        // Visible, but durable only after its directory sync: until then the journal stays.
+        try { await this.syncDirectory(path.dirname(this.recordFile)); }
+        catch (syncError) {
+          this.opts.overlays?.suspendForced();
+          throw new UncertainInstall(`Component ${name} install not yet durable (${syncError instanceof Error ? syncError.message : syncError}); restart to settle it`);
+        }
+        this.log(`component record of ${name} published despite a write error: ${error instanceof Error ? error.message : error}`);
+      }
+      } catch (error) {
+        if (error instanceof UncertainInstall) throw error;
+        let restored = true;
+        for (const [file, state] of before) await this.opts.overlays!.restore(file, state).catch(e => {
+          restored = false;
+          this.log(`restoring ${file} after a failed install of ${name} failed: ${e instanceof Error ? e.message : e}`);
+        });
+        // Fail closed: if the previous configuration could not be restored, no forced release applies
+        // in this process; the journal stays and the next start rolls back again.
+        if (!restored) this.opts.overlays!.suspendForced();
+        else await this.dropJournal().catch(() => {});
+        // Only the fresh directory of this run; existing ones were never touched.
+        if (created) await rm(target, { recursive: true, force: true }).catch(() => {});
         throw error;
       }
-      if (aside) await rm(aside, { recursive: true, force: true }).catch(() => {});
+      // Committed: cleanup failures never roll back (a stale journal of a committed tx is just removed later).
+      await this.dropJournal().catch(e => this.log(`component journal cleanup failed: ${e instanceof Error ? e.message : e}`));
       const replaced = previous;
       if (replaced && replaced.dir !== dirName) await rm(path.join(this.dir, replaced.dir), { recursive: true, force: true }).catch(() => {});
       return installed;
+      });
     });
   }
 
@@ -279,14 +410,32 @@ export class Components {
    */
   remove(name: string): Promise<boolean> {
     return this.serial(async () => {
+      // Settle an open journal first: a stale journal must never restore releases after a removal.
+      await this.recoverJournal();
+      // Verify the record before any change: an unverifiable record changes nothing (throws).
+      const components = await this.readStrict();
       const forced = (await this.opts.overlays?.forcedKeys() ?? {});
       const hadForced = Object.keys(COMPONENT_CATALOG[name]?.configs ?? {}).some(file => forced[file]?.length);
-      await this.withdrawConfig(name);
-      const components = await this.read();
       const previous = components[name];
-      if (!previous) return hadForced;
+      // Not recorded: only orphaned releases to withdraw.
+      if (!previous) { await this.withdrawConfig(name); return hadForced; }
+      // Commit point first: the durable record without the component. A crash or failure after it
+      // leaves only orphaned releases, which startup reconciliation withdraws; before it, nothing changed.
       delete components[name];
-      await this.write(components);
+      try { await this.write(components); }
+      catch (error) {
+        let onDisk: Record_["components"];
+        try { onDisk = await this.readStrict(); }
+        catch { this.opts.overlays?.suspendForced(); throw error; } // undecided: fail closed
+        if (onDisk[name]) throw error; // not committed: nothing changed
+        try { await this.syncDirectory(path.dirname(this.recordFile)); } // visible: durable before acting on it
+        catch (syncError) { this.opts.overlays?.suspendForced(); throw syncError; }
+      }
+      await this.withdrawConfig(name).catch(error => {
+        // Removed; the releases are withdrawn at the latest by the next start's reconciliation.
+        this.opts.overlays?.suspendForced();
+        throw new Error(`Component ${name} removed, but its configuration releases could not be withdrawn yet (${error instanceof Error ? error.message : error}); they are withdrawn at the next start`);
+      });
       await rm(path.join(this.dir, previous.dir), { recursive: true, force: true }).catch(() => {});
       return true;
     });
@@ -294,7 +443,7 @@ export class Components {
 
   private async verify(c: InstalledComponent): Promise<boolean> {
     const root = path.join(this.dir, c.dir);
-    if (!/^overlay-v\d+\.\d+\.\d+-[a-f0-9]{12}$/.test(c.dir)) return false;
+    if (!/^overlay-v\d+\.\d+\.\d+-[a-f0-9]{12}(-[a-f0-9]{8})?$/.test(c.dir)) return false;
     for (const [file, digest] of Object.entries(c.files)) {
       try {
         const h = await open(path.join(root, file), constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -309,10 +458,34 @@ export class Components {
    * Entry points to load after the installation's own plugins. An entry already configured by the
    * installation (same `<dir>/<file>` suffix) is skipped: it would register the same services twice.
    */
+  /**
+   * Forced configuration releases exist only together with a recorded component. Releases left by a
+   * crash or a failed rollback between the two writes (or under a tampered record) are withdrawn.
+   */
+  private async reconcile(components: Record_["components"]): Promise<void> {
+    const forced = await this.opts.overlays?.forcedKeys();
+    if (!forced) return;
+    for (const [name, entry] of Object.entries(COMPONENT_CATALOG)) {
+      if (components[name] || !Object.keys(entry.configs ?? {}).some(file => forced[file]?.length)) continue;
+      this.log(`withdrawing configuration releases of ${name}: no installed component owns them`);
+      await this.withdrawConfig(name);
+    }
+  }
+
   startupPlugins(configured: readonly string[]): Promise<string[]> {
     return this.serial(async () => {
+      // Fail closed: if the record cannot be read or orphaned releases cannot be withdrawn, no
+      // forced release applies in this process (and no component loads).
+      // Fail closed: unresolved recovery loads no component and applies no forced release. The
+      // journal is settled before the record is read, so loading and reconciliation see its outcome.
+      let components: Record_["components"];
+      try { await this.recoverJournal(); components = await this.readStrict(); await this.reconcile(components); }
+      catch (e) {
+        this.opts.overlays?.suspendForced();
+        this.log(`component recovery failed; components not loaded, forced configuration releases suspended: ${e instanceof Error ? e.message : e}`);
+        return [];
+      }
       if (!this.enabled) return [];
-      const components = await this.read();
       const result: string[] = [];
       let changed = false;
       for (const c of Object.values(components)) {
@@ -331,7 +504,15 @@ export class Components {
         c.attempts++; changed = true;
         for (const plugin of entries) result.push(path.join(this.dir, c.dir, plugin));
       }
-      if (changed) await this.write(components);
+      if (changed) {
+        try { await this.write(components); }
+        catch (e) {
+          // The start count could not be recorded durably: load nothing, apply no forced release.
+          this.opts.overlays?.suspendForced();
+          this.log(`component start could not be recorded; components not loaded, forced configuration releases suspended: ${e instanceof Error ? e.message : e}`);
+          return [];
+        }
+      }
       return result;
     });
   }
@@ -339,12 +520,29 @@ export class Components {
   /** After the plugins loaded successfully: pending components are active. */
   confirmStartup(): Promise<void> {
     return this.serial(async () => {
-      const components = await this.read();
+      // Like every record change: settle an open journal first (throws: unconfirmed, fail closed).
+      await this.recoverJournal();
+      const components = await this.readStrict();
       let changed = false;
       for (const c of Object.values(components)) if (c.state !== "disabled" && c.attempts > 0) { c.state = "active"; c.attempts = 0; changed = true; }
       if (changed) await this.write(components);
     });
   }
+}
+
+class UncertainInstall extends Error {}
+class Unverifiable extends Error {}
+
+type Snapshot = Awaited<ReturnType<ConfigOverlays["snapshot"]>>;
+
+function wellFormed(name: string, c: unknown): c is InstalledComponent {
+  if (!c || typeof c !== "object" || Array.isArray(c)) return false;
+  const v = c as Record<string, unknown>;
+  const str = (k: string) => typeof v[k] === "string";
+  return v.name === name && ["release", "source", "sha256", "dir", "by", "at", "tx"].every(str) &&
+    Array.isArray(v.plugins) && v.plugins.every(p => typeof p === "string") &&
+    !!v.files && typeof v.files === "object" && !Array.isArray(v.files) && Object.values(v.files).every(h => typeof h === "string") &&
+    Number.isSafeInteger(v.attempts) && ["pending", "active", "disabled"].includes(v.state as string);
 }
 
 /** Reads a response body, aborting as soon as it exceeds `limit` bytes (never buffers more). */
