@@ -1,5 +1,5 @@
 {
-  "contentDigest": "c53711016cbfe255de76984d7e950026f153596826efe12b2b26b8416477f606",
+  "contentDigest": "7b2f2ee240680ddf65c955d557ee1b9d8dce5f2b4c8b542449d2ed5bd7774011",
   "files": [
     {
       "mode": "100644",
@@ -539,7 +539,7 @@
     {
       "mode": "100644",
       "path": "plugins.lock.json",
-      "sha256": "2b486f3dd7851a4c9583f772950b977e6c91a12f7161982e80b7499a07dd7687"
+      "sha256": "c8d86f75b0a03cdc98830abda2a84e03add8674123dbc732f776c383ca3b4c43"
     },
     {
       "mode": "100644",
@@ -744,7 +744,7 @@
     {
       "mode": "100644",
       "path": "src/cli.ts",
-      "sha256": "d8a9e94e3bc0c44fc91fe9dba1671b893346d7d5985059e8b0a4c8c9fb206c74"
+      "sha256": "413e68d17a58acafbb0f63731ceffc990d4ad040f01380f50e16f6fdbe7c0e02"
     },
     {
       "mode": "100644",
@@ -1529,12 +1529,12 @@
     {
       "mode": "100644",
       "path": "src/task-lifecycle-plugin.ts",
-      "sha256": "35f65fb1dcc01b34a4ed5412e060b09895ed3d2254a042d572ab4ddc4a60345b"
+      "sha256": "54ee4abeb43e099cdb7c03dd8789a209e157c50157c10073f417608f000dd759"
     },
     {
       "mode": "100644",
       "path": "src/task-lifecycle-review.ts",
-      "sha256": "ea62907f0a1072c2c0332b3587cee403cff1ae0abe3096fbc0b43750d52c99f0"
+      "sha256": "ea991df57d20b579cf5073e33024b4e0c82c87395d514ded622c48b66a62f388"
     },
     {
       "mode": "100644",
@@ -4469,12 +4469,12 @@
     {
       "mode": "100644",
       "path": "test/task-lifecycle-plugin-regression.test.ts",
-      "sha256": "6c97a5686cee84aeab5ff6577246db7d115dbb75039d5c2d819559ded41c00d6"
+      "sha256": "587a960b063eb1d25e284af5c13fc4348d654319691d18059e9da63e79ab543b"
     },
     {
       "mode": "100644",
       "path": "test/task-lifecycle-review.test.ts",
-      "sha256": "5f36761cb453db62ed66ade26dc6adb9867a0a3ce6b2d632ddc50dc4912fb569"
+      "sha256": "e1f9d4ffc58a9aeba26484107b8b484583eae410955f185bfa116ee2e25b4dd9"
     },
     {
       "mode": "100644",
@@ -5068,7 +5068,7 @@
     }
   ],
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
-  "pluginSHA": "242b12e57a11a00cc9bf983097f6bcf0767faaef",
+  "pluginSHA": "708647043b3a478c42a041719904bb1c34473ef5",
   "schema": 1,
-  "sourceSHA": "9006d0dc07e56e137fc9175623e25dfbbf880507"
+  "sourceSHA": "6ee78816d5f78985ba085b06394e938f2d76bb9c"
 }
