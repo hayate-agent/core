@@ -635,6 +635,7 @@ async function main(argv: string[]): Promise<void> {
     },
     tickMs: config.loop.tickMs,
     busyMode: config.loop.busyMode,
+    idleSessionReleaseMs: config.loop.idleSessionReleaseMs,
     gateways: settings.effective().gateways,
     activity: config.activity,
     log,

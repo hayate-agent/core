@@ -652,6 +652,17 @@ export class PiSession implements RuntimeSession {
   }
 
   private disposing?: Promise<void>;
+  async release(): Promise<void> {
+    if (this.busy || this.prompting || this.disposing) throw Error("Session is active; not released");
+    // Durable first: a failed checkpoint rejects and leaves the live session untouched.
+    await checkpointNativeSession(this.session.sessionManager);
+    await this.checkpoint?.();
+    if (this.busy || this.prompting) throw Error("Session became active; not released");
+    // dispose() always closes the SDK session; a later failure must not leave it reusable.
+    try { await this.dispose(); }
+    catch (error) { throw Object.assign(error instanceof Error ? error : Error(String(error)), { sessionClosed: true }); }
+  }
+
   dispose(): Promise<void> {
     return this.disposing ??= (async () => {
       let timer: NodeJS.Timeout | undefined;

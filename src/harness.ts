@@ -63,6 +63,9 @@ export interface HarnessOptions {
   taskLifecycle?: { enabled: boolean; inactivityMs?: number; retiredSessions?: readonly string[] };
   tickMs: number;
   busyMode: BusyMode;
+  /** Release the live runtime session (model client, MCP/extension processes) of a conversation
+   * idle this long; the durable session is reopened on the next turn. 0 disables. Default 30 min. */
+  idleSessionReleaseMs?: number;
   /** Host selection fence: retained conversations stay durable but inactive until explicitly selected. */
   sessionEnabled?: (key: string) => boolean;
   gateways?: GatewayConfig;
@@ -502,7 +505,9 @@ export class Harness {
     const unfinished = quiescent ? this.pendingInputs() : fallback;
     const cleanup = [...this.sessions.values()].map((s) => {
       s.queue.length = 0;
-      return Promise.resolve().then(() => s.session?.dispose()).catch(() => this.log("session cleanup failed"));
+      // An idle release in progress finishes its durable checkpoint first; only a session
+      // still attached afterwards (release failed or never started) is disposed here.
+      return Promise.resolve(this.releasing.get(s.key)).then(() => s.session?.dispose()).catch(() => this.log("session cleanup failed"));
     });
     let cleanupTimer: NodeJS.Timeout | undefined;
     try {
@@ -556,6 +561,8 @@ export class Harness {
    */
   async maintainIdle(key: string): Promise<"deferred" | "processed"> {
     const s = this.sessions.get(key), maintenance = this.opts.contextMaintenance;
+    const releasing = this.releasing.get(key); if (releasing) await releasing;
+    if (s && !s.session && !s.opening && maintenance && !s.running && !s.current && !s.queue.length) await this.sessionFor(key);
     if (!s?.session || !maintenance || this.paused || this.stopping || this.updateFenced || this.gatewayChanging || this.activeDeliveries ||
         s.running || s.current || s.queue.length || s.unsaved || s.outbox.length) return "deferred";
     this.gatewayChanging = true;
@@ -2002,6 +2009,7 @@ export class Harness {
 
   async resumeSession(key: string, id: string): Promise<void> {
     const s = this.state(key);
+    const releasing = this.releasing.get(key); if (releasing) await releasing;
     if (s.running || s.opening || s.queue.length) throw new Error("Session has active or queued work");
     if (s.session?.status().sessionId === id) return;
     const previous = s.session;
@@ -2011,20 +2019,64 @@ export class Harness {
       return this.runtime.open(key, { sessionId: id });
     })();
     s.opening = opening;
-    try { s.session = await opening; }
+    try { s.session = await opening; this.releasedIds.delete(key); }
     finally { if (s.opening === opening) s.opening = undefined; }
+  }
+
+  private readonly releasing = new Map<string, Promise<void>>();
+  /** Exact identity of an idle-released session: the next use reopens THIS conversation,
+   * never "the most recent" one (an explicitly resumed older session stays selected). */
+  private readonly releasedIds = new Map<string, string>();
+  /** Idle conversations keep no live runtime: every open SDK session holds its model client and
+   * one process per configured stdio MCP server. Durable history stays; the next use reopens. */
+  private releaseIdleSessions(at: number): void {
+    const idleMs = this.opts.idleSessionReleaseMs ?? 30 * 60_000;
+    if (!idleMs || this.stopping || this.halting) return;
+    let released = 0;
+    for (const s of this.sessions.values()) {
+      const session = s.session;
+      if (!session?.release || s.opening || this.releasing.has(s.key) || s.running || s.current || s.prompting || s.queue.length || s.outbox.length ||
+          s.unsaved || s.steered?.length || s.resetPending || session.busy || at - s.lastActivity < idleMs ||
+          /^(console:|local-)/.test(s.key) || this.turnAbort.has(s.key) || this.pendingWorkUnknown(s.key)) continue;
+      // The session stays attached until it is durably checkpointed and closed; a failed
+      // checkpoint keeps it live (nothing lost) and the next idle tick retries.
+      const sessionId = session.status().sessionId;
+      const release = Promise.resolve().then(() => session.release!())
+        .then(() => { if (s.session === session) { s.session = undefined; this.releasedIds.set(s.key, sessionId); } })
+        .catch(error => {
+          // Closed during shutdown (after its durable checkpoint): never reuse a closed session.
+          if ((error as { sessionClosed?: boolean })?.sessionClosed && s.session === session) { s.session = undefined; this.releasedIds.set(s.key, sessionId); }
+          this.log(`idle session release ${(error as { sessionClosed?: boolean })?.sessionClosed ? "closed with error" : "deferred"}: ${error instanceof Error ? error.message : error}`);
+        })
+        .finally(() => this.releasing.delete(s.key));
+      this.releasing.set(s.key, release);
+      released++;
+    }
+    if (released) this.log(`released ${released} idle runtime sessions`);
+  }
+
+  /** Fail safe: any doubt about delegated work keeps the live session. */
+  private pendingWorkUnknown(key: string): boolean {
+    try { return this.hasPendingDependency(key); } catch { return true; }
   }
 
   async sessionFor(key: string, fresh = false): Promise<RuntimeSession> {
     const s = this.state(key);
+    // A reopen waits for the checkpoint of a release in progress, never races it.
+    const releasing = this.releasing.get(key);
+    if (releasing) await releasing;
+    s.lastActivity = Math.max(s.lastActivity, this.now());
+    if (fresh) this.releasedIds.delete(key);
     if (fresh && s.session) {
       await s.session.dispose();
       s.session = undefined;
     }
     if (s.session) return s.session;
-    s.opening ??= this.runtime.open(key, { fresh });
+    const releasedId = fresh ? undefined : this.releasedIds.get(key);
+    s.opening ??= this.runtime.open(key, releasedId ? { sessionId: releasedId } : { fresh });
     try {
       s.session = await s.opening;
+      this.releasedIds.delete(key);
     } finally {
       s.opening = undefined;
     }
@@ -4387,9 +4439,13 @@ export class Harness {
         try { await this.onStateChange?.(); } catch { throw CRON_BINDING_YIELD; }
         for (const task of pendingBindings) this.cronBindingPending.delete(task);
       }
+      // Let an idle release finish its durable checkpoint before checking or touching the
+      // bound session: a released session is reopened by its exact bound identity below.
+      if (cronTask?.runtimeSessionId) { const releasing = this.releasing.get(s.key); if (releasing) await releasing; }
       if (cronTask?.runtimeSessionId && s.session?.status().sessionId !== cronTask.runtimeSessionId) {
         await s.session?.dispose(); s.session = undefined;
         s.session = await this.runtime.open(s.key, { sessionId: cronTask.runtimeSessionId });
+        this.releasedIds.delete(s.key);
       }
       const freshCron = (!!cronTask && !cronTask.runtimeSessionId || s.key === "improvement:nightly") && input.source === "cron" &&
         input.continuationDepth === undefined && !input.waitCheck && !input.waitRecheck && !this.restoredTaskInputs.has(input);
@@ -4969,6 +5025,7 @@ export class Harness {
       for (const s of this.sessions.values()) if (!s.running && (s.outbox.length || s.unsaved || s.queue.length)) void this.pump(s);
     }
     if (this.paused || this.stopping || this.gatewayChanging || this.activeDeliveries || this.outbox.held) return;
+    this.releaseIdleSessions(at);
     for (const s of this.sessions.values()) {
       if (s.resetPending || this.opts.sessionEnabled?.(s.key) === false || s.running || s.queue.length || s.outbox.length || s.unsaved || this.stoppingHostParents.has(s.key)) continue;
       if (await this.opts.contextMaintenance?.recoveryStatus?.(s.key)) continue;
