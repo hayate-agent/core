@@ -505,7 +505,9 @@ export class Harness {
     const unfinished = quiescent ? this.pendingInputs() : fallback;
     const cleanup = [...this.sessions.values()].map((s) => {
       s.queue.length = 0;
-      return Promise.resolve().then(() => s.session?.dispose()).catch(() => this.log("session cleanup failed"));
+      // An idle release in progress finishes its durable checkpoint first; only a session
+      // still attached afterwards (release failed or never started) is disposed here.
+      return Promise.resolve(this.releasing.get(s.key)).then(() => s.session?.dispose()).catch(() => this.log("session cleanup failed"));
     });
     let cleanupTimer: NodeJS.Timeout | undefined;
     try {

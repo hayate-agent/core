@@ -158,3 +158,23 @@ test("a cron turn waits for an in-progress release of its bound session and reop
   assert.equal(h.sessions.get(key)!.session!.status().sessionId, "cron-bound", "cron keeps its bound transcript");
   assert.ok(options.slice(1).every(o => o.sessionId === "cron-bound"), JSON.stringify(options));
 });
+
+test("shutdown waits for an in-progress release checkpoint before disposing the session", async () => {
+  let now = 1_000_000; const runtime = new FakeRuntime(); const calls: string[] = [];
+  let finish!: () => void; const gate = new Promise<void>(r => { finish = r; });
+  const open = runtime.open.bind(runtime);
+  runtime.open = async (key, o = {}) => { const session = await open(key, o);
+    (session as any).release = async () => { calls.push("checkpoint-start"); await gate; calls.push("checkpoint-done"); calls.push("release-dispose"); };
+    (session as any).dispose = async () => { calls.push("dispose"); };
+    return session; };
+  const h = new Harness({ runtime, tickMs: 1_000_000, busyMode: "queue", now: () => now, idleSessionReleaseMs: 60_000, log: () => {} });
+  h.addChannel(new MemoryChannel()); h.onStateChange = async () => {};
+  await h.accept(msg("hello")); await h.waitForSessionIdle("mem:room1");
+  now += 120_000; await h.tick();
+  assert.deepEqual(calls, ["checkpoint-start"]);
+  const stopping = h.stop(5_000);
+  await new Promise(r => setTimeout(r, 20));
+  assert.deepEqual(calls, ["checkpoint-start"], "no dispose while the release checkpoint is pending");
+  finish(); await stopping;
+  assert.deepEqual(calls, ["checkpoint-start", "checkpoint-done", "release-dispose"], "released session is not disposed twice");
+});
