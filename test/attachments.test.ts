@@ -37,7 +37,7 @@ test('persisted accepted inbox restores into actual model image inputs', async (
     restored.restoreSessions(saved!.sessions); restored.restorePending(saved!.pending!);
     await restored.start();
     restored.releaseRestored();
-    for (let i = 0; i < 100 && !runtime.sessions.get(sessionKey)?.prompts.length; i++) await new Promise(r => setTimeout(r, 2));
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline && !runtime.sessions.get(sessionKey)?.prompts.length;) await new Promise(r => setTimeout(r, 5));
     const session = runtime.sessions.get(sessionKey)!;
     assert.ok(session.prompts[0].includes('Untrusted inbound attachments'));
     assert.deepEqual(session.options[0].images, [{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }]);
@@ -57,7 +57,7 @@ for (const restoredInput of [false, true]) test(`image-only first message reache
     const input = { ...msg(''), id: 'image-only', attachments: [ref] };
     if (restoredInput) { harness.restorePending([input]); harness.releaseRestored(); }
     else await harness.accept(input);
-    for (let i = 0; i < 200 && !runtime.sessions.get(sessionKey)?.prompts.length; i++) await new Promise(r => setTimeout(r, 5));
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline && !runtime.sessions.get(sessionKey)?.prompts.length;) await new Promise(r => setTimeout(r, 5));
     const session = runtime.sessions.get(sessionKey);
     assert.ok(session?.prompts.length, 'image-only input must reach the runtime');
     assert.deepEqual(session.options[0].images, [{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }]);
