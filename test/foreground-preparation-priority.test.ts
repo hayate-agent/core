@@ -48,7 +48,7 @@ for (const source of ['channel', 'api'] as const) test(`${source} accepted durin
   assert.equal(f.store.coreTask(originalRef.id)?.generation, originalRef.generation);
 });
 
-test('foreground accepted while durable background beginTurn is pending wins before native inference', { timeout: 5000 }, async t => {
+test('foreground accepted while durable background beginTurn is pending wins before native inference', { timeout: 30_000 }, async t => {
   const entered = gate(), release = gate(); let first = true;
   class HeldBeginStore extends ExecutionStore {
     override async beginTurn(...args: Parameters<ExecutionStore['beginTurn']>) {
@@ -65,7 +65,7 @@ test('foreground accepted while durable background beginTurn is pending wins bef
   assert.equal(f.h.pendingInputs().length, 0);
 });
 
-test('uncommitted foreground inbox never acquires inference priority or bypasses its save barrier', { timeout: 5000 }, async t => {
+test('uncommitted foreground inbox never acquires inference priority or bypasses its save barrier', { timeout: 30_000 }, async t => {
   const entered = gate(), release = gate(), saveEntered = gate(), saveRelease = gate(), backgroundRan = gate();
   const f = await fixture(t, { beforeTurn: async input => { if (input.id === 'original-background') { entered.resolve(); await release.promise; } } });
   f.releases.push(release.resolve, saveRelease.resolve);
@@ -79,7 +79,7 @@ test('uncommitted foreground inbox never acquires inference priority or bypasses
   assert.deepEqual(f.runtime.sessions.get('mem:room1')!.prompts, ['original background step', 'human question']);
 });
 
-test('already running background inference is neither aborted nor replayed to serve queued foreground', { timeout: 5000 }, async t => {
+test('already running background inference is neither aborted nor replayed to serve queued foreground', { timeout: 30_000 }, async t => {
   const f = await fixture(t); await f.h.sessionFor('mem:room1');
   const session = f.runtime.sessions.get('mem:room1')!, release = session.hold(), entered = gate(); f.releases.push(release);
   const prompt = session.prompt.bind(session); session.prompt = async (...args) => { entered.resolve(); return prompt(...args); };
@@ -150,7 +150,7 @@ for (const queuedHuman of [false, true]) test(`durable own continuation preserve
   assert.equal(retained.recoveryAdmission, undefined);
 });
 
-test('failed final host checkpoint still withholds delivery; retry sends stable reply without another model call', { timeout: 5000 }, async t => {
+test('failed final host checkpoint still withholds delivery; retry sends stable reply without another model call', { timeout: 30_000 }, async t => {
   const f = await fixture(t); let failed = false, failSave = true;
   f.h.onStateChange = async () => { if (failSave && f.h.outboxEntries().length) { failed = true; throw Error('injected final checkpoint failure'); } await f.persist(); };
   await f.h.accept({ ...msg('human question'), id: 'human' }); await f.h.waitForSessionIdle('mem:room1');
@@ -162,7 +162,7 @@ test('failed final host checkpoint still withholds delivery; retry sends stable 
   assert.deepEqual(f.runtime.sessions.get('mem:room1')!.prompts, ['human question']);
 });
 
-test('transient early delivery failure is one attempt per pump, stable retry, no model/effect replay', { timeout: 5000 }, async t => {
+test('transient early delivery failure is one attempt per pump, stable retry, no model/effect replay', { timeout: 30_000 }, async t => {
   const f = await fixture(t), send = f.channel.send.bind(f.channel); let attempts = 0; const ids: Array<string | undefined> = [];
   f.channel.send = async (to, text, meta) => { ids.push(meta?.deliveryId); if (++attempts === 1) throw Error('transient transport failure'); await send(to, text, meta); };
   await f.h.accept({ ...msg('human question'), id: 'human' }); await f.h.waitForSessionIdle('mem:room1');

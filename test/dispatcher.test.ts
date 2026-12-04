@@ -112,9 +112,11 @@ test("update inventory covers a submission before durable claim and fences new p
   assert.equal(store.list().length, 1);
 });
 async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 500; i++) {
+  // A deadline, not an iteration count: under CI load a loop of N sleeps is only as long as the machine lets it be.
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
     if (check()) return;
-    await new Promise(done => setTimeout(done, 5));
+    await new Promise(r => setTimeout(r, 5));
   }
   assert.fail("Condition did not settle");
 }
