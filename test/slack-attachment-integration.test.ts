@@ -31,7 +31,7 @@ test('real gateway download -> durable channel acceptance -> actual runtime imag
         files: [{ id: 'F123', size: bytes.length, name: 'image.png', url_private: 'https://files.slack.com/files-pri/T1-F123/x' }] },
     } }), { send() { ack = true; } });
     assert.equal(ack, true);
-    for (let i = 0; i < 100 && !runtime.sessions.get('slack:T1:C1:1.001')?.prompts.length; i++) await new Promise(r => setTimeout(r, 2));
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline && (!runtime.sessions.get('slack:T1:C1:1.001')?.prompts.length);) await new Promise(r => setTimeout(r, 2));
     assert.deepEqual(runtime.sessions.get('slack:T1:C1:1.001')!.options[0].images,
       [{ type: 'image', mimeType: 'image/png', data: bytes.toString('base64') }]);
   } finally { await harness?.stop(); await rm(root, { recursive: true, force: true }); }

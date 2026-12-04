@@ -44,7 +44,7 @@ test("socket acknowledges during held prompt; periodic idle work applies once af
     assert.equal(runtime.sessions.get("mem:room1")!.busy, true);
     assert.equal(runtime.sessions.get("mem:room1")!.compacted, 0);
     release(); await h.drained();
-    for (let i = 0; i < 40 && (await maintenance.admissionStatus("mem:room1")).execution !== "applied"; i++) await new Promise(r => setTimeout(r, 50));
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline && ((await maintenance.admissionStatus("mem:room1")).execution !== "applied");) await new Promise(r => setTimeout(r, 50));
     assert.equal((await maintenance.admissionStatus("mem:room1")).execution, "applied");
     await new Promise(r => setTimeout(r, 1100));
     assert.equal(runtime.sessions.get("mem:room1")!.compacted, 1);

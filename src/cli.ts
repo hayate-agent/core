@@ -88,7 +88,7 @@ import { SudoSessions, SudoStore, sudoSecretAccess } from "./sudo.js";
 import { ConfigOverlays, configOverlayPlugin, hostConfig } from "./config-overlays.js";
 import { Components } from "./components.js";
 import { taskLifecyclePlugin } from "./task-lifecycle-plugin.js";
-import { reviewTaskLifecycleProposal } from "./task-lifecycle-review.js";
+import { taskLifecycleAuthorizer } from "./task-lifecycle-review.js";
 import { taskPriorityPlugin } from "./task-priority-plugin.js";
 import { operatorPriorityIntent } from "./priority-intent.js";
 import { loopManagementPlugin } from "./loop-management-plugin.js";
@@ -861,18 +861,11 @@ async function main(argv: string[]): Promise<void> {
       const verdict = JSON.parse(answer);
       return verdict && Object.keys(verdict).length === 1 && verdict.allowed === true;
     } catch { return false; }
-  }, key => turnSuperadmin(harness.sessions.get(key)?.current, admins, sudo)), taskLifecyclePlugin(harness, async (key, proposal, signal) => {
-    const input = harness.sessions.get(key)?.current;
-    if (!input) return false;
-    const action = (proposal as { action?: string }).action;
-    if (action !== "propose-plan" && (input.source !== "api" && !(input.source === "channel" &&
-        isOperatorInput(input, admins)))) return false;
-    const originalText = input.text;
-    const payload = JSON.stringify({ proposal, input: { source: input.source, text: originalText }, currentTask: input.taskRef });
-    const allowed = await reviewTaskLifecycleProposal(payload,
-      (prompt, check) => supervisorReviewer().review(prompt, undefined, "off", check), signal);
-    return allowed && harness.sessions.get(key)?.current === input && input.text === originalText;
-  }, key => {
+  }, key => turnSuperadmin(harness.sessions.get(key)?.current, admins, sudo)), taskLifecyclePlugin(harness, taskLifecycleAuthorizer(
+    key => harness.sessions.get(key)?.current,
+    input => input.source === "api" || input.source === "channel" && isOperatorInput(input, admins),
+    (prompt, check) => supervisorReviewer().review(prompt, undefined, "off", check),
+  ), key => {
     const input = harness.sessions.get(key)?.current;
     return !!input && (input.source === "api" || input.source === "channel" &&
       isOperatorInput(input, admins));

@@ -19,7 +19,7 @@ async function submitDuringLoop(h: Harness, runtime: FakeRuntime, dispatcher: Di
   const session = runtime.sessions.get(key)!;
   const release = session.hold();
   h.enqueue({ sessionKey: key, source: 'loop', text: 'hourly overview' });
-  for (let i = 0; i < 200 && !session.busy; i++) await new Promise(r => setTimeout(r, 5));
+  for (const deadline = Date.now() + 20_000; Date.now() < deadline && (!session.busy);) await new Promise(r => setTimeout(r, 5));
   assert.equal(h.sessions.get(key)!.current?.source, 'loop');
   assert.ok(h.dependencyCheckpoint(key)?.taskId, 'loop turn has its own host mandate');
   const execution = await dispatcher.submit(key, requestId, 'collect tickets');

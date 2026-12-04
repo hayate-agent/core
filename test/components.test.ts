@@ -666,7 +666,7 @@ test("an uncertain removal is made durable before a retry withdraws; a failed st
   assert.equal((overlays as unknown as { forcedSuspended: boolean }).forcedSuspended, true);
 });
 
-test("real CLI: a component that breaks a later startup stage is never confirmed and gets disabled", { timeout: 60000 }, async t => {
+test("real CLI: a component that breaks a later startup stage is never confirmed", { timeout: 60000 }, async t => {
   // The outbound plugin activates fine but registers a channel whose start fails (a later stage).
   const body = await archive(t, { "agent-link/outbound.mjs": `export default { apiVersion: 1, async activate(api) {
     api.registerChannel({ name: 'broken-link', async start() { throw Error('component channel start failed'); }, async send() {}, async stop() {} });
@@ -680,20 +680,18 @@ test("real CLI: a component that breaks a later startup stage is never confirmed
   Object.assign(env, { HOME: home, HAYATE_AGENT_HOME: home });
   const cli = path.join(import.meta.dirname, "..", "src", "cli.ts");
   const start = () => new Promise<string>(resolve => {
-    const child = spawn(process.execPath, ["--import", "tsx", cli, "run", "--home", home, "--console"], { env, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(process.execPath, ["--max-old-space-size=384", "--import", "tsx", cli, "run", "--home", home, "--console"], { env, stdio: ["pipe", "pipe", "pipe"] });
     let output = ""; child.stdout.on("data", b => { output += b; }); child.stderr.on("data", b => { output += b; });
     const timer = setTimeout(() => child.kill("SIGKILL"), 40000);
     child.once("exit", () => { clearTimeout(timer); resolve(output); });
   });
   const status = async () => (await new Components(home, () => ({}), { overlays, log: () => {} }).status())[0]!;
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    const output = await start();
-    assert.match(output, /component channel start failed/, output.slice(-1500));
-    assert.doesNotMatch(output, /Started and ready/);
-    assert.equal((await status()).state, "pending", `start ${attempt}: not confirmed`);
-  }
-  await start(); // third start: the component is disabled instead of crash-looping
-  assert.equal((await status()).state, "disabled");
+  // One real start suffices: the attempt stays counted (auto-disable after repeated counted starts is unit-tested).
+  const output = await start();
+  assert.match(output, /component channel start failed/, output.slice(-1500));
+  assert.doesNotMatch(output, /Started and ready/);
+  const after = await status();
+  assert.equal(after.state, "pending", "not confirmed: the failed start still counts");
 });
 
 test("untrusted sources and unknown components are refused", async t => {

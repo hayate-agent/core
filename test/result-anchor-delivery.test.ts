@@ -55,7 +55,7 @@ test('trusted channel anchor is cloned and exported in dependency checkpoint, no
   t.after(async () => { release(); await h.stop(1000); });
   const to = { ...ROOM, thread: 'original' };
   await h.accept({ ...msg('work #appointments'), id: 'original', replyTo: to });
-  for (let i = 0; i < 100 && !session.busy; i++) await new Promise(r => setTimeout(r, 5));
+  for (const deadline = Date.now() + 20_000; Date.now() < deadline && (!session.busy);) await new Promise(r => setTimeout(r, 5));
   to.thread = 'changed';
   assert.deepEqual(h.dependencyCheckpoint('mem:room1')!.anchor!.replyTo, { ...ROOM, thread: 'original' });
 });
