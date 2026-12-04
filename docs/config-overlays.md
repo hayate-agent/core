@@ -37,7 +37,8 @@ Guarantees:
 Threat model: the same as for `/sudo`. Inside the agent's own uid the sudo-directory guard is a
 deterrent, not a security boundary; a deliberately evasive shell could restore an older grant file.
 The hard boundary is the installation: `configOverlays` lives in the read-only `hayate-agent.yaml`,
-and no key outside it can ever be overlaid. List only keys whose agent-controlled values you accept
+and with `components.enabled: false` no key outside it can ever be overlaid (otherwise a superadmin
+can force releases, see [Forced overlays](#forced-overlays)). List only keys whose agent-controlled values you accept
 in that worst case (for example an extra relay origin, but not credentials or capability limits).
 - `/config-overlay` accepts only authentic operator channel input. API, host and model-produced
   input cannot release keys.
@@ -45,3 +46,11 @@ in that worst case (for example an extra relay origin, but not credentials or ca
 Plugins read the effective file through `api.config.read(file)` and receive changes through
 `api.config.onChange(file, listener)`. Plugins that still read the file directly see installation
 values only.
+
+## Forced overlays
+
+A superadmin can also release keys that the installation policy does not list. Installing a
+[component](components.md) does this for the configuration that component needs. Forced releases are
+signed like other grants and shown by `/config-overlay status`. If the installation file is missing,
+the forced overlay alone becomes the configuration. `components.enabled: false` in `hayate-agent.yaml`
+disables forced overlays, so the installation policy is again the hard boundary.

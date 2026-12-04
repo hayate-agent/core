@@ -1,8 +1,9 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { constants } from "node:fs";
 import { chmod, lstat, open, readFile, rm } from "node:fs/promises";
 import path from "node:path";
-import { mkdirDurable, writeFileDurable } from "./durable.js";
+import { mkdirDurable, syncDirStrict, writeFileDurable } from "./durable.js";
 import type { PluginModule } from "./plugins.js";
 
 /**
@@ -39,7 +40,8 @@ export function validateConfigOverlayPolicy(value: unknown): asserts value is Co
   }
 }
 
-interface Grants { version: 1; files: Record<string, { keys: string[]; by: string; at: string }> }
+/** `keys`: releases within the installation policy. `forced`: superadmin releases beyond it (components), revoked independently. */
+interface Grants { version: 1; files: Record<string, { keys: string[]; by: string; at: string; forced?: string[] }> }
 type Listener = () => void;
 
 async function readSmall(file: string): Promise<string | undefined> {
@@ -61,12 +63,47 @@ export class ConfigOverlays {
   readonly keyFile: string;
   private readonly listeners = new Map<string, Set<Listener>>();
   private queue: Promise<unknown> = Promise.resolve();
-  constructor(readonly home: string, private readonly policy: () => ConfigOverlayPolicy, private readonly now: () => Date = () => new Date()) {
+  constructor(readonly home: string, private readonly policy: () => ConfigOverlayPolicy, private readonly now: () => Date = () => new Date(),
+    /** Installation switch for superadmin-forced overlays (`components.enabled`); off: policy only. */
+    private readonly forcing: () => boolean = () => true,
+    /** Directory fsync (injectable for fault tests). */
+    private readonly syncDirectory: (dir: string) => Promise<void> = syncDirStrict) {
     this.dir = path.join(home, "config-overlays");
     this.grantsFile = path.join(home, "sudo", "config-overlay-grants.json");
     this.keyFile = path.join(home, "sudo", "config-overlay.key");
   }
-  private serial<T>(work: () => Promise<T>): Promise<T> { const run = this.queue.catch(() => {}).then(work); this.queue = run; return run; }
+  // The hold token is valid only while its transaction runs: async work it spawned (e.g. a listener)
+  // that outlives it must queue normally instead of inheriting reentrancy.
+  private readonly inTransaction = new AsyncLocalStorage<{ active: boolean }>();
+  private holding(): boolean { return this.inTransaction.getStore()?.active === true; }
+  private serial<T>(work: () => Promise<T>): Promise<T> {
+    // Inside `transaction` the caller already holds the queue (reentrant): run directly.
+    if (this.holding()) return work();
+    const run = this.queue.catch(() => {}).then(work); this.queue = run; return run;
+  }
+  /**
+   * Holds the overlay queue for a whole multi-step change (e.g. a component install with its
+   * snapshot, changes and possible rollback): no other overlay mutation interleaves, so restoring a
+   * snapshot can never overwrite an update acknowledged in between.
+   */
+  transaction<T>(work: () => Promise<T>): Promise<T> {
+    if (this.holding()) return work();
+    return this.serial(async () => {
+      const hold = { active: true };
+      try { return await this.inTransaction.run(hold, work); } finally { hold.active = false; }
+    });
+  }
+  private settlement?: () => Promise<void>;
+  /**
+   * Pending multi-step work (e.g. an open component journal) that must be settled before any other
+   * overlay mutation: otherwise a later rollback could overwrite an acknowledged update. Throws: refused.
+   */
+  setSettlement(settle: () => Promise<void>): void { this.settlement = settle; }
+  /** A mutation outside a transaction: first settles pending work, under the same queue hold. */
+  private mutate<T>(work: () => Promise<T>): Promise<T> {
+    if (this.holding()) return work();
+    return this.transaction(async () => { await this.settlement?.(); return work(); });
+  }
   private async key(create: boolean): Promise<Buffer | undefined> {
     const text = await readSmall(this.keyFile);
     if (text !== undefined) {
@@ -86,11 +123,23 @@ export class ConfigOverlays {
     return key;
   }
   private sign(key: Buffer, grants: Grants["files"]): string {
-    const canonical = JSON.stringify(Object.keys(grants).sort().map(file => [file, [...grants[file]!.keys].sort(), grants[file]!.by, grants[file]!.at]));
+    // `forced` joins the signed tuple only when set, so existing grant files keep verifying.
+    const canonical = JSON.stringify(Object.keys(grants).sort().map(file => [file, [...grants[file]!.keys].sort(), grants[file]!.by, grants[file]!.at,
+      ...grants[file]!.forced ? [["forced", ...[...grants[file]!.forced!].sort()]] : []]));
     return createHmac("sha256", key).update(`hayate-config-overlay-grants\0${canonical}`).digest("base64url");
   }
-  /** Verified grants intersected with the installation policy. A tampered or unsigned file grants nothing. */
+  /** Verified grants intersected with the installation policy (plus forced keys). A tampered or unsigned file grants nothing. */
   async grants(): Promise<Grants["files"]> {
+    const files = await this.signedGrants(), policy = this.policy(), result: Grants["files"] = {};
+    for (const [file, entry] of Object.entries(files)) {
+      // Forced keys are a superadmin decision beyond the installation policy (see `force`).
+      const keys = [...new Set([...entry.keys.filter(key => policy[file]?.includes(key)), ...this.forcing() && !this.forcedSuspended ? entry.forced ?? [] : []])];
+      if (keys.length) result[file] = { ...entry, keys };
+    }
+    return result;
+  }
+  /** The verified stored grants, unfiltered: the base for every change. */
+  private async signedGrants(): Promise<Grants["files"]> {
     const text = await readSmall(this.grantsFile);
     if (text === undefined) return {};
     // An unusable key grants nothing (base configuration only); it never stops the agent or its plugins.
@@ -100,42 +149,84 @@ export class ConfigOverlays {
     try { parsed = JSON.parse(text); } catch { return {}; }
     if (parsed.version !== 1 || !plainObject(parsed.files) || typeof parsed.mac !== "string") return {};
     const files = parsed.files as Grants["files"];
-    for (const entry of Object.values(files)) if (!plainObject(entry) || !Array.isArray(entry.keys) || typeof entry.by !== "string" || typeof entry.at !== "string") return {};
+    for (const entry of Object.values(files)) if (!plainObject(entry) || !Array.isArray(entry.keys) || typeof entry.by !== "string" || typeof entry.at !== "string" ||
+      entry.forced !== undefined && (!Array.isArray(entry.forced) || !entry.forced.length) ||
+      [...entry.keys, ...entry.forced ?? []].some(key => typeof key !== "string" || !KEY.test(key))) return {};
     const expected = Buffer.from(this.sign(key, files)), actual = Buffer.from(parsed.mac);
     if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return {};
-    const policy = this.policy(), result: Grants["files"] = {};
-    for (const [file, entry] of Object.entries(files)) {
-      const keys = entry.keys.filter(key => policy[file]?.includes(key));
-      if (keys.length) result[file] = { ...entry, keys };
-    }
-    return result;
+    return files;
   }
   private async writeGrants(files: Grants["files"]): Promise<void> {
     const key = await this.key(true);
-    await writeFileDurable(this.grantsFile, JSON.stringify({ version: 1, files, mac: this.sign(key!, files) }, null, 2) + "\n", 0o600);
+    await writeFileDurable(this.grantsFile, JSON.stringify({ version: 1, files, mac: this.sign(key!, files) }, null, 2) + "\n", 0o600, undefined, dir => this.syncDirectory(dir));
   }
   /** Superadmin only (caller enforces). Empty `keys` releases every key the installation allows. */
   allow(file: string, keys: string[], by: string): Promise<string[]> {
-    return this.serial(async () => {
+    return this.mutate(async () => {
       const allowed = this.policy()[file];
       if (!allowed) throw Error(`${file} is not overlayable in this installation (configOverlays)`);
       const chosen = keys.length ? keys : allowed;
       const refused = chosen.filter(key => !allowed.includes(key));
       if (refused.length) throw Error(`Not overlayable in this installation: ${refused.join(", ")} (allowed: ${allowed.join(", ")})`);
-      const grants = await this.grants();
-      const merged = [...new Set([...(grants[file]?.keys ?? []), ...chosen])];
-      grants[file] = { keys: merged, by, at: this.now().toISOString() };
+      const grants = await this.signedGrants();
+      const merged = [...new Set([...(grants[file]?.keys ?? []).filter(key => allowed.includes(key)), ...chosen])];
+      grants[file] = { ...grants[file], keys: merged, by, at: this.now().toISOString() };
       await this.writeGrants(grants);
       this.emit(file);
       return merged;
     });
   }
+  /**
+   * Superadmin only (caller enforces): release keys even where the installation policy does not
+   * list them, e.g. for a component the operator installed. Installations that need the policy as a
+   * hard boundary disable this with `components.enabled: false`.
+   */
+  force(file: string, keys: string[], by: string): Promise<string[]> {
+    return this.mutate(async () => {
+      if (!this.forcing()) throw Error("Forced configuration overlays are disabled in this installation (components.enabled: false)");
+      if (!FILE.test(file) || !keys.length || keys.some(key => !KEY.test(key))) throw Error("Invalid forced overlay");
+      const grants = await this.signedGrants();
+      const forced = [...new Set([...(grants[file]?.forced ?? []), ...keys])];
+      grants[file] = { keys: grants[file]?.keys ?? [], by, at: this.now().toISOString(), forced };
+      await this.writeGrants(grants);
+      this.emit(file);
+      return forced;
+    });
+  }
+  private forcedSuspended = false;
+  /** Fail closed: forced releases stop applying in this process (e.g. ownership could not be reconciled). */
+  suspendForced(): void { this.forcedSuspended = true; for (const file of this.listeners.keys()) this.emit(file); }
+  /** Stored forced releases per file (whether or not forcing is currently enabled). */
+  async forcedKeys(): Promise<Record<string, string[]>> {
+    return Object.fromEntries(Object.entries(await this.signedGrants()).filter(([, entry]) => entry.forced?.length).map(([file, entry]) => [file, [...entry.forced!]]));
+  }
+  /** Withdraws forced keys only (e.g. on component removal); releases within the policy stay. */
+  unforce(file: string, keys: string[]): Promise<void> {
+    return this.mutate(async () => {
+      const grants = await this.signedGrants(), entry = grants[file];
+      if (!entry?.forced) return;
+      const forced = entry.forced.filter(key => !keys.includes(key));
+      if (forced.length) grants[file] = { ...entry, forced };
+      else if (entry.keys.length) { const { forced: _drop, ...rest } = entry; grants[file] = rest; }
+      else delete grants[file];
+      await this.writeGrants(grants);
+      this.emit(file);
+    });
+  }
+  async baseExists(file: string): Promise<boolean> {
+    if (!FILE.test(file)) throw Error("Invalid configuration file name");
+    try { await lstat(path.join(this.home, file)); return true; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
+  }
   /** Superadmin only. Empty `keys` revokes the file; its overlay values stop applying immediately. */
   revoke(file: string, keys: string[]): Promise<string[]> {
-    return this.serial(async () => {
-      const grants = await this.grants();
-      const remaining = keys.length ? (grants[file]?.keys ?? []).filter(key => !keys.includes(key)) : [];
-      if (remaining.length) grants[file] = { ...grants[file]!, keys: remaining }; else delete grants[file];
+    return this.mutate(async () => {
+      const grants = await this.signedGrants(), entry = grants[file];
+      const remaining = keys.length ? (entry?.keys ?? []).filter(key => !keys.includes(key)) : [];
+      const forced = keys.length ? (entry?.forced ?? []).filter(key => !keys.includes(key)) : [];
+      if (remaining.length || forced.length) grants[file] = { ...entry!, keys: remaining, ...forced.length ? { forced } : { forced: undefined } };
+      else delete grants[file];
+      if (grants[file] && !grants[file]!.forced) delete grants[file]!.forced;
       await this.writeGrants(grants);
       this.emit(file);
       return remaining;
@@ -152,9 +243,29 @@ export class ConfigOverlays {
     if (!plainObject(parsed)) throw Error("Invalid configuration overlay");
     return parsed;
   }
+  /** Exact stored state of a file (signed grant entry and overlay values), for rollback. */
+  snapshot(file: string): Promise<{ grant?: Grants["files"][string]; values?: string }> {
+    return this.serial(async () => ({ grant: (await this.signedGrants())[file], values: await readSmall(this.overlayFile(file)) }));
+  }
+  /** Restores a `snapshot` exactly (grant entry re-signed, overlay values rewritten or removed). */
+  restore(file: string, state: { grant?: Grants["files"][string]; values?: string }): Promise<void> {
+    return this.serial(async () => {
+      const grants = await this.signedGrants();
+      if (state.grant) grants[file] = state.grant; else delete grants[file];
+      await this.writeGrants(grants);
+      // Durable deletion too: a rollback is complete only when it survives power loss.
+      if (state.values === undefined) {
+        await rm(this.overlayFile(file), { force: true });
+        // No values directory: there was nothing to delete.
+        await this.syncDirectory(path.dirname(this.overlayFile(file))).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; });
+      }
+      else { await mkdirDurable(path.dirname(this.overlayFile(file))); await writeFileDurable(this.overlayFile(file), state.values, 0o600, undefined, dir => this.syncDirectory(dir)); }
+      this.emit(file);
+    });
+  }
   /** Agent write: only released keys; `undefined` removes a key. Returns the stored overlay. */
   set(file: string, values: Record<string, unknown>): Promise<Record<string, unknown>> {
-    return this.serial(async () => {
+    return this.mutate(async () => {
       const granted = (await this.grants())[file]?.keys ?? [];
       const refused = Object.keys(values).filter(key => !granted.includes(key));
       if (refused.length) throw Error(`Not released for overlay: ${refused.join(", ")}${granted.length ? ` (released: ${granted.join(", ")})` : "; ask the operator for /config-overlay allow"}`);
@@ -163,7 +274,7 @@ export class ConfigOverlays {
       const text = JSON.stringify(current, null, 2) + "\n";
       if (Buffer.byteLength(text) > MAX_BYTES) throw Error("Configuration overlay too large");
       await mkdirDurable(path.dirname(this.overlayFile(file)));
-      if (Object.keys(current).length) await writeFileDurable(this.overlayFile(file), text, 0o600);
+      if (Object.keys(current).length) await writeFileDurable(this.overlayFile(file), text, 0o600, undefined, dir => this.syncDirectory(dir));
       else await rm(this.overlayFile(file), { force: true });
       this.emit(file);
       return current;
@@ -172,16 +283,23 @@ export class ConfigOverlays {
   /** Effective configuration: the installation file with released overlay keys replaced. */
   async read(file: string): Promise<Record<string, unknown>> {
     if (!FILE.test(file)) throw Error("Invalid configuration file name");
-    const base = JSON.parse(await readFile(path.join(this.home, file), "utf8"));
-    if (!plainObject(base)) throw Error(`${file} must contain a JSON object`);
     const granted = (await this.grants())[file]?.keys ?? [];
+    let base: unknown;
+    try { base = JSON.parse(await readFile(path.join(this.home, file), "utf8")); }
+    catch (error) {
+      // No installation file: a released overlay alone (e.g. of an operator-installed component) is the configuration.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" || !granted.length) throw error;
+      base = {};
+    }
+    if (!plainObject(base)) throw Error(`${file} must contain a JSON object`);
     if (!granted.length) return base;
     const overlay = await this.overlayValues(file);
     for (const key of granted) if (Object.hasOwn(overlay, key)) base[key] = overlay[key];
     return base;
   }
   async status(): Promise<{ file: string; overlayable: string[]; released: string[]; overlaid: string[] }[]> {
-    const policy = this.policy(), grants = await this.grants();
+    const policy = { ...this.policy() }, grants = await this.grants();
+    for (const [file, entry] of Object.entries(await this.signedGrants())) if (entry.forced && this.forcing()) policy[file] = [...new Set([...(policy[file] ?? []), ...entry.forced])];
     return Promise.all(Object.entries(policy).map(async ([file, overlayable]) => ({
       file, overlayable, released: grants[file]?.keys ?? [],
       overlaid: Object.keys(await this.overlayValues(file).catch(() => ({}))).filter(key => grants[file]?.keys.includes(key)) })));
@@ -190,7 +308,10 @@ export class ConfigOverlays {
     const set = this.listeners.get(file) ?? new Set(); set.add(listener); this.listeners.set(file, set);
     return () => { set.delete(listener); };
   }
-  private emit(file: string): void { for (const listener of this.listeners.get(file) ?? []) { try { listener(); } catch { /* a listener never blocks the change */ } } }
+  private emit(file: string): void {
+    // Listeners run outside any transaction context: their own changes queue normally.
+    this.inTransaction.exit(() => { for (const listener of this.listeners.get(file) ?? []) { try { listener(); } catch { /* a listener never blocks the change */ } } });
+  }
 }
 
 /** Host capability for plugins: effective configuration and change notification. */

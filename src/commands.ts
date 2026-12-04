@@ -62,6 +62,8 @@ export interface CommandContext {
   benchmark?: import("./benchmark/index.js").BenchmarkService;
   /** Agent overlays of read-only plugin configuration (installation `configOverlays`). */
   configOverlays?: import("./config-overlays.js").ConfigOverlays;
+  /** Operator-installed plugin components (`/component`). */
+  components?: import("./components.js").Components;
   /** Optional superadmin level (/sudo, TOTP). Absent or unconfigured: every admin holds superadmin authority. */
   sudo?: { sessions: import("./sudo.js").SudoSessions; configured: () => Promise<boolean>; timezone?: string };
 }
@@ -684,6 +686,37 @@ export const COMMANDS: Command[] = [
       if (args.trim() === "off") ctx.harness.resume();
       else ctx.harness.paused = true;
       return ctx.harness.paused ? "⏸️ paused" : "▶️ resumed";
+    },
+  },
+  {
+    name: "component",
+    admin: true, superadmin: true,
+    help: "Install plugin components into a read-only installation: status | list | install <name> [release|latest] [sha256=<hex>] [relay=<https-origin>] | remove <name>; takes effect after /restart",
+    run: async (args, input, ctx) => {
+      const components = ctx.components;
+      if (!components) throw Error("Components unavailable");
+      // Authentic operator channel input only (like /sudo): API, host and model-produced input cannot install code.
+      if (!ctx.harness.isAcceptingChannelInput(input) || !isOperatorInput(input, ctx.admins)) return "⛔ authenticated admin only";
+      const [action = "status", name, ...rest] = args.trim().split(/\s+/).filter(Boolean);
+      const { COMPONENT_CATALOG } = await import("./components.js");
+      if (action === "list") return Object.entries(COMPONENT_CATALOG).map(([id, entry]) => `${id}: ${entry.help}`).join("\n");
+      if (action === "status") {
+        const rows = await components.status();
+        return `${components.enabled ? "" : "⛔ component installation is disabled in this installation\n"}${rows.length
+          ? rows.map(row => `${row.name}: ${row.release} (${row.state}) sha256 ${row.sha256.slice(0, 16)}… — ${row.plugins.join(", ")}`).join("\n")
+          : "No components installed."}`;
+      }
+      if (action === "remove" && name) return await components.remove(name) ? `✅ ${name} removed; /restart to unload it` : `${name} is not installed`;
+      if (action !== "install" || !name) throw Error("usage: /component status | list | install <name> [release|latest] [sha256=<hex>] [relay=<https-origin>] | remove <name>");
+      let release: string | undefined, sha256: string | undefined, relay: string | undefined;
+      for (const part of rest) {
+        if (part.startsWith("sha256=")) sha256 = part.slice(7).toLowerCase();
+        else if (part.startsWith("relay=")) relay = part.slice(6);
+        else if (!release) release = part;
+        else throw Error(`Unexpected argument ${JSON.stringify(part)}`);
+      }
+      const installed = await components.install(name, { release, sha256, relay, by: sudoActor(input) ?? "operator" });
+      return `✅ ${name} ${installed.release} installed (sha256 ${installed.sha256}). It loads after /restart; a component that fails to start is disabled automatically.`;
     },
   },
   {

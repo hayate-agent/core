@@ -270,6 +270,8 @@ only those rules take precedence over SOUL.md/VOICE.md.
 
 `configOverlays` (optional): top-level keys of plugin configuration files that a superadmin may release for agent overlays. See [config-overlays.md](config-overlays.md).
 
+`components` (optional): `enabled` (default true) and `sources` (trusted HTTPS release repositories) for operator-installed plugin components via the superadmin command `/component`. See [components.md](components.md).
+
 ## Hashtag metadata model
 
 Model order: `hashtag.model`, else the Basic model (`modelRoles.roles.basic.model`, an explicit optional key; only when `modelRoles.enabled`), else Main of the current scope (the conversation's active model incl. a local `/model` choice, otherwise the installation/overlay `model`). Thinking is always `off`; Main is never changed. Use `hashtag.model: provider/model` for an explicit metadata model; when unset,

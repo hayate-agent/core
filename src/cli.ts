@@ -86,6 +86,7 @@ import { OperatorRules } from "./operator-rules.js";
 import { operatorRulesPlugin } from "./operator-rules-plugin.js";
 import { SudoSessions, SudoStore, sudoSecretAccess } from "./sudo.js";
 import { ConfigOverlays, configOverlayPlugin, hostConfig } from "./config-overlays.js";
+import { Components } from "./components.js";
 import { taskLifecyclePlugin } from "./task-lifecycle-plugin.js";
 import { taskLifecycleAuthorizer } from "./task-lifecycle-review.js";
 import { taskPriorityPlugin } from "./task-priority-plugin.js";
@@ -348,7 +349,8 @@ async function main(argv: string[]): Promise<void> {
   await operatorRules.load();
   const sudoStore = new SudoStore(config.home);
   const sudo = { sessions: new SudoSessions(sudoStore), configured: () => sudoStore.configured(), timezone: config.timezone };
-  const configOverlays = new ConfigOverlays(config.home, () => config.configOverlays ?? {});
+  const configOverlays = new ConfigOverlays(config.home, () => config.configOverlays ?? {}, undefined, () => config.components?.enabled !== false);
+  const components = new Components(config.home, () => config.components ?? {}, { overlays: configOverlays, log });
   // Startup migration: existing enrollments get their marker (fail closed if the secret vanishes later).
   // A failure stops startup rather than running without that protection.
   await sudoStore.migrateEnrollment();
@@ -845,7 +847,11 @@ async function main(argv: string[]): Promise<void> {
     },
   });
   let requestRestart: () => Promise<void> = async () => { throw Error("Lifecycle startup not complete; retry restart"); };
-  await plugins.load(config.plugins ?? [], { agent: config.agent, home: config.home, cwd: config.cwd, executionContexts: executionContextCapability, foregroundWork: work => harness.withForegroundWork(work), mcpTools: mcp.dashboardHost(config.cwd), orders: orderViews(executions, id => harness.orderRuntime(id)), cron: { list: key => scheduler.view(key) }, models: { list: async () => (await runtime.modelChoices?.()) ?? [] }, config: hostConfig(configOverlays) }, [...builtinCommandNames, "sessions", "resume", ...skills.map((s) => s.name)], ["console", "api", "dispatch", ...Object.keys(bundledGatewayModules()), ...harness.channels.keys()], [...(config.typeSafeDecisions ? [typeSafeDecisionPlugin, createTypeSafeAPIPlugin(config.typeSafeDecisions)] : []), languageService(() => settings.effective().language ?? {}), configOverlayPlugin(configOverlays), hashtag.plugin, cronCheckpointPlugin(harness), operatorRulesPlugin(harness, operatorRules, key => {
+  // Operator-installed components (`/component install`) load after the installation's own plugins.
+  const componentPlugins = await components.startupPlugins(config.plugins ?? []).catch(error => {
+    log(`components unavailable: ${error instanceof Error ? error.message : error}`); return [] as string[];
+  });
+  await plugins.load([...(config.plugins ?? []), ...componentPlugins], { agent: config.agent, home: config.home, cwd: config.cwd, executionContexts: executionContextCapability, foregroundWork: work => harness.withForegroundWork(work), mcpTools: mcp.dashboardHost(config.cwd), orders: orderViews(executions, id => harness.orderRuntime(id)), cron: { list: key => scheduler.view(key) }, models: { list: async () => (await runtime.modelChoices?.()) ?? [] }, config: hostConfig(configOverlays) }, [...builtinCommandNames, "sessions", "resume", ...skills.map((s) => s.name)], ["console", "api", "dispatch", ...Object.keys(bundledGatewayModules()), ...harness.channels.keys()], [...(config.typeSafeDecisions ? [typeSafeDecisionPlugin, createTypeSafeAPIPlugin(config.typeSafeDecisions)] : []), languageService(() => settings.effective().language ?? {}), configOverlayPlugin(configOverlays), hashtag.plugin, cronCheckpointPlugin(harness), operatorRulesPlugin(harness, operatorRules, key => {
     const input = harness.sessions.get(key)?.current;
     return !!input && (input.source === "api" && input.operatorIngress === true || input.source === "channel" &&
       isOperatorInput(input, admins));
@@ -1196,6 +1202,7 @@ async function main(argv: string[]): Promise<void> {
     admins,
     sudo,
     configOverlays,
+    components,
     openAdmin: false, // Remote gateways may be enabled later; console remains explicitly privileged.
     approvers,
     agent: config.agent,
@@ -1277,6 +1284,10 @@ async function main(argv: string[]): Promise<void> {
   await persist(); // Complete failure-capable startup work before claiming readiness.
   if (stopping) return;
   hostAdmissionReady = true;
+  // Readiness boundary: every failure-capable startup stage (validators, channels, recovery) passed
+  // with the components loaded; only now do pending components count as working. A component that
+  // breaks a later stage keeps its attempt count and is disabled after repeated failed starts.
+  if (componentPlugins.length) await components.confirmStartup().catch(error => log(`component confirmation failed: ${error instanceof Error ? error.message : error}`));
   // Never acknowledge from the old process or before structural recovery,
   // revocation reconciliation and channel authentication succeed. Read-only
   // semantic reassessments remain independently pending, never effect grants.
