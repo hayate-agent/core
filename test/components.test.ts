@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -664,6 +664,36 @@ test("an uncertain removal is made durable before a retry withdraws; a failed st
   assert.deepEqual(await components.startupPlugins([]), []);
   priv.write = write;
   assert.equal((overlays as unknown as { forcedSuspended: boolean }).forcedSuspended, true);
+});
+
+test("real CLI: a component that breaks a later startup stage is never confirmed and gets disabled", { timeout: 60000 }, async t => {
+  // The outbound plugin activates fine but registers a channel whose start fails (a later stage).
+  const body = await archive(t, { "agent-link/outbound.mjs": `export default { apiVersion: 1, async activate(api) {
+    api.registerChannel({ name: 'broken-link', async start() { throw Error('component channel start failed'); }, async send() {}, async stop() {} });
+  } };\n` });
+  const home = await mkdtemp(path.join(os.tmpdir(), "components-cli-")); t.after(() => rm(home, { recursive: true, force: true }));
+  const overlays = new ConfigOverlays(home, () => ({}));
+  await new Components(home, () => ({}), { fetch: fetcher(body), overlays, log: () => {} }).install("agent-link", { release: "overlay-v0.4.15", by: "op" });
+  await writeFile(path.join(home, "hayate-agent.yaml"), JSON.stringify({ agent: "component-cli", softwareUpdates: { enabled: false }, memory: { enabled: false },
+    dispatcher: { enabled: false }, mcp: { enabled: false }, home_address: { channel: "console", target: "local" } }));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(API_SERVER_|MATRIX_|SLACK_|HAYATE_AGENT_|HERMES_)/.test(key)));
+  Object.assign(env, { HOME: home, HAYATE_AGENT_HOME: home });
+  const cli = path.join(import.meta.dirname, "..", "src", "cli.ts");
+  const start = () => new Promise<string>(resolve => {
+    const child = spawn(process.execPath, ["--import", "tsx", cli, "run", "--home", home, "--console"], { env, stdio: ["pipe", "pipe", "pipe"] });
+    let output = ""; child.stdout.on("data", b => { output += b; }); child.stderr.on("data", b => { output += b; });
+    const timer = setTimeout(() => child.kill("SIGKILL"), 40000);
+    child.once("exit", () => { clearTimeout(timer); resolve(output); });
+  });
+  const status = async () => (await new Components(home, () => ({}), { overlays, log: () => {} }).status())[0]!;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const output = await start();
+    assert.match(output, /component channel start failed/, output.slice(-1500));
+    assert.doesNotMatch(output, /Started and ready/);
+    assert.equal((await status()).state, "pending", `start ${attempt}: not confirmed`);
+  }
+  await start(); // third start: the component is disabled instead of crash-looping
+  assert.equal((await status()).state, "disabled");
 });
 
 test("untrusted sources and unknown components are refused", async t => {

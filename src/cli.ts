@@ -908,8 +908,6 @@ async function main(argv: string[]): Promise<void> {
       const input = harness.sessions.get(key)?.current;
       return !!input && (input.source === "api" || input.source === "channel" && isOperatorInput(input, admins));
     }), improvementPlugin(improvement!), protectedContentPlugin(protectedContent), gatewayManagerPlugin(gatewayManager, settings), messagePlugin(config.home, gatewayManager), conversationPolicyPlugin(settings, harness), policyManagerPlugin(policyManager, settings), extensionManagerPlugin(extensionManager, settings), gatewayPlugin(settings, harness), contextPlugin(maintenance, settings), ...(config.memory.enabled ? [memoryPlugin(memory), ...(config.memory.consolidation ? [memoryConsolidationHost(config.memory.consolidation, runtime, memory, log)] : [])] : []), skillSearchPlugin(skillCatalog, adaptiveSkills ? (key, q, n) => adaptiveSkills.find(key, q, n) : undefined), ...(adaptiveSkills ? [adaptiveSkills.plugin()] : []), ...reviewEngine.plugins], [settings.desired().gatewayPlugins?.webui?.module].filter((value): value is string => typeof value === "string"));
-  // The plugins (installation and operator components) activated: pending components count as working.
-  if (componentPlugins.length) await components.confirmStartup().catch(error => log(`component confirmation failed: ${error instanceof Error ? error.message : error}`));
   // Registration may happen during plugin activation; reject an unresolved name before admitting work.
   void plugins.validators.current;
   void plugins.dispatchDecisions.current;
@@ -1293,6 +1291,10 @@ async function main(argv: string[]): Promise<void> {
   await persist(); // Complete failure-capable startup work before claiming readiness.
   if (stopping) return;
   hostAdmissionReady = true;
+  // Readiness boundary: every failure-capable startup stage (validators, channels, recovery) passed
+  // with the components loaded; only now do pending components count as working. A component that
+  // breaks a later stage keeps its attempt count and is disabled after repeated failed starts.
+  if (componentPlugins.length) await components.confirmStartup().catch(error => log(`component confirmation failed: ${error instanceof Error ? error.message : error}`));
   // Never acknowledge from the old process or before structural recovery,
   // revocation reconciliation and channel authentication succeed. Read-only
   // semantic reassessments remain independently pending, never effect grants.
