@@ -2,9 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Harness } from "./harness.js";
 import type { PluginModule } from "./plugins.js";
 import { renderTask, type TaskTodo } from "./task-lifecycle.js";
+import type { TaskLifecycleVerdict } from "./task-lifecycle-review.js";
 
 /** Thin Core command/tool surface; it does not own state or schedule a judge loop. */
-export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, proposal: object, signal?: AbortSignal) => Promise<boolean>,
+export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, proposal: object, signal?: AbortSignal) => Promise<TaskLifecycleVerdict>,
   inspectAll: (key: string) => boolean = () => false): PluginModule {
   return { apiVersion: 1, activate(api) {
     const store = harness.opts.executionStore;
@@ -63,7 +64,10 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
         const allowed = await authorize(ctx.sessionKey, proposal, ctx.signal);
         ctx.signal?.throwIfAborted();
         if (harness.sessions.get(ctx.sessionKey)?.current !== input || store.coreTask(task.id)?.revision !== task.revision) throw Error("Task or input changed during authorization");
-        if (!allowed) throw Error("Proposal not supported by current operator authority/outcomes");
+        if (allowed === false || typeof allowed === "object") {
+          const reason = typeof allowed === "object" ? allowed.reason.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 300) : "";
+          throw Error(`Proposal not supported by current operator authority/outcomes${reason ? `; supervisor reason (untrusted): ${reason}` : ""}`);
+        }
         if (args.action === "propose-plan") {
           if (input.taskRef?.id !== task.id || !Array.isArray(args.plan)) throw Error("Plan must belong to the current open order");
           harness.proposeTaskPlan(ctx.sessionKey, args.plan as TaskTodo[]);
