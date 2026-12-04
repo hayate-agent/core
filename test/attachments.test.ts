@@ -41,7 +41,7 @@ test('persisted accepted inbox restores into actual model image inputs', async (
     const session = runtime.sessions.get(sessionKey)!;
     assert.ok(session.prompts[0].includes('Untrusted inbound attachments'));
     assert.deepEqual(session.options[0].images, [{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }]);
-  } finally { await restored?.stop(); await rm(root, { recursive: true, force: true }); }
+  } finally { await restored?.drained(); await restored?.stop(0, 30_000); await rm(root, { recursive: true, force: true }); }
 });
 for (const restoredInput of [false, true]) test(`image-only first message reaches the model with task lifecycle enabled (restored: ${restoredInput})`, async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'image-only-'));
@@ -65,7 +65,13 @@ for (const restoredInput of [false, true]) test(`image-only first message reache
     assert.equal(tasks.length, 1);
     assert.match(tasks[0].original, /Host metadata.*attachment without text/);
     assert.equal(input.text, '');
-  } finally { await harness?.stop(); await rm(root, { recursive: true, force: true }); }
+  } finally {
+    // Observing a prompt is not turn/persistence settlement. Keep the durable
+    // store until the real harness owner has finished all task-book writes.
+    await harness?.drained();
+    await harness?.stop(0, 30_000);
+    await rm(root, { recursive: true, force: true });
+  }
 });
 test('task enrollment failure holds the accepted input instead of crashing or dropping it', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'image-enrollment-'));
@@ -82,7 +88,7 @@ test('task enrollment failure holds the accepted input instead of crashing or dr
     await new Promise(r => setTimeout(r, 50));
     assert.equal(harness.pendingInputs().some(input => input.id === 'held-image'), true);
     assert.equal(runtime.sessions.size, 0);
-  } finally { await harness?.stop(); await rm(root, { recursive: true, force: true }); }
+  } finally { await harness?.stop(0, 30_000); await rm(root, { recursive: true, force: true }); }
 });
 test('cross-session, relabelled and API references are rejected before acceptance', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'attachments-'));
