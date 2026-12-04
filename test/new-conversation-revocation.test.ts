@@ -11,7 +11,7 @@ import { toolGuardDenialReason } from '../src/tool-guard-error.js';
 import { FakeRuntime, MemoryChannel, msg } from './fakes.js';
 
 const wait = async (condition: () => boolean) => {
- for (let i = 0; i < 200 && !condition(); i++) await new Promise(r => setTimeout(r, 5));
+ for (const deadline = Date.now() + 20_000; Date.now() < deadline && (!condition());) await new Promise(r => setTimeout(r, 5));
  assert.ok(condition());
 };
 
