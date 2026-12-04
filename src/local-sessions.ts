@@ -16,7 +16,10 @@ export interface LocalSession {
 
 /** Harness-owned interactive conversations. Never discover PI's global session store. */
 export class LocalSessions {
-  private constructor(private readonly home: string, readonly workspace: string) {}
+  private readonly prefix: string;
+  private constructor(private readonly home: string, readonly workspace: string) {
+    this.prefix = `local-${createHash("sha256").update(workspace).digest("hex").slice(0, 24)}-`;
+  }
   private active?: LocalSession;
   provider?: SessionProvider;
   private readonly locks = new Map<string, SessionLock>();
@@ -28,7 +31,6 @@ export class LocalSessions {
   }
 
   private get directory(): string { return path.join(this.home, "local-sessions"); }
-  private get prefix(): string { return `local-${createHash("sha256").update(this.workspace).digest("hex").slice(0, 24)}-`; }
   get current(): LocalSession | undefined { return this.active; }
 
   async list(): Promise<LocalSession[]> {
