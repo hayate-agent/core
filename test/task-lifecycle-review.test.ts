@@ -1,9 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseTaskLifecycleVerdict, reviewTaskLifecycleProposal } from "../src/task-lifecycle-review.js";
+import { currentTaskLifecycleVerdict, parseTaskLifecycleVerdict, reviewTaskLifecycleProposal } from "../src/task-lifecycle-review.js";
 import { runtimeReviewer } from "../src/runtime/reviewer.js";
 import { validatorRole } from "../src/dispatcher-sequential.js";
 import { FakeRuntime } from "./fakes.js";
+
+test("superseded input is not classified as a supervisor rejection", () => {
+  const input = { text: "original" };
+  for (const allowed of [true, false]) {
+    assert.equal(currentTaskLifecycleVerdict(allowed, input, input, "original", input.text), allowed);
+    assert.throws(() => currentTaskLifecycleVerdict(allowed, input, { text: "original" }, "original", input.text), /Task or input changed/);
+    assert.throws(() => currentTaskLifecycleVerdict(allowed, input, undefined, "original", input.text), /Task or input changed/);
+    assert.throws(() => currentTaskLifecycleVerdict(allowed, input, input, "original", "changed"), /Task or input changed/);
+  }
+});
 
 test("task lifecycle supervisor accepts strict and fenced JSON verdicts", () => {
   assert.equal(parseTaskLifecycleVerdict('{"allowed":true}'), true);
