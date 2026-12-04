@@ -45,3 +45,11 @@ in that worst case (for example an extra relay origin, but not credentials or ca
 Plugins read the effective file through `api.config.read(file)` and receive changes through
 `api.config.onChange(file, listener)`. Plugins that still read the file directly see installation
 values only.
+
+## Forced overlays
+
+A superadmin can also release keys that the installation policy does not list. Installing a
+[component](components.md) does this for the configuration that component needs. Forced releases are
+signed like other grants and shown by `/config-overlay status`. If the installation file is missing,
+the forced overlay alone becomes the configuration. `components.enabled: false` in `hayate-agent.yaml`
+disables forced overlays, so the installation policy is again the hard boundary.
