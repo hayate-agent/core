@@ -37,7 +37,8 @@ Guarantees:
 Threat model: the same as for `/sudo`. Inside the agent's own uid the sudo-directory guard is a
 deterrent, not a security boundary; a deliberately evasive shell could restore an older grant file.
 The hard boundary is the installation: `configOverlays` lives in the read-only `hayate-agent.yaml`,
-and no key outside it can ever be overlaid. List only keys whose agent-controlled values you accept
+and with `components.enabled: false` no key outside it can ever be overlaid (otherwise a superadmin
+can force releases, see [Forced overlays](#forced-overlays)). List only keys whose agent-controlled values you accept
 in that worst case (for example an extra relay origin, but not credentials or capability limits).
 - `/config-overlay` accepts only authentic operator channel input. API, host and model-produced
   input cannot release keys.

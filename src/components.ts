@@ -211,10 +211,19 @@ export class Components {
         await writeFile(path.join(stage, file), body, { mode: 0o600, flag: "wx" });
         hashes[file] = sha(body);
       }
-      await rm(target, { recursive: true, force: true });
-      await rename(stage, target);
+      // The directory name carries the archive digest: an existing, intact directory already holds
+      // these exact bytes (e.g. the active install being reinstalled) and is never replaced.
+      const reused = await this.verify({ dir: dirName, files: hashes } as InstalledComponent);
+      let created = false;
+      if (reused) await rm(stage, { recursive: true, force: true });
+      else { await rm(target, { recursive: true, force: true }); await rename(stage, target); created = true; }
       // Configuration the component needs: never touch an installation file; create a forced
       // overlay for released keys and, without an installation file, the component defaults.
+      // A failure before the record is written withdraws the releases of a first install again,
+      // so no forced release can exist without a component that `/component remove` can withdraw.
+      const previouslyInstalled = !!(await this.read())[name];
+      let previous: InstalledComponent | undefined, installed!: InstalledComponent;
+      try {
       for (const [file, config] of Object.entries(entry.configs ?? {})) {
         if (!this.opts.overlays) throw Error("Configuration overlays unavailable");
         const base = await this.opts.overlays.baseExists(file);
@@ -230,21 +239,41 @@ export class Components {
         if (Object.keys(values).length) await this.opts.overlays.set(file, values);
       }
       const components = await this.read();
-      const installed: InstalledComponent = { name, release, source, sha256: digest, dir: dirName, plugins: entry.plugins, files: hashes,
+      installed = { name, release, source, sha256: digest, dir: dirName, plugins: entry.plugins, files: hashes,
         by: options.by, at: (this.opts.now ?? (() => new Date()))().toISOString(), attempts: 0, state: "pending" };
-      const previous = components[name];
+      previous = components[name];
       components[name] = installed;
       await this.write(components);
-      if (previous && previous.dir !== dirName) await rm(path.join(this.dir, previous.dir), { recursive: true, force: true }).catch(() => {});
+      } catch (error) {
+        if (!previouslyInstalled) await this.withdrawConfig(name).catch(() => {});
+        // Only a directory this run created; a reused one may be the active installation.
+        if (created) await rm(target, { recursive: true, force: true }).catch(() => {});
+        throw error;
+      }
+      const replaced = previous;
+      if (replaced && replaced.dir !== dirName) await rm(path.join(this.dir, replaced.dir), { recursive: true, force: true }).catch(() => {});
       return installed;
     });
   }
 
+  /** Withdraws the configuration releases a catalog component forces; independent releases stay. Idempotent. */
+  private async withdrawConfig(name: string): Promise<void> {
+    for (const [file, config] of Object.entries(COMPONENT_CATALOG[name]?.configs ?? {}))
+      await this.opts.overlays?.unforce(file, [...new Set([...config.release, ...Object.keys(config.defaults)])]);
+  }
+
+  /**
+   * Withdraws the forced releases first, then the record: a failure leaves the component recorded,
+   * so a retry completes it. Also withdraws releases left without a record.
+   */
   remove(name: string): Promise<boolean> {
     return this.serial(async () => {
+      const forced = (await this.opts.overlays?.forcedKeys() ?? {});
+      const hadForced = Object.keys(COMPONENT_CATALOG[name]?.configs ?? {}).some(file => forced[file]?.length);
+      await this.withdrawConfig(name);
       const components = await this.read();
       const previous = components[name];
-      if (!previous) return false;
+      if (!previous) return hadForced;
       delete components[name];
       await this.write(components);
       await rm(path.join(this.dir, previous.dir), { recursive: true, force: true }).catch(() => {});
@@ -279,6 +308,9 @@ export class Components {
         if (c.state === "disabled") continue;
         // Every start counts until confirmed, also for a component that once worked (a later
         // configuration change or conflict must not crash-loop the agent either).
+        const entries = c.plugins.filter(plugin => !configured.some(p => p.replace(/\\/g, "/").endsWith(`/${plugin}`) || p === plugin));
+        // Fully provided by the installation: nothing of the component starts, nothing can fail.
+        if (!entries.length) continue;
         if (c.attempts >= MAX_ATTEMPTS) {
           c.state = "disabled"; changed = true;
           this.log(`component ${c.name} (${c.release}) failed to start ${c.attempts} times; disabled. Reinstall or /component remove ${c.name}`);
@@ -286,10 +318,7 @@ export class Components {
         }
         if (!await this.verify(c)) { this.log(`component ${c.name} (${c.release}) failed its integrity check; not loaded`); continue; }
         c.attempts++; changed = true;
-        for (const plugin of c.plugins) {
-          if (configured.some(p => p.replace(/\\/g, "/").endsWith(`/${plugin}`) || p === plugin)) continue;
-          result.push(path.join(this.dir, c.dir, plugin));
-        }
+        for (const plugin of entries) result.push(path.join(this.dir, c.dir, plugin));
       }
       if (changed) await this.write(components);
       return result;

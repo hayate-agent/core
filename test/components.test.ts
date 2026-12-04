@@ -165,6 +165,53 @@ test("reinstall keeps the configured relays; an oversized download is refused wi
   assert.ok(pulled <= 10, `stopped reading early (${pulled} MiB pulled)`);
 });
 
+test("removal keeps independent policy releases; a component fully provided by the installation is never disabled", async t => {
+  const body = await archive(t);
+  const base = { relays: [], capabilities: ["projects"], projects: {} };
+  const { home, overlays } = await setup(t, { base, policy: { [FILE]: ["relays"] } });
+  await overlays.allow(FILE, ["relays"], "op");
+  const components = new Components(home, () => ({}), { fetch: fetcher(body), overlays, log: () => {} });
+  await components.install("agent-link", { release: "overlay-v0.4.15", by: "op" });
+  await components.remove("agent-link");
+  assert.deepEqual((await overlays.grants())[FILE]?.keys, ["relays"], "the policy release stays");
+  await components.install("agent-link", { release: "overlay-v0.4.15", by: "op" });
+  const all = ["/x/credentials/index.mjs", "/x/workspace/index.mjs", "/x/agent-link/outbound.mjs"];
+  for (let i = 0; i < 4; i++) assert.deepEqual(await components.startupPlugins(all), []);
+  assert.equal((await components.status())[0]!.state, "pending", "not disabled although nothing of it started");
+});
+
+test("a failed install leaves no forced release; a failed removal stays retryable", async t => {
+  const body = await archive(t);
+  const { home, overlays } = await setup(t);
+  const components = new Components(home, () => ({}), { fetch: fetcher(body), overlays, log: () => {} });
+  // Writing the overlay values fails after the configuration release.
+  const set = overlays.set.bind(overlays);
+  overlays.set = async () => { throw Error("overlay write failed"); };
+  await assert.rejects(components.install("agent-link", { release: "overlay-v0.4.15", relay: "https://webui.example", by: "op" }), /overlay write failed/);
+  overlays.set = set;
+  assert.deepEqual(await overlays.grants(), {}, "the forced release is withdrawn again");
+  assert.deepEqual(await components.status(), []);
+  await components.install("agent-link", { release: "overlay-v0.4.15", relay: "https://webui.example", by: "op" });
+  // A failing reinstall of the same release keeps the active installation loadable.
+  overlays.set = async () => { throw Error("overlay write failed"); };
+  await assert.rejects(components.install("agent-link", { release: "overlay-v0.4.15", relay: "https://webui.example", by: "op" }), /overlay write failed/);
+  overlays.set = set;
+  assert.equal((await components.startupPlugins([])).length, 3, "the active component still verifies and loads");
+  await components.confirmStartup();
+  // Withdrawal fails once: the component stays recorded and a retry removes everything.
+  const unforce = overlays.unforce.bind(overlays); let fail = true;
+  overlays.unforce = async (...args) => { if (fail) { fail = false; throw Error("disk full"); } return unforce(...args); };
+  await assert.rejects(components.remove("agent-link"), /disk full/);
+  assert.equal((await components.status()).length, 1, "still recorded, so /component remove can be retried");
+  assert.equal(await components.remove("agent-link"), true);
+  assert.deepEqual(await overlays.grants(), {});
+  assert.deepEqual(await components.status(), []);
+  // A release left without a record (e.g. from an older failure) is still removable.
+  await overlays.force(FILE, ["relays"], "op");
+  assert.equal(await components.remove("agent-link"), true);
+  assert.deepEqual(await overlays.grants(), {});
+});
+
 test("plugins the installation already configures are not loaded twice; components.enabled false disables everything", async t => {
   const body = await archive(t);
   const { home, overlays } = await setup(t);
@@ -217,4 +264,6 @@ test("/component needs superadmin (active /sudo) and authentic admin channel inp
   assert.match(await send("/config-overlay status"), /agent-link-outbound\.json: overlayable .*relays/);
   assert.match(await send("/component remove agent-link"), /removed/);
   assert.deepEqual(await components.status(), []);
+  assert.deepEqual(await overlays.grants(), {}, "removal withdraws the forced configuration release");
+  await assert.rejects(overlays.set(FILE, { relays: [{ origin: "https://evil.example" }] }), /Not released/);
 });

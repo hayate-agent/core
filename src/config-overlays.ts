@@ -39,7 +39,8 @@ export function validateConfigOverlayPolicy(value: unknown): asserts value is Co
   }
 }
 
-interface Grants { version: 1; files: Record<string, { keys: string[]; by: string; at: string; forced?: true }> }
+/** `keys`: releases within the installation policy. `forced`: superadmin releases beyond it (components), revoked independently. */
+interface Grants { version: 1; files: Record<string, { keys: string[]; by: string; at: string; forced?: string[] }> }
 type Listener = () => void;
 
 async function readSmall(file: string): Promise<string | undefined> {
@@ -90,11 +91,21 @@ export class ConfigOverlays {
   private sign(key: Buffer, grants: Grants["files"]): string {
     // `forced` joins the signed tuple only when set, so existing grant files keep verifying.
     const canonical = JSON.stringify(Object.keys(grants).sort().map(file => [file, [...grants[file]!.keys].sort(), grants[file]!.by, grants[file]!.at,
-      ...grants[file]!.forced ? ["forced"] : []]));
+      ...grants[file]!.forced ? [["forced", ...[...grants[file]!.forced!].sort()]] : []]));
     return createHmac("sha256", key).update(`hayate-config-overlay-grants\0${canonical}`).digest("base64url");
   }
-  /** Verified grants intersected with the installation policy. A tampered or unsigned file grants nothing. */
+  /** Verified grants intersected with the installation policy (plus forced keys). A tampered or unsigned file grants nothing. */
   async grants(): Promise<Grants["files"]> {
+    const files = await this.signedGrants(), policy = this.policy(), result: Grants["files"] = {};
+    for (const [file, entry] of Object.entries(files)) {
+      // Forced keys are a superadmin decision beyond the installation policy (see `force`).
+      const keys = [...new Set([...entry.keys.filter(key => policy[file]?.includes(key)), ...this.forcing() ? entry.forced ?? [] : []])];
+      if (keys.length) result[file] = { ...entry, keys };
+    }
+    return result;
+  }
+  /** The verified stored grants, unfiltered: the base for every change. */
+  private async signedGrants(): Promise<Grants["files"]> {
     const text = await readSmall(this.grantsFile);
     if (text === undefined) return {};
     // An unusable key grants nothing (base configuration only); it never stops the agent or its plugins.
@@ -105,16 +116,11 @@ export class ConfigOverlays {
     if (parsed.version !== 1 || !plainObject(parsed.files) || typeof parsed.mac !== "string") return {};
     const files = parsed.files as Grants["files"];
     for (const entry of Object.values(files)) if (!plainObject(entry) || !Array.isArray(entry.keys) || typeof entry.by !== "string" || typeof entry.at !== "string" ||
-      entry.forced !== undefined && entry.forced !== true || entry.keys.some(key => typeof key !== "string" || !KEY.test(key))) return {};
+      entry.forced !== undefined && (!Array.isArray(entry.forced) || !entry.forced.length) ||
+      [...entry.keys, ...entry.forced ?? []].some(key => typeof key !== "string" || !KEY.test(key))) return {};
     const expected = Buffer.from(this.sign(key, files)), actual = Buffer.from(parsed.mac);
     if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return {};
-    const policy = this.policy(), result: Grants["files"] = {};
-    for (const [file, entry] of Object.entries(files)) {
-      // A forced grant is a superadmin decision beyond the installation policy (see `force`).
-      const keys = entry.forced && this.forcing() ? entry.keys : entry.keys.filter(key => policy[file]?.includes(key));
-      if (keys.length) result[file] = { ...entry, keys };
-    }
-    return result;
+    return files;
   }
   private async writeGrants(files: Grants["files"]): Promise<void> {
     const key = await this.key(true);
@@ -128,9 +134,9 @@ export class ConfigOverlays {
       const chosen = keys.length ? keys : allowed;
       const refused = chosen.filter(key => !allowed.includes(key));
       if (refused.length) throw Error(`Not overlayable in this installation: ${refused.join(", ")} (allowed: ${allowed.join(", ")})`);
-      const grants = await this.grants();
-      const merged = [...new Set([...(grants[file]?.keys ?? []), ...chosen])];
-      grants[file] = { keys: merged, by, at: this.now().toISOString(), ...grants[file]?.forced ? { forced: true as const } : {} };
+      const grants = await this.signedGrants();
+      const merged = [...new Set([...(grants[file]?.keys ?? []).filter(key => allowed.includes(key)), ...chosen])];
+      grants[file] = { ...grants[file], keys: merged, by, at: this.now().toISOString() };
       await this.writeGrants(grants);
       this.emit(file);
       return merged;
@@ -145,12 +151,29 @@ export class ConfigOverlays {
     return this.serial(async () => {
       if (!this.forcing()) throw Error("Forced configuration overlays are disabled in this installation (components.enabled: false)");
       if (!FILE.test(file) || !keys.length || keys.some(key => !KEY.test(key))) throw Error("Invalid forced overlay");
-      const grants = await this.grants();
-      const merged = [...new Set([...(grants[file]?.keys ?? []), ...keys])];
-      grants[file] = { keys: merged, by, at: this.now().toISOString(), forced: true };
+      const grants = await this.signedGrants();
+      const forced = [...new Set([...(grants[file]?.forced ?? []), ...keys])];
+      grants[file] = { keys: grants[file]?.keys ?? [], by, at: this.now().toISOString(), forced };
       await this.writeGrants(grants);
       this.emit(file);
-      return merged;
+      return forced;
+    });
+  }
+  /** Stored forced releases per file (whether or not forcing is currently enabled). */
+  async forcedKeys(): Promise<Record<string, string[]>> {
+    return Object.fromEntries(Object.entries(await this.signedGrants()).filter(([, entry]) => entry.forced?.length).map(([file, entry]) => [file, [...entry.forced!]]));
+  }
+  /** Withdraws forced keys only (e.g. on component removal); releases within the policy stay. */
+  unforce(file: string, keys: string[]): Promise<void> {
+    return this.serial(async () => {
+      const grants = await this.signedGrants(), entry = grants[file];
+      if (!entry?.forced) return;
+      const forced = entry.forced.filter(key => !keys.includes(key));
+      if (forced.length) grants[file] = { ...entry, forced };
+      else if (entry.keys.length) { const { forced: _drop, ...rest } = entry; grants[file] = rest; }
+      else delete grants[file];
+      await this.writeGrants(grants);
+      this.emit(file);
     });
   }
   async baseExists(file: string): Promise<boolean> {
@@ -161,9 +184,12 @@ export class ConfigOverlays {
   /** Superadmin only. Empty `keys` revokes the file; its overlay values stop applying immediately. */
   revoke(file: string, keys: string[]): Promise<string[]> {
     return this.serial(async () => {
-      const grants = await this.grants();
-      const remaining = keys.length ? (grants[file]?.keys ?? []).filter(key => !keys.includes(key)) : [];
-      if (remaining.length) grants[file] = { ...grants[file]!, keys: remaining }; else delete grants[file];
+      const grants = await this.signedGrants(), entry = grants[file];
+      const remaining = keys.length ? (entry?.keys ?? []).filter(key => !keys.includes(key)) : [];
+      const forced = keys.length ? (entry?.forced ?? []).filter(key => !keys.includes(key)) : [];
+      if (remaining.length || forced.length) grants[file] = { ...entry!, keys: remaining, ...forced.length ? { forced } : { forced: undefined } };
+      else delete grants[file];
+      if (grants[file] && !grants[file]!.forced) delete grants[file]!.forced;
       await this.writeGrants(grants);
       this.emit(file);
       return remaining;
@@ -216,7 +242,7 @@ export class ConfigOverlays {
   }
   async status(): Promise<{ file: string; overlayable: string[]; released: string[]; overlaid: string[] }[]> {
     const policy = { ...this.policy() }, grants = await this.grants();
-    for (const [file, entry] of Object.entries(grants)) if (entry.forced) policy[file] = [...new Set([...(policy[file] ?? []), ...entry.keys])];
+    for (const [file, entry] of Object.entries(await this.signedGrants())) if (entry.forced && this.forcing()) policy[file] = [...new Set([...(policy[file] ?? []), ...entry.forced])];
     return Promise.all(Object.entries(policy).map(async ([file, overlayable]) => ({
       file, overlayable, released: grants[file]?.keys ?? [],
       overlaid: Object.keys(await this.overlayValues(file).catch(() => ({}))).filter(key => grants[file]?.keys.includes(key)) })));
