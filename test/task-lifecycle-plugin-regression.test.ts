@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { taskLifecyclePlugin } from "../src/task-lifecycle-plugin.js";
-import { reviewTaskLifecycleProposal } from "../src/task-lifecycle-review.js";
+import { taskLifecycleAuthorizer, reviewTaskLifecycleProposal } from "../src/task-lifecycle-review.js";
 import { validatePlan } from "../src/task-lifecycle.js";
 
 test("current open order remains visible during a generated continuation without queued session tasks", async () => {
@@ -21,8 +21,8 @@ test("current open order remains visible during a generated continuation without
   await assert.rejects(tool.execute({ action: "propose-plan", id: "order", plan }, { sessionKey: "session" }), /Exact stored task required/);
 });
 
-test("a delayed approval cannot stage a plan after task revision or input changes", async () => {
-  for (const change of ["revision", "input"] as const) {
+test("a delayed verdict cannot stage or misclassify a plan after task revision or input changes", async () => {
+  for (const change of ["revision", "input"] as const) for (const allowed of [true, false]) {
     const task = { id: "order", generation: 1, revision: 1, operatorStatus: "open", original: "Fix it", sources: [{ id: "source" }], technical: { state: "open" } };
     const input = { source: "cron", text: "continue", taskRef: { id: "order", generation: 1 } };
     const session = { current: input, tasks: [] };
@@ -37,9 +37,36 @@ test("a delayed approval cannot stage a plan after task revision or input change
     const pending = tool.execute({ action: "propose-plan", id: "order", plan }, { sessionKey: "session" });
     if (change === "revision") currentTask = { ...task, revision: 2 };
     else session.current = { ...input, text: "new input" };
-    approve(true);
+    approve(allowed);
     await assert.rejects(pending, /Task or input changed during authorization/);
     assert.equal(staged, 0, change);
+  }
+});
+
+test("deferred supervisor verdict distinguishes stale input from rejection through plugin", async () => {
+  for (const change of ["none", "identity", "text"] as const) for (const allowed of [true, false]) {
+    const task = { id: "order", generation: 1, revision: 1, operatorStatus: "open", original: "Fix it", sources: [{ id: "source" }], technical: { state: "open" } };
+    const input = { source: "cron", text: "continue", taskRef: { id: "order", generation: 1 } };
+    const session = { current: input, tasks: [] };
+    const store = { tasks: () => [task], taskIsOpen: () => true, coreTask: () => task };
+    let staged = 0;
+    const harness: any = { opts: { executionStore: store }, sessions: new Map([["session", session]]), taskPlanEvidence: () => ({}), proposeTaskPlan: () => { staged++; } };
+    let resolveReview!: (answer: string) => void;
+    let tool: any;
+    await taskLifecyclePlugin(harness, taskLifecycleAuthorizer(
+      key => harness.sessions.get(key)?.current,
+      () => false,
+      () => new Promise(resolve => { resolveReview = resolve; }),
+    )).activate({ registerCommand() {}, registerTool(value: unknown) { tool = value; } } as any);
+    const plan = [{ id: "fix", title: "Fix it", kind: "work", status: "running", sourceId: "source" }];
+    const pending = tool.execute({ action: "propose-plan", id: "order", plan }, { sessionKey: "session" });
+    if (change === "identity") session.current = { ...input };
+    if (change === "text") input.text = "changed";
+    resolveReview(JSON.stringify({ allowed }));
+    if (change !== "none") await assert.rejects(pending, /Task or input changed during authorization/);
+    else if (!allowed) await assert.rejects(pending, /Proposal not supported/);
+    else assert.match(await pending, /vorgemerkt/);
+    assert.equal(staged, change === "none" && allowed ? 1 : 0);
   }
 });
 

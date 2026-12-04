@@ -27,6 +27,29 @@ export async function reviewTaskLifecycleProposal(
   return parseTaskLifecycleVerdict(answer);
 }
 
+/** Construct the production lifecycle authorizer so its asynchronous wiring is testable. */
+export function taskLifecycleAuthorizer<T extends { source: string; text: string; taskRef?: unknown }>(
+  current: (key: string) => T | undefined,
+  isOperator: (input: T) => boolean,
+  review: (prompt: string, signal: AbortSignal) => Promise<string>,
+) {
+  return async (key: string, proposal: object, signal?: AbortSignal): Promise<boolean> => {
+    const input = current(key);
+    if (!input) return false;
+    if ((proposal as { action?: string }).action !== "propose-plan" && !isOperator(input)) return false;
+    const originalText = input.text;
+    const payload = JSON.stringify({ proposal, input: { source: input.source, text: originalText }, currentTask: input.taskRef });
+    const allowed = await reviewTaskLifecycleProposal(payload, review, signal);
+    return currentTaskLifecycleVerdict(allowed, input, current(key), originalText, input.text);
+  };
+}
+
+/** Do not report a review of superseded input as an authority rejection. */
+export function currentTaskLifecycleVerdict(allowed: boolean, original: object, current: object | undefined, originalText: string, currentText: string): boolean {
+  if (current !== original || currentText !== originalText) throw Error("Task or input changed during authorization");
+  return allowed;
+}
+
 /** Parse a supervisor verdict without treating an unavailable reviewer as a rejection. */
 export function parseTaskLifecycleVerdict(answer: string): boolean {
   const trimmed = answer.trim();

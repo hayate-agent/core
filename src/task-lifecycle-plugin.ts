@@ -60,9 +60,10 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
         const proposal = { action: args.action, task: { id: task.id, generation: task.generation, revision: task.revision,
           operatorStatus: task.operatorStatus, original: task.original, sources: task.sources, technical: task.technical, plan: task.plan },
           ...(args.action === "propose-plan" ? { plan: args.plan, observed: harness.taskPlanEvidence(ctx.sessionKey) } : {}) };
-        if (!await authorize(ctx.sessionKey, proposal, ctx.signal)) throw Error("Proposal not supported by current operator authority/outcomes");
+        const allowed = await authorize(ctx.sessionKey, proposal, ctx.signal);
         ctx.signal?.throwIfAborted();
         if (harness.sessions.get(ctx.sessionKey)?.current !== input || store.coreTask(task.id)?.revision !== task.revision) throw Error("Task or input changed during authorization");
+        if (!allowed) throw Error("Proposal not supported by current operator authority/outcomes");
         if (args.action === "propose-plan") {
           if (input.taskRef?.id !== task.id || !Array.isArray(args.plan)) throw Error("Plan must belong to the current open order");
           harness.proposeTaskPlan(ctx.sessionKey, args.plan as TaskTodo[]);
