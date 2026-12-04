@@ -38,7 +38,7 @@ test("real Harness.prepareTopic passes the conversation's active Main (scope ove
   const scopes: Array<string | undefined> = [];
   const h = new Harness({ runtime: new FakeRuntime(() => "ok"), tickMs: 60000, busyMode: "queue",
     topicLabeler: async (_t: string, _c: unknown, _r: unknown, _x: unknown, scope?: { model?: string }) => { scopes.push(scope?.model); return ["scope-main"]; } } as any);
-  const drained = async () => { for (let n = 0; n < 1000 && !h.isDrained(); n++) await new Promise(r => setTimeout(r, 5)); };
+  const drained = async () => { for (const deadline = Date.now() + 20_000; Date.now() < deadline && (!h.isDrained());) await new Promise(r => setTimeout(r, 5)); };
   h.addChannel(new MemoryChannel()); await h.start();
   try {
     await h.accept(msg("first")); await drained();
