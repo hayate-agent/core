@@ -49,7 +49,9 @@ export function catalogLanguage(locale: string): string {
 /** Exact tag -> base language -> English. Never ask a model to translate a lifecycle notice. */
 export function message(locale: string, key: MessageKey, values: Record<string, string | number> = {}): string {
   const catalog = catalogs[catalogLanguage(locale)];
-  return catalog[key].replace(/\{([A-Za-z][A-Za-z0-9]*)\}/g, (_, name: string) => {
+  const template = catalog[key];
+  if (!template.includes("{")) return template;
+  return template.replace(/\{([A-Za-z][A-Za-z0-9]*)\}/g, (_, name: string) => {
     if (!Object.hasOwn(values, name)) throw Error(`Missing message parameter: ${name}`);
     return String(values[name]);
   });
