@@ -1,5 +1,5 @@
 {
-  "contentDigest": "1cfce3068322870dd6a1ce7dd5c8d1b2bf05e180e308e419b25f1eea054acfc0",
+  "contentDigest": "5faa5a3771bb08079dca4b1ae3c3f3152e2085a6dfe5ecc4c77d8ec46f73f99a",
   "files": [
     {
       "mode": "100644",
@@ -1309,7 +1309,7 @@
     {
       "mode": "100644",
       "path": "src/repetition-budget.ts",
-      "sha256": "ccd3b67d1e968602b07ff05d05d3220950fbef36c514a9cf78cda1952f820ee2"
+      "sha256": "a8a723df92e794ee3c32dafb49203df3d7b28e902879735bb80deb731cf6505c"
     },
     {
       "mode": "100644",
@@ -3504,7 +3504,7 @@
     {
       "mode": "100644",
       "path": "test/nongit-continuation.test.ts",
-      "sha256": "bfb9cda54e17697c43a1c420c37ec465b22b001f432b9dcffcb69df436527316"
+      "sha256": "505c37e52fc699546c970821e7f4509b5b4f6356bb6bbfeb891d64499cf49087"
     },
     {
       "mode": "100644",
@@ -3875,6 +3875,11 @@
       "mode": "100644",
       "path": "test/repetition-evidence.test.ts",
       "sha256": "d3d7686d6ad9b7de2c7dbd6c9f11f2ac680f4291ac17aa684a3913c1affb1f92"
+    },
+    {
+      "mode": "100644",
+      "path": "test/repetition-receipt-loop.test.ts",
+      "sha256": "2923afba7b8c83d95db25ab8a377ded183e25494cd6f81c5c534419c6d81a9d2"
     },
     {
       "mode": "100644",
@@ -4309,7 +4314,7 @@
     {
       "mode": "100644",
       "path": "test/software-variants.test.ts",
-      "sha256": "b478fd0ee0d230b4035d6f980eb547bd9a78345b5e680ad59d9fdd5ea14b22b7"
+      "sha256": "261aecfea57ecacd3be6eb925d6520f4554f06dced8a9522c47daea101ad3d7b"
     },
     {
       "mode": "100644",
@@ -5070,5 +5075,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "06f1597c38e83bf0da2f4c39e56ea3a3cf08f100",
   "schema": 1,
-  "sourceSHA": "827cc78a8bcd920e867e4fe1fdc560222893d133"
+  "sourceSHA": "9adf4775a2fccbceeaa7f7bd5d71b7d302fc1dbd"
 }
