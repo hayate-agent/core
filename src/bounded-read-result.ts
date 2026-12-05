@@ -15,5 +15,5 @@ export function isBoundedReadResult(message: { toolName?: string; isError?: bool
   const part = message.content[0];
   if (part?.type !== "text" || typeof part.text !== "string" || part.text.length > MAX_RANGE_RESULT_CHARS) return false;
   const receipt = (message.details as ReturnType<typeof boundedReadDetails> | undefined)?.hayateReadRange;
-  return receipt?.version === 1 && receipt.resultHash === readResultHash(part.text);
+  return receipt?.version === 1 && typeof receipt.resultHash === "string" && receipt.resultHash.length === 64 && receipt.resultHash === readResultHash(part.text);
 }
