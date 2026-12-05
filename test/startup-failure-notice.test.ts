@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { spawn } from "node:child_process";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 
-test("failed channel startup never emits a ready/restarted notice", { timeout: 25000 }, async () => {
+test("failed channel startup never emits a ready/restarted notice", heavy({ timeout: 25000 }), async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "failed-start-notice-"));
   await writeFile(path.join(home, "failed-gateway.mjs"), `export default {apiVersion:1,activate(api){api.registerChannel({name:'offline',async start(){throw Error('fixture gateway unavailable')},async send(){throw Error('must not send')},async stop(){}})}};`);
   await writeFile(path.join(home, "hayate-agent.yaml"), JSON.stringify({ agent: "failed-start-fixture", softwareUpdates: { enabled: false },

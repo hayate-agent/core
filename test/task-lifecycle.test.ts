@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -352,7 +353,7 @@ test("oversized order constraints fail assessment packaging closed, never fall b
   assert.equal(rendered, undefined);
 });
 
-test("large historical book is paged durably; later enrollments, lookup, restart and closure remain functional", async t => {
+test("large historical book is paged durably; later enrollments, lookup, restart and closure remain functional", heavy(), async t => {
   const { store, file } = await storeFixture(t);
   const initial = await store.enrollTask("room", "seed", "Original", "seed", "operator");
   const ledger = store.snapshot(); const book = ledger.taskBook!;
@@ -390,7 +391,7 @@ test("offline page reclamation requires the home lock and preserves the committe
   const reload = new ExecutionStore(file); await reload.load(); assert.equal(reload.coreTask(ref.id)!.operatorStatus, "done");
 });
 
-test("multiple near-limit escaped requests remain separately readable without oversized pages", async t => {
+test("multiple near-limit escaped requests remain separately readable without oversized pages", heavy(), async t => {
   const { store, file } = await storeFixture(t);
   const original = "\u0001".repeat(16 * 1024 * 1024);
   const first = await store.enrollTask("room", "large-1", original, "large-1", "operator");

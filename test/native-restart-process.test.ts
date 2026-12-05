@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { spawn } from "node:child_process";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
 const delay = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
-for (const entry of ["dist/cli.js", "dist/launcher.js"]) test(`${entry}: real /restart closes a hung plugin within shared deadline, then boots a replacement`, { timeout: 45_000 }, async () => {
+for (const entry of ["dist/cli.js", "dist/launcher.js"]) test(`${entry}: real /restart closes a hung plugin within shared deadline, then boots a replacement`, heavy({ timeout: 45_000 }), async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "hy-rst-"));
   const stdout: string[] = [], stderr: string[] = [];
   await writeFile(path.join(home, "hung-plugin.mjs"), "export default {apiVersion:1,activate(api){api.onStop(()=>new Promise(()=>{}));}};");

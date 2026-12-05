@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-for (const external of [false, true]) test(`real PI next-call persona refresh preserves history (${external ? 'external' : 'native'})`, async () => {
+for (const external of [false, true]) test(`real PI next-call persona refresh preserves history (${external ? 'external' : 'native'})`, heavy(), async () => {
  const home = await mkdtemp(path.join(os.tmpdir(), 'persona-live-'));
  try {
  const code = `
