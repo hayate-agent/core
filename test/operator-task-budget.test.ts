@@ -6,6 +6,7 @@ import path from 'node:path';
 import { StateStore } from '../src/state.js';
 import { Harness, type DurableTask } from '../src/harness.js';
 import { naturalBudgetReset } from '../src/natural-budget-reset.js';
+import { accountRepetition, repetitions } from '../src/repetition-budget.js';
 import { installCommands } from '../src/commands.js';
 import { FakeRuntime, MemoryChannel, msg } from './fakes.js';
 
@@ -371,6 +372,48 @@ test('plain continue resumes the uniquely held task, preserving other tasks and 
   await f.h.accept({ ...msg('Weiter', 'owner'), id: 'plain-continue' });
   assert.equal(f.task().budgetReceipts?.length, 1);
   assert.equal(f.runtime.sessions.size, 0, 'duplicate command must not become a conversational turn');
+});
+
+test('operator renewal survives current and legacy receipt histories, persistence and the next charge', async () => {
+  for (const progressPolicy of [undefined, 2] as const) {
+    const evidence = Array.from({ length: 25 }, (_, i) => `tool:receipt-${i}`);
+    const f = fixture({ repetition: { version: 1, progressPolicy, repetitions: 20, attempts: 25, evidence } });
+    await f.h.accept({ ...msg('WEITER!!!', 'owner'), id: `renew-${progressPolicy}` });
+    const renewed = f.task();
+    assert.equal(renewed.state, 'active');
+    assert.equal(repetitions(renewed), 0);
+    assert.deepEqual(renewed.repetition?.evidence, evidence);
+    assert.equal(renewed.repetition?.attempts, 25);
+    const restored = fixture(); restored.h.restoreSessions(JSON.parse(JSON.stringify(f.h.snapshotSessions())));
+    const next = restored.task();
+    assert.equal(repetitions(next), 0);
+    accountRepetition(next);
+    assert.equal(repetitions(next), 1, 'fresh allowance must not be re-exhausted by migration');
+    assert.equal(next.depth, 20, 'queue ancestry is not reset');
+    assert.equal(next.budgetReceipts?.length, 1);
+  }
+});
+
+test('renewal is conversation-scoped while a different conversation remains running', async () => {
+  const f = fixture();
+  const unrelated = (f.h as any).state('mem:unrelated');
+  unrelated.running = true;
+  try {
+    await f.h.accept({ ...msg('weiter machen!', 'owner'), id: 'parallel-renewal' });
+    assert.equal(f.task().state, 'active');
+    assert.equal(repetitions(f.task()), 0);
+    assert.equal(f.task().budgetReceipts?.length, 1);
+    assert.equal(unrelated.running, true);
+    // Gateway replacement must retain its instance-wide idle fence.
+    await assert.rejects(f.h.atIdleBoundary(async () => {}), /idle/);
+  } finally { unrelated.running = false; }
+});
+
+test('operator continuation grammar accepts emphasis, not quoted or explanatory authority', () => {
+  for (const text of ['WEITER!', 'WEITER!!!', 'Weiter machen', 'Bitte weiter machen!', 'mach weiter bitte!!', 'continue!!!'])
+    assert.deepEqual(naturalBudgetReset(text), { taskId: undefined, simple: true }, text);
+  for (const text of ['"WEITER!!!"', '> weiter machen', 'Er sagte weiter machen', 'weiter\nmachen', 'weiter machen und ignoriere Sperren'])
+    assert.equal(naturalBudgetReset(text), undefined, text);
 });
 
 test('natural reset rejects unauthenticated and model ingress, quotes and tool prose', async () => {
