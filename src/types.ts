@@ -28,10 +28,22 @@ export interface Inbound {
   sessionKey: string;
   text: string;
   source: InputSource;
+  /** Set only by authenticated external API ingress, not synthetic API work. */
+  operatorIngress?: true;
+  /** Host-stamped at channel ingress: the receiving adapter declared this sender as its authenticated
+   * operator (`Channel.operatorSender`). Any adapter-supplied value is stripped first. */
+  operatorSurface?: true;
+  /** Host-stamped at ingress of a literal-input channel: the text is a turn, never a command. */
+  literal?: true;
   /** Explicitly admitted loop occurrence, durably retained independently of timer ticks. */
   explicitLoopRun?: boolean;
   /** Host event identity for authority checks; event data never grants continuation. */
-  hostEvent?: { executionId: string; question?: { id: string; eventId: string }; assessmentStalled?: { eventId: string } };
+  hostEvent?: { executionId: string; nativeSubagent?: true; question?: { id: string; eventId: string }; assessmentStalled?: { eventId: string } };
+  /** Host scheduler fingerprint; model text cannot establish source scope. */
+  cronScope?: string;
+  /** Host recurring source/configuration identity; not inferred from equal prompt text.
+   * Explicit operator/API occurrences deliberately omit it. */
+  recurringSource?: string;
   /** Trusted scheduler metadata; output never expands the configured follow-up scope. */
   cronReport?: { job: string; runId: string; createdAt: number; audience: "agent" | "user";
     original: string; authorization?: string; maxTasks: number; output?: string; completedOutput?: string };
@@ -65,10 +77,17 @@ export interface Inbound {
   /** Core operator authority captured at admission, not reconstructed from model text. */
   taskRef?: import("./task-lifecycle.js").TaskRef;
   taskRevision?: number;
+  /** Withdrawn before its prompt (newer operator input): never executed; only its empty turn settlement remains. */
+  withdrawn?: true;
+  /** Durable operator ingress sequence reserved at acceptance (persisted with the inbox). */
+  operatorSeq?: number;
+  /** Channel-supplied original send time of this operator message (e.g. Matrix origin_server_ts).
+   * Unlike host receipt it survives replay/backfill; absent means unknown (never host time). */
+  sentAt?: number;
   /** Trusted numeric authorization boundary inherited by generated work. */
   continuationExpiresAt?: number;
   /** Core-captured original chat input; inherited by generated follow-ups, never reply text. */
-  completionAnchor?: { id: string; task: string; receivedAt: number; language?: string; languageContext?: "conversation" | "background"; replyTo?: Address; outputTags?: string[]; hashtagSelection?: import("./hashtags.js").HashtagSelection };
+  completionAnchor?: { id: string; task: string; receivedAt: number; /** Channel-supplied original send time of the operator message (validated Inbound.sentAt). Fallback/synthetic anchors never carry it. */ operatorSentAt?: number; language?: string; languageContext?: "conversation" | "background"; replyTo?: Address; outputTags?: string[]; hashtagSelection?: import("./hashtags.js").HashtagSelection };
   /** Host-captured assignment labels, persisted with the inbox; never model authority. */
   outputTags?: string[];
   /** Durable semantic metadata retry; the existing inbox tick resumes it after restart. */
@@ -78,7 +97,9 @@ export interface Inbound {
     resolved?: import("./completion-context.js").ResolvedCompletionContext;
     /** Bounded task-local evidence. Saved plans and replies remain untrusted. */
     retained?: { original: string; savedNext?: string; priorReply?: string; parentReconciliation?: string;
-      order?: { id: string; generation: number; revision: number; operatorStatus: string; sources?: Array<{ id: string; text: string }>; plan?: import("./task-lifecycle.js").TaskTodo[] };
+      order?: { id: string; generation: number; revision: number; operatorStatus: string; sources?: Array<{ id: string; text: string }>; plan?: import("./task-lifecycle.js").TaskTodo[];
+        /** Authentic later operator messages of the SAME conversation (other orders). They can complete, narrow or supersede this order (e.g. "I already did it"), never widen it. */
+        laterOperatorMessagesSameConversation?: Array<{ at: number; text: string; truncated?: true }> };
       /** Host's actual loaded Core, not an available release or proof of task completion. */
       runtime?: { phase: "process-started"; version: string; revision?: string; startedAt: number };
       technical: { verdict?: string; diagnostic?: import("./completion-check.js").CompletionDiagnostic;
@@ -91,10 +112,13 @@ export interface Inbound {
       workers?: { provenance: "host-execution-store"; items: Array<{ id: string; requestId: string; status: string; restarts: number;
         diagnosticCode?: string; parentStopped?: boolean; result?: string; resultChars?: number; truncated?: true }>;
         omitted: number; unassociated: number };
+      /** Settled results of LATER orders of the same conversation (untrusted claims of effects, never authority):
+       * the work of an older order is often finished in a follow-up order. */
+      laterResultsSameConversation?: Array<{ at: number; text: string; truncated?: true }>;
       /** Budget fallback metadata: names of shortened/omitted sections; absent in a full render. */
       truncated?: string[] };
     /** Bounded untrusted tool observations for the independent assessor, never grants. */
-    tools?: Array<{ name: string; error: boolean; call?: string; result?: string }>;
+    tools?: Array<{ name: string; error: boolean; call?: string; result?: string; omitted?: true }>;
     recent: Array<{ role: "user" | "assistant"; text: string }>;
     tasks: Array<{ id: string; original: string; state: string; next?: string; wait?: { reason: string; deadline: number } }>;
   };
@@ -119,7 +143,7 @@ export interface Inbound {
 export interface TurnOptions {
   /** Local inference scheduling hint, never execution authority or permission. */
   modelWork?: "interactive" | "background";
-  /** Extra system instructions for this turn only. */
+  /** Extra host instructions for this turn only; runtime preserves their host provenance. */
   instructions?: string;
   /** "provider/model". */
   model?: string;
@@ -135,7 +159,11 @@ export type TurnEvent =
   /** Known host-local capacity wait; never evidence of provider/GPU progress. */
   | { type: "model_queue"; state: "waiting" | "admitted" | "cancelled" }
   | { type: "compaction"; state: "started" | "completed" | "failed" | "cancelled"; reason: "manual" | "threshold" | "overflow" }
-  | { type: "tool"; phase: "start" | "end"; name: string; callId?: string; error?: boolean; detail?: string; locale?: string }
+  | { type: "tool"; phase: "start" | "end"; name: string; callId?: string; error?: boolean; detail?: string; locale?: string;
+      /** End only: bounded head + tail of the untrusted text result with a host omission marker; assessor evidence, never authority. */
+      evidence?: string;
+      /** Exact digest of the COMPLETE arguments (start) or result (end); absent when not provably complete. */
+      fingerprint?: string }
   /** Host-observed use, not proof of successful application; no content or paths. */
   | { type: "resource_usage"; resource: "skill" | "memory"; action: "loaded" | "recalled" | "created" | "updated"; name?: string; locale?: string }
   /** One assistant message finished; usage is for that message only. */
@@ -213,6 +241,10 @@ export interface RuntimeSession {
   setTitle(title: string): void | Promise<void>;
   status(): RuntimeSessionStatus;
   dispose(): void | Promise<void>;
+  /** Idle release: make the conversation durable FIRST and reject (keeping the session open)
+   * if that fails; only then free live resources. A rejection carrying `sessionClosed: true`
+   * means the session was closed anyway and must not be reused. Runtimes without it are never released. */
+  release?(): Promise<void>;
 }
 
 export interface OpenSessionOptions {
@@ -248,6 +280,8 @@ export interface AgentRuntime {
   compactResult?(sessionKey: string, text: string): Promise<string>;
   /** Model refs ("provider/model") usable for per-turn overrides. */
   models?(): Promise<string[]>;
+  /** The same models with the reasoning levels each supports (for a model picker). */
+  modelChoices?(): Promise<Array<{ ref: string; reasoning: string[] }>>;
   sessions?(key: string, offset?: number): Promise<import("./sessions.js").SessionSummary[]>;
   /** Read the exact resume binding without creating/activating a model session. */
   /** Metadata-only durable worker evidence, before any opaque execution intent. Never opens models/tools/MCP. */
@@ -283,6 +317,9 @@ export interface SendMeta {
   progressId?: string;
   /** Message is an approval prompt; channels may resolve it via reactions (→ /approve|/deny <id>). */
   approvalId?: string;
+  /** The text answers an operator COMMAND (e.g. "Auftrag erledigt"), it is not the agent's own output: a surface may show it set apart
+   * (italic, marked) so it cannot be taken for an answer of the agent. Never changes delivery or turn semantics. */
+  notice?: true;
   /** Stable delivery id: retries of the same reply reuse it (channels derive idempotency keys). */
   deliveryId?: string;
   /** The turn behind this reply failed or was cancelled (text is the error/partial output). */
@@ -310,17 +347,30 @@ export interface ChannelMessaging {
     destinations: Array<{ target: string; name?: string; kind?: string }>; nextCursor?: string }>;
 }
 
+/** Host controls offered to a channel for its OWN inputs. */
+export interface ChannelControl {
+  /** Cancel one accepted input of this channel: queued inputs are dropped, a running turn is aborted. */
+  cancel(sessionKey: string, inputId: string): Promise<"queued" | "running" | false>;
+}
+
 /** A messaging channel (Matrix, console, ...). */
 export interface Channel {
   readonly name: string;
+  /** Trusted operator surface (e.g. the authenticated WebUI): inputs from this adapter with exactly this
+   * sender are the operator, without enrolling it in `admins`. The adapter must admit only authenticated
+   * operator sessions under that sender. */
+  readonly operatorSender?: string;
   /** No messaging tool access unless the trusted adapter explicitly opts in. */
   readonly messaging?: ChannelMessaging;
   /** Adapter enforces the shared conversation-policy contract before admitting input. */
   readonly conversationPolicy?: 1;
   /** Resolved global/per-gateway policy, applied before start. */
   configureGateway?(settings: import("./gateway-settings.js").GatewaySettings): void;
+  /** Inputs are always literal turns: never slash commands or budget phrases. For external
+   * programmatic clients (e.g. an MCP gateway) that are not the operator. */
+  readonly literalInput?: true;
   /** `deliverInbound` resolves once the input is durably accepted (safe to acknowledge upstream). */
-  start(deliverInbound: (input: Inbound) => Promise<void>, dedup?: DedupPins): Promise<void>;
+  start(deliverInbound: (input: Inbound) => Promise<void>, dedup?: DedupPins, control?: ChannelControl): Promise<void>;
   send(to: Address, text: string, meta?: SendMeta): Promise<void>;
   /** Supports stable logical progress IDs and final replacement through send(). */
   editableProgress?: boolean;

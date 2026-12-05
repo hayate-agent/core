@@ -12,6 +12,7 @@ import { reclaimTaskBookOffline } from "../src/task-book-maintenance.js";
 import { SessionLock } from "../src/session-lock.js";
 import { mkdir } from "node:fs/promises";
 import { taskLifecyclePlugin } from "../src/task-lifecycle-plugin.js";
+import { reviewTaskLifecycleProposal } from "../src/task-lifecycle-review.js";
 import { DispatcherRuntime } from "../src/dispatcher-runtime.js";
 import { FakeRuntime, MemoryChannel, msg, ROOM } from "./fakes.js";
 import { enrollTask, operatorTransition, commitTaskOutcome, expireInactiveTasks, taskOpen, validateTaskBook, renderTask, type TaskBook, type TaskTodo } from "../src/task-lifecycle.js";
@@ -164,7 +165,7 @@ test("simple Main task needs no Dispatcher or plan and closed authority survives
   const reload = new ExecutionStore(file); await reload.load(); assert.equal(reload.tasks()[0].operatorStatus, "done");
 });
 
-test("planned Main work commits and displays research/skill todos from the same stored outcome", async t => {
+test("planned Main work commits research/skill todos from the same stored outcome without pushing the checklist into chat", async t => {
   const { store } = await storeFixture(t); let h!: Harness;
   const runtime = new FakeRuntime(() => {
     const input = h.sessions.get("mem:room1")!.current!;
@@ -183,9 +184,9 @@ test("planned Main work commits and displays research/skill todos from the same 
   const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
   await h.submit({ ...msg("Implement a multi-step fix"), id: "operator" }); await h.drained();
   assert.equal(checked, true); assert.equal(store.tasks()[0].plan![0].status, "done");
-  const text = channel.sent.map(s => s.text).join("\n"); assert.match(text, /\[x\] todo-0: memory-research/);
-  assert.match(text, /skill-research/); assert.match(text, /internet-research/); assert.match(text, /skill-check/);
-  assert.equal(channel.sent.filter(s => s.text.includes("Generation 1, Revision")).length, 1);
+  const kinds = store.tasks()[0].plan!.map(todo => todo.kind);
+  for (const kind of ["memory-research", "skill-research", "internet-research", "skill-check"]) assert.ok(kinds.includes(kind as TaskTodo["kind"]), kind);
+  assert.equal(channel.sent.filter(s => s.text.includes("Generation 1, Revision")).length, 0, "checklist is pull-only (/orders show)");
 });
 
 test("validator adds a scoped todo only from the current settled outcome", async t => {
@@ -202,7 +203,7 @@ test("validator adds a scoped todo only from the current settled outcome", async
     anchor: { id: "original", task: "Implement a multi-step fix", receivedAt: 1, replyTo: ROOM } }] }]);
   await h.submit({ ...msg("Continue the authorized task"), id: "original", taskId: "original", taskRef: ref, replyTo: ROOM }); await h.drained();
   assert.equal(checked, true, "validator invoked"); assert.ok(store.coreTask(ref.id)!.plan!.some(todo => todo.id === "new-check"));
-  assert.match(channel.sent.map(item => item.text).join("\n"), /new-check/);
+  assert.doesNotMatch(channel.sent.map(item => item.text).join("\n"), /new-check/, "plan edits are not pushed into chat");
 });
 
 test("late child outcome for an operator-completed order is delivered as evidence without any Main or validator call", async t => {
@@ -233,6 +234,31 @@ test("reopened generation works from a new session without reviving old bound ta
   assert.equal(store.taskBinding("old-room", "old")!.generation, 1); assert.equal(store.taskBinding("new-room", task.id)!.generation, 2);
 });
 
+test("plugin supervisor verdict controls real harness plan settlement", async t => {
+  for (const allowed of [true, false]) {
+    const { store } = await storeFixture(t);
+    let h!: Harness;
+    let tool: any;
+    let proposed: TaskTodo[] = [];
+    const runtime = new FakeRuntime(() => (async () => {
+      const input = h.state("mem:room1").current!;
+      const task = store.coreTask(input.taskRef!.id)!;
+      proposed = [{ id: "diagnose", title: "Diagnose", kind: "source-research", status: "done", sourceId: task.sources[0].id, outcome: "Inspected evidence" },
+        { id: "resolve", title: "Resolve", kind: "work", status: "running", sourceId: task.sources[0].id }];
+      if (allowed) await tool.execute({ action: "propose-plan", id: task.id, plan: proposed }, { sessionKey: "mem:room1" });
+      else await assert.rejects(tool.execute({ action: "propose-plan", id: task.id, plan: proposed }, { sessionKey: "mem:room1" }), /Proposal not supported/);
+      assert.equal(store.coreTask(task.id)!.plan, undefined, "plan is not committed before settlement");
+      return "Work continues";
+    })() as unknown as string);
+    h = new Harness({ runtime, executionStore: store, taskLifecycle: { enabled: true } });
+    h.onStateChange = async () => {}; h.addChannel(new MemoryChannel()); t.after(() => h.stop(0));
+    await taskLifecyclePlugin(h, async (_key, proposal, signal) => reviewTaskLifecycleProposal(JSON.stringify({ proposal }), async () => JSON.stringify({ allowed }), signal))
+      .activate({ registerCommand() {}, registerTool(value: unknown) { tool = value; } } as any);
+    await h.submit({ ...msg("Fix the dashboard"), id: "operator" }); await h.drained();
+    assert.deepEqual(store.tasks()[0].plan, allowed ? proposed : undefined);
+  }
+});
+
 test("failed Main turn cannot commit or display a staged plan", async t => {
   const { store } = await storeFixture(t); let h!: Harness;
   const runtime = new FakeRuntime(() => {
@@ -259,6 +285,25 @@ test("explicit order commands are idempotent and independent of Dispatcher or mo
   await command.run(`reopen ${ref.id}`, { sessionKey: "second-room", inputId: "reopen-request", source: "channel", operatorAuthorized: true });
   await command.run(`reopen ${ref.id}`, { sessionKey: "second-room", inputId: "reopen-request", source: "channel", operatorAuthorized: true });
   assert.equal(store.coreTask(ref.id)!.generation, 2); assert.equal(h.state("second-room").tasks!.length, 1);
+});
+
+test("/orders lists the chat's own orders on a WebUI/workspace chat; messengers and /orders all list everything", async t => {
+  const { store } = await storeFixture(t);
+  const mine = await store.enrollTask("webui:chat-a", "a", "Order from chat A", "a", "operator");
+  const other = await store.enrollTask("webui:chat-b", "b", "Order from chat B", "b", "operator");
+  const matrix = await store.enrollTask("matrix:!room", "m", "Order from Matrix", "m", "operator");
+  const h = new Harness({ runtime: new FakeRuntime(), executionStore: store, taskLifecycle: { enabled: true } });
+  h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const plugins = new PluginHost(); await plugins.load([], { agent: "fixture", home: "/tmp", cwd: "/tmp" }, [], [], [taskLifecyclePlugin(h, async () => true)]);
+  const orders = plugins.commands.get("orders")!;
+  const webui = (args: string, sessionKey = "webui:chat-a") => orders.run(args, { sessionKey, inputId: `in-${args}-${sessionKey}`, source: "channel", operatorAuthorized: true, chatSurface: true }) as Promise<string>;
+  const own = await webui("");
+  assert.match(own, new RegExp(mine.id)); assert.doesNotMatch(own, new RegExp(other.id)); assert.doesNotMatch(own, new RegExp(matrix.id));
+  assert.match(await webui("", "webui:empty"), /Keine Aufträge in diesem Chat/);
+  for (const all of [await webui("all"), await orders.run("", { sessionKey: "matrix:!room", source: "channel", operatorAuthorized: true }) as string])
+    for (const ref of [mine, other, matrix]) assert.match(all, new RegExp(ref.id));
+  await webui(`done ${matrix.id}`);
+  assert.equal(store.coreTask(matrix.id)!.operatorStatus, "done", "exact-id decisions work across chats");
 });
 
 test("order command cannot rebind or close an unrelated running operator input", async t => {
@@ -369,6 +414,21 @@ test("receipt capacity archives exact originals and cannot block operator closur
   await reload.beginTurn("progress-1", "room");
   await reload.settleTurn("progress-1", "room", { consumed: [], outbox: [], taskOutcome: { ref, expectedRevision: 1, eventId: "progress-1", technical: { state: "open" } } });
   assert.equal(reload.coreTask(ref.id)!.operatorStatus, "done"); assert.equal(reload.coreTask(ref.id)!.revision, 513);
+});
+
+test("plan changes are never pushed into a chat conversation; only API progress receives the checklist", async t => {
+  const { store } = await storeFixture(t);
+  const ref = await store.enrollTask("room", "operator", "Original", "operator", "operator");
+  await store.beginTurn("turn", "room");
+  const chat = await store.settleTurn("turn", "room", { consumed: [], outbox: [], taskPresentation: { to: ROOM },
+    taskOutcome: { ref, expectedRevision: 1, eventId: "turn", technical: { state: "open" }, plan: plan() } });
+  assert.deepEqual(chat.outbox, [], "a Matrix/chat operator pulls the checklist via /orders show");
+  assert.equal(store.coreTask(ref.id)!.plan!.length, 8, "the plan itself is still committed");
+  const api = await store.enrollTask("api:run", "operator", "Original", "operator", "operator");
+  await store.beginTurn("turn2", "api:run");
+  const result = await store.settleTurn("turn2", "api:run", { consumed: [], outbox: [], taskPresentation: { to: { channel: "api", target: "run" } },
+    taskOutcome: { ref: api, expectedRevision: 1, eventId: "turn2", technical: { state: "open" }, plan: plan() } });
+  assert.equal(result.outbox.length, 1); assert.equal(result.outbox[0].presentation, "progress");
 });
 
 test("a queued operator decision wins over settlement and its checklist presentation", async t => {

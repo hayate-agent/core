@@ -1,4 +1,5 @@
-import { enrollTask, operatorTransition, commitTaskOutcome, expireInactiveTasks, validateTaskBook, taskOpen, type TaskBook, type TaskRef, type TaskOutcome, type CoreTask, type TaskReceipt, taskDigest, renderTask } from "./task-lifecycle.js";
+import { TaskPlanError, retireTasks as retireBookTasks, retirableTaskIds, enrollTask, sourceSeqOf, operatorTransition, commitTaskOutcome, expireInactiveTasks, validateTaskBook, taskOpen, type TaskBook, type TaskRef, type TaskOutcome, type CoreTask, type TaskReceipt, taskDigest, renderTask, evidenceClose, laterOperatorInput } from "./task-lifecycle.js";
+import { validCronCheckpoint } from "./cron-checkpoint.js";
 import { executionMetadata, type ExecutionMetadata } from "./builtin-plugins/execution-metadata.js";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, stat } from "node:fs/promises";
@@ -8,6 +9,8 @@ import { PartitionedJson } from "./partitioned-json.js";
 import { ExecutionDependencyStorage, freezeExecutionDependency } from "./execution-dependency-storage.js";
 import { TaskBookStorage } from "./task-book-storage.js";
 import { recoveryBlock, type RecoveryStrategy, type ExecutionRecoveryPolicy } from "./execution-recovery.js";
+import { message, resolveLanguage } from "./language.js";
+import { swarmRevisionRef } from "./dispatcher-swarm.js";
 
 /** Exact host state fence for evidence-backed parent continuation. */
 export function executionRecoveryHash(task: Readonly<Execution>): string {
@@ -71,7 +74,7 @@ export class ExecutionAssessmentHold extends Error {
 
 /** Retained work made no observed progress; automatic transport retries cannot release it. */
 export class ExecutionAssessmentStalled extends Error {
-  constructor() { super("Prüfung ohne neue Nachweise angehalten. Neue Informationen oder eine ausdrückliche Fortsetzung sind erforderlich; bisherige Ergebnisse bleiben erhalten."); }
+  constructor(reason = "Assessment stopped without new evidence. New information or an explicit continuation is required; prior results are retained.") { super(reason); }
 }
 
 export class ExecutionWorkerFailure extends Error {
@@ -132,7 +135,7 @@ export interface Execution {
   controlRevision?: number;
   parentContinuation?: { requestId: string; executionHash: string; evidence: string; fingerprint: string; resumedManualPause?: boolean; at: number };
   terminalAt?: number;
-  question?: { id: string; text: string; answer?: string; retainedAssessment?: boolean; eventId?: string };
+  question?: { id: string; text: string; answer?: string; retainedAssessment?: boolean; eventId?: string; /** Swarm proposal: only the authenticated operator may answer. */ swarm?: true };
   /** Durable receipt for the current stalled-assessment notification. */
   assessmentStalledEventId?: string;
   /** Question episode represented by the stalled notification. */
@@ -157,11 +160,23 @@ export interface ExecutionEvent {
   automaticRetryAt?: number;
   requiresAttention?: boolean;
 }
+/** Identity watermark of all authentic operator sources of a conversation's non-scheduled
+ * orders: any new operator source changes it, independent of clock resolution or rollback. */
+function operatorMarkOf(book: TaskBook | undefined, sessionKey: string): string {
+  if (!book) return "";
+  const ids = new Set(book.bindings.filter(b => b.sessionKey === sessionKey).map(b => b.ref.id));
+  const sources = book.tasks.filter(t => ids.has(t.id) && !t.scheduled)
+    .flatMap(t => t.sources.filter(src => src.kind === "operator").map(src => `${t.id}:${src.id}`)).sort();
+  return createHash("sha256").update(JSON.stringify(sources)).digest("hex").slice(0, 32);
+}
 export interface TurnSettlement {
+  /** Rejected advisory metadata is evidence, never a reason to replay a finished runtime. */
+  rejectedTaskPlan?: { plan: import("./task-lifecycle.js").TaskTodo[]; reason: string };
   taskOutcome?: TaskOutcome;
   taskPresentation?: { to: import("./types.js").Address };
   repetition?: import("./repetition-budget.js").RepetitionBudget;
   cronOutput?: string;
+  cronCheckpoint?: import("./cron-checkpoint.js").CronCheckpoint;
   /** Observation only; never grants completion or continuation authority. */
   scheduledSilence?: { taskId: string; ref: TaskRef };
   outbox: import("./delivery/outbox.js").OutboxEntry[];
@@ -190,6 +205,9 @@ export class ExecutionStore {
   private data: Ledger = { version: 1, executions: [], events: [] };
   private queue: Promise<unknown> = Promise.resolve();
   private loaded = false;
+  private seqFloor = 0;
+  /** Resolves once every already queued mutation (e.g. a submission) has committed or failed. */
+  quiesce(): Promise<void> { return this.queue.then(() => undefined, () => undefined); }
   private readonly storage: PartitionedJson;
   private readonly dependencies: ExecutionDependencyStorage;
   private readonly taskBooks: TaskBookStorage;
@@ -199,6 +217,9 @@ export class ExecutionStore {
     enforceTaskAuthority?: boolean;
     /** Maximum total worker attempts (initial run + retries) per task before a manual-intervention hold. */
     workerRetryMax?: number | (() => number);
+    /** This process exclusively owns the home (home lock held): reclaim task-book pages no
+     * committed ledger generation references, at load and after every successful commit. */
+    reclaimTaskBookPages?: boolean;
   } = {}) {
     this.dependencies = new ExecutionDependencyStorage(file);
     this.taskBooks = new TaskBookStorage(file);
@@ -206,7 +227,7 @@ export class ExecutionStore {
   }
   private now(): number { return this.retention.now?.() ?? Date.now(); }
   /** Configured automatic worker retry budget; invalid or missing values fall back to the default. */
-  private retryCap(): number {
+  workerRecoveryLimit(): number {
     const value = this.retention.workerRetryMax;
     const resolved = typeof value === "function" ? value() : value;
     return typeof resolved === "number" && Number.isSafeInteger(resolved) && resolved >= 1 ? resolved : 12;
@@ -228,6 +249,7 @@ export class ExecutionStore {
 
   async load(): Promise<void> {
     if (this.loaded) throw Error("Execution store already loaded");
+    let committedTaskBook: { version: 1; root: string } | undefined;
     try {
       if ((await stat(this.file)).size > 32 * 1024 * 1024) throw Error("Execution ledger size limit exceeded");
       const stored = await this.storage.load();
@@ -235,7 +257,11 @@ export class ExecutionStore {
       if (stored.version !== 1 && stored.version !== 2) throw Error("Unsupported execution ledger");
       if (stored.taskBook !== undefined && stored.taskBookRef !== undefined) throw Error("Ambiguous task book storage");
       const data = (stored.version === 2 ? { ...stored, version: 1, executions: await this.dependencies.hydrate(stored.executions as unknown[]) } : stored) as unknown as Ledger & { taskBookRef?: unknown };
-      if (stored.taskBookRef !== undefined) { data.taskBook = await this.taskBooks.hydrate(stored.taskBookRef); delete data.taskBookRef; }
+      if (stored.taskBookRef !== undefined) {
+        data.taskBook = await this.taskBooks.hydrate(stored.taskBookRef);
+        committedTaskBook = stored.taskBookRef as { version: 1; root: string };
+        delete data.taskBookRef;
+      }
       if (data.version !== 1 || !Array.isArray(data.executions) || !Array.isArray(data.events)) throw Error("Unsupported execution ledger");
       if (data.waitAuthorityDenials !== undefined && (!Array.isArray(data.waitAuthorityDenials) ||
           data.waitAuthorityDenials.length > 100 || data.waitAuthorityDenials.some(r =>
@@ -266,6 +292,7 @@ export class ExecutionStore {
             typeof item.question.text !== "string" || !item.question.text.trim() || item.question.text.length > 8000 ||
             (item.question.answer !== undefined && (typeof item.question.answer !== "string" || item.question.answer.length > 8000)) ||
             (item.question.retainedAssessment !== undefined && typeof item.question.retainedAssessment !== "boolean") ||
+            (item.question.swarm !== undefined && (item.question.swarm !== true || item.question.retainedAssessment)) ||
             (item.question.eventId !== undefined && (typeof item.question.eventId !== "string" || !item.question.eventId)))) throw Error("Invalid execution question");
         if (item.assessmentStalledEventId !== undefined && (typeof item.assessmentStalledEventId !== "string" || !item.assessmentStalledEventId)) throw Error("Invalid assessment notification receipt");
         if (item.terminalAt !== undefined && (!Number.isSafeInteger(item.terminalAt) || item.terminalAt < 0)) throw Error("Invalid terminal timestamp");
@@ -355,18 +382,31 @@ export class ExecutionStore {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     this.loaded = true;
+    // Outside the missing-ledger handling: the ledger is fully loaded and verified. Only the
+    // exclusive home owner removes pages the committed root does not reference (superseded
+    // generations, crashed stages); without this the directory grows without bound. A sweep
+    // failure is housekeeping and never discards or replaces the loaded state.
+    if (committedTaskBook && this.retention.reclaimTaskBookPages) {
+      try { await this.taskBooks.collectOffline(committedTaskBook); }
+      catch (error) { console.warn(`[task-book] startup page reclaim deferred: ${(error as Error).message}`); }
+    }
   }
-  private mutate<T>(fn: (draft: Ledger) => T | Promise<T>, shouldCommit?: () => boolean): Promise<T> {
+  private mutate<T>(fn: (draft: Ledger) => T | Promise<T>, shouldCommit?: () => boolean, unchanged?: (data: Ledger) => boolean): Promise<T> {
     const next = this.queue.catch(() => {}).then(async () => {
       if (!this.loaded) throw Error("Execution store not loaded");
       this.storage.assertWritable();
+      // Only void idempotent mutations use this predicate, inside the queue and
+      // after ownership validation. Do not clone the ledger for a proven no-op.
+      if (unchanged?.(this.data)) return undefined as T;
       // Dependency snapshots are immutable host-owned evidence. Clone mutable
       // ledger state, but share frozen dependencies rather than copying tens of
       // MB on every status/turn barrier. Preserve exact key order for fences.
       const draft = structuredClone({ ...this.data, executions: this.data.executions.map(({ dependency, ...task }) => task) }) as Ledger;
       draft.executions = draft.executions.map((task, index) => Object.fromEntries(Object.keys(this.data.executions[index]!).map(key =>
         [key, key === "dependency" ? this.data.executions[index]!.dependency : task[key as keyof Execution]])) as unknown as Execution);
+      if (draft.taskBook && this.seqFloor > (draft.taskBook.sourceSeq ?? 0)) draft.taskBook.sourceSeq = this.seqFloor;
       const result = await fn(draft);
+      if (draft.taskBook) this.seqFloor = Math.max(this.seqFloor, draft.taskBook.sourceSeq ?? 0);
       // Only explicitly tracked idempotent operations may omit an unchanged
       // commit, AFTER joining the serialized queue and checking writability.
       // Never decide from an unlocked snapshot before preceding writes settle.
@@ -380,6 +420,12 @@ export class ExecutionStore {
       const { taskBook: _taskBook, ...root } = draft;
       await this.storage.save({ ...root, version: 2, executions, ...(taskBookRef ? { taskBookRef } : {}) }, true);
       this.data = draft;
+      if (taskBookRef && this.retention.reclaimTaskBookPages) {
+        // Committed: reclaiming superseded pages is housekeeping. A failure must not turn a
+        // durable commit into a reported failure; leftovers are swept at the next start.
+        try { await this.taskBooks.committed(taskBookRef); }
+        catch (error) { console.warn(`[task-book] page reclaim deferred: ${(error as Error).message}`); }
+      }
       return structuredClone(result);
     });
     this.queue = next;
@@ -404,25 +450,30 @@ export class ExecutionStore {
         ["paused", "blocked", "ready"].includes(task.status) ? { automaticRetryAt: task.workerRetry.nextAt } : {}) });
   }
   /** Exact host-owned question receipt, never an arbitrary host-input mandate. */
-  questionAllowed(input: import("./types.js").Inbound): boolean {
+  questionAllowed(input: import("./types.js").Inbound, activeAnsweredTurn = false): boolean {
     const receipt = input.hostEvent?.question;
     if (input.source !== "host" || !receipt || !receipt.eventId || !receipt.id ||
         input.id !== `dispatch-event:${receipt.eventId}`) return false;
     const task = this.data.executions.find(item => item.id === input.hostEvent!.executionId && item.parent === input.sessionKey);
     const question = task?.question;
     return !!task && !!question && question.id === receipt.id && question.eventId === receipt.eventId &&
-      question.answer === undefined && task.status === "paused" && !task.parentStopped && !task.ownershipHold &&
+      (question.answer === undefined ? task.status === "paused" : activeAnsweredTurn && task.status !== "cancelled") && !task.parentStopped && !task.ownershipHold &&
       this.executionTaskAllowed(task) &&
       (task.dependency?.expiresAt === undefined || task.dependency.expiresAt > this.now()) &&
       (!task.intent || question.retainedAssessment === true) &&
       input.text === this.questionText(task.id, question);
   }
-  assessmentStalledAllowed(input: import("./types.js").Inbound): boolean {
+  /** activeAdmittedTurn: the SAME already admitted turn may keep its authority after
+   * its own steering decision woke the held execution (blocked -> ready). A queued or
+   * replayed notice never gets this: it requires the exact stalled hold. Stop, pause,
+   * cancel, ownership hold, expiry and a changed question still revoke. */
+  assessmentStalledAllowed(input: import("./types.js").Inbound, activeAdmittedTurn = false): boolean {
     const receipt = input.hostEvent?.assessmentStalled;
     if (input.source !== "host" || !receipt?.eventId || input.id !== `dispatch-event:${receipt.eventId}`) return false;
     const task = this.data.executions.find(item => item.id === input.hostEvent!.executionId && item.parent === input.sessionKey);
-    return !!task && task.assessmentStalledEventId === receipt.eventId && task.status === "blocked" &&
-      ["assessment-stalled", "retry-exhausted"].includes(task.diagnosticCode ?? "") &&
+    const stillStalled = !!task && task.status === "blocked" && ["assessment-stalled", "retry-exhausted"].includes(task.diagnosticCode ?? "");
+    const woken = activeAdmittedTurn && !!task && ["ready", "running"].includes(task.status) && task.diagnosticCode !== "manual-pause";
+    return !!task && task.assessmentStalledEventId === receipt.eventId && (stillStalled || woken) &&
       !!task.question?.retainedAssessment && task.question.answer !== undefined && !!task.intent &&
       !task.parentStopped && !task.ownershipHold && task.recoveryEnrollment === "current" && this.executionTaskAllowed(task) &&
       (task.dependency?.expiresAt === undefined || task.dependency.expiresAt > this.now()) &&
@@ -451,6 +502,7 @@ export class ExecutionStore {
         settlement.outbox.some(entry => !entry || entry.sessionKey !== sessionKey || typeof entry.id !== "string" ||
           typeof entry.text !== "string" || !entry.to || typeof entry.to.channel !== "string" || typeof entry.to.target !== "string" ||
           (entry.outcome !== undefined && !["completed", "failed", "cancelled"].includes(entry.outcome)))) throw Error("Invalid turn settlement");
+    if (settlement.cronCheckpoint !== undefined && !validCronCheckpoint(settlement.cronCheckpoint)) throw Error("Invalid settled cron checkpoint");
     const plan = settlement.continuation;
     if (plan !== undefined && (!plan || !["continue", "waiting", "blocked", "completed"].includes(plan.state) ||
         (plan.state === "continue" && (typeof plan.next !== "string" || !plan.next.trim() || plan.next.length > 4000)) ||
@@ -472,7 +524,7 @@ export class ExecutionStore {
       const turn = draft.turns?.find(item => item.id === id && item.sessionKey === sessionKey);
       if (!turn || turn.state !== "settled") return;
       if (draft.executions.some(task => task.token && task.intent &&
-          sessionKey === `dispatch:${task.id}:${task.token}`)) return;
+          ownsWorkerSession(task, sessionKey))) return;
       const consumed = new Set([id, ...(turn.settlement?.consumed ?? [])]);
       draft.turns = draft.turns?.filter(item => item.sessionKey !== sessionKey || !consumed.has(item.id));
     });
@@ -482,10 +534,10 @@ export class ExecutionStore {
   reconcileSettledTurns(pendingIds: ReadonlySet<string>): Promise<void> {
     return this.mutate(draft => {
       draft.turns = draft.turns?.filter(turn => pendingIds.has(turn.id) ||
-        draft.executions.some(task => task.token && task.intent && turn.sessionKey === `dispatch:${task.id}:${task.token}`));
+        draft.executions.some(task => task.token && task.intent && ownsWorkerSession(task, turn.sessionKey)));
     });
   }
-  beginTurn(id: string, sessionKey: string, scheduledOccurrence?: { taskId: string; ref: TaskRef }, takeoverTaskId?: string): Promise<void> {
+  beginTurn(id: string, sessionKey: string, scheduledOccurrence?: { taskId: string; ref: TaskRef }, takeoverTaskId?: string, reconcileRunningChildren = false): Promise<void> {
     return this.mutate(draft => {
       if (typeof id !== "string" || !id || typeof sessionKey !== "string" || !sessionKey) throw Error("Invalid turn identity");
       const turns = draft.turns ??= [];
@@ -493,10 +545,12 @@ export class ExecutionStore {
       // A pre-upgrade running turn has no occurrence binding. Keep it runnable,
       // but never retroactively assert provenance for its eventual result.
       if (old && (old.sessionKey !== sessionKey || old.scheduledOccurrence && scheduledOccurrence && JSON.stringify(old.scheduledOccurrence) !== JSON.stringify(scheduledOccurrence))) throw Error("Turn identity conflict");
-      if (takeoverTaskId && draft.executions.some(task => task.parent === sessionKey && task.dependency?.taskId === takeoverTaskId && task.status === "running" &&
+      if (takeoverTaskId && !reconcileRunningChildren && draft.executions.some(task => task.parent === sessionKey && task.dependency?.taskId === takeoverTaskId && task.status === "running" &&
           (!old?.takeoverExecutionIds || old.takeoverExecutionIds.includes(task.id))))
         throw new ExecutionClaimConflict("Worker currently executing this task");
       if (takeoverTaskId && old?.takeoverTaskId && old.takeoverTaskId !== takeoverTaskId) throw Error("Turn takeover identity conflict");
+      // Include running children too: their current token remains valid, but a
+      // yield must not make their NEXT claim race this reconciliation turn.
       const takeoverExecutionIds = takeoverTaskId ? draft.executions.filter(task => task.parent === sessionKey && task.dependency?.taskId === takeoverTaskId && !["completed", "cancelled"].includes(task.status)).map(task => task.id) : undefined;
       if (!old) {
         if (turns.length >= 10000) throw Error("Retained turn limit reached; reconcile before executing more work");
@@ -510,6 +564,17 @@ export class ExecutionStore {
         delete old.takeoverTaskId;
         delete old.takeoverExecutionIds;
       }
+    }, undefined, data => {
+      // A retained input retried while its worker still runs is refused BEFORE the ledger is
+      // copied: the same conflict the mutation would raise, decided on the same serialized data.
+      if (!takeoverTaskId) return false;
+      const old = data.turns?.find(item => item.id === id);
+      if (old && (old.sessionKey !== sessionKey || old.scheduledOccurrence && scheduledOccurrence &&
+          JSON.stringify(old.scheduledOccurrence) !== JSON.stringify(scheduledOccurrence))) return false;
+      if (!reconcileRunningChildren && data.executions.some(task => task.parent === sessionKey && task.dependency?.taskId === takeoverTaskId && task.status === "running" &&
+          (!old?.takeoverExecutionIds || old.takeoverExecutionIds.includes(task.id))))
+        throw new ExecutionClaimConflict("Worker currently executing this task");
+      return false;
     });
   }
   /** Release only the execution fence after the runtime has actually exited.
@@ -525,7 +590,7 @@ export class ExecutionStore {
     });
   }
   private stoppedSettlement(settlement: TurnSettlement): TurnSettlement {
-    return { ...settlement, scheduledSilence: undefined, continuation: undefined, outbox: settlement.outbox.map(entry => ({
+    return { ...settlement, cronCheckpoint: undefined, scheduledSilence: undefined, continuation: undefined, outbox: settlement.outbox.map(entry => ({
       ...entry, text: "⏹️ Abgebrochen. Bereits ausgeführte Seiteneffekte prüfen.", outcome: "cancelled",
     })) };
   }
@@ -556,10 +621,29 @@ export class ExecutionStore {
         if (order) await this.archiveTaskReceipts(order);
         const archived = order && await this.archivedTaskReceipt(order.id, settlement.taskOutcome.eventId);
         if (archived && archived.digest !== taskDigest(settlement.taskOutcome)) throw Error("Archived outcome identity conflict");
-        if (!archived) commitTaskOutcome(draft.taskBook, settlement.taskOutcome, this.now());
-        if (order && order.revision !== priorRevision && priorPlan !== JSON.stringify(order.plan) && settlement.taskPresentation) {
+        if (!archived) {
+          try { commitTaskOutcome(draft.taskBook, settlement.taskOutcome, this.now()); }
+          catch (error) {
+            if (!(error instanceof TaskPlanError) || !settlement.taskOutcome.plan) throw error;
+            committed.rejectedTaskPlan = { plan: structuredClone(settlement.taskOutcome.plan), reason: error.message };
+            // Fail the plan closed, not the already executed turn. Retain the
+            // exact rejected proposal in the turn ledger for reconciliation.
+            committed.taskOutcome = { ...settlement.taskOutcome, plan: undefined,
+              technical: { state: "blocked", evidence: `Task plan rejected: ${error.message}. Retained result: ${settlement.taskOutcome.technical.evidence ?? "See turn transcript"}`.slice(0, 8000) } };
+            commitTaskOutcome(draft.taskBook, committed.taskOutcome, this.now());
+            if (order) order.rejectedPlan = { eventId: id, ...structuredClone(committed.rejectedTaskPlan) };
+            // No completion/next working admission may derive from invalid
+            // metadata. Preserve the actual answer, hold only its continuation.
+            committed.continuation = { state: "blocked" };
+          }
+        }
+        // The checklist is pull-only for chat operators (/orders show): re-posting the
+        // whole order on every plan edit floods the conversation. API callers still
+        // receive it as nonterminal progress; their run remains owned by its result.
+        if (order && order.revision !== priorRevision && priorPlan !== JSON.stringify(order.plan) && settlement.taskPresentation?.to.channel === "api") {
           if (!validAddress(settlement.taskPresentation.to)) throw Error("Invalid task presentation target");
-          committed.outbox.push({ id: `${id}:task-plan`, sessionKey, to: structuredClone(settlement.taskPresentation.to), text: renderTask(order) });
+          committed.outbox.push({ id: `${id}:task-plan`, sessionKey, to: structuredClone(settlement.taskPresentation.to), text: renderTask(order),
+            presentation: "progress" as const });
         }
         validateTaskBook(draft.taskBook);
       }
@@ -615,6 +699,10 @@ export class ExecutionStore {
   /** Core operator authority shares the execution/turn atomic commit, not a second scheduler. */
   tasks(): CoreTask[] { return structuredClone(this.data.taskBook?.tasks ?? []); }
   coreTask(id: string): CoreTask | undefined { return structuredClone(this.data.taskBook?.tasks.find(t => t.id === id)); }
+  /** Orders bound to one conversation (the chat they were given in). */
+  sessionTaskIds(sessionKey: string): Set<string> {
+    return new Set((this.data.taskBook?.bindings ?? []).filter(b => b.sessionKey === sessionKey).map(b => b.ref.id));
+  }
   taskBinding(sessionKey: string, taskId: string): TaskRef | undefined {
     return structuredClone(this.data.taskBook?.bindings.find(b => b.sessionKey === sessionKey && b.taskId === taskId)?.ref);
   }
@@ -622,10 +710,20 @@ export class ExecutionStore {
   executionTaskAllowed(execution: Execution): boolean {
     return execution.dependency?.taskRef ? this.taskIsOpen(execution.dependency.taskRef) : !this.retention.enforceTaskAuthority;
   }
-  enrollTask(sessionKey: string, taskId: string, original: string, sourceId: string, kind: "operator" | "schedule" | "legacy"): Promise<TaskRef> {
+  /** Synchronous acceptance-time ingress sequence (clock-independent order). Durable through
+   * the input that carries it; every ledger-issued sequence stays above all reservations. */
+  reserveSourceSeq(): number {
+    this.seqFloor = Math.max(this.seqFloor, sourceSeqOf(this.data.taskBook)) + 1;
+    return this.seqFloor;
+  }
+  /** A restored input's reservation is never reissued. */
+  observeSourceSeq(seq: number): void {
+    if (Number.isSafeInteger(seq) && seq >= 1) this.seqFloor = Math.max(this.seqFloor, seq);
+  }
+  enrollTask(sessionKey: string, taskId: string, original: string, sourceId: string, kind: "operator" | "schedule" | "legacy", reservedSeq?: number): Promise<TaskRef> {
     return this.mutate(draft => {
       const book = draft.taskBook ??= { tasks: [], bindings: [] };
-      const ref = enrollTask(book, { sessionKey, taskId }, original, sourceId, kind, this.now());
+      const ref = enrollTask(book, { sessionKey, taskId }, original, sourceId, kind, this.now(), reservedSeq);
       for (const execution of draft.executions) if (execution.parent === sessionKey && execution.dependency?.taskId === taskId && !execution.dependency.taskRef) {
         if (execution.dependency.original !== original) throw Error("Execution/task original scope conflict");
         execution.dependency = { ...execution.dependency, taskRef: structuredClone(ref) };
@@ -633,7 +731,7 @@ export class ExecutionStore {
       validateTaskBook(book); return ref;
     });
   }
-  decideTask(ref: TaskRef, revision: number, eventId: string, action: "close" | "reopen" | "clarify", text: string, supersedes?: TaskRef): Promise<TaskRef> {
+  decideTask(ref: TaskRef, revision: number, eventId: string, action: "close" | "reopen" | "clarify", text: string, supersedes?: TaskRef, reservedSeq?: number): Promise<TaskRef> {
     return this.mutate(async draft => {
       if (!draft.taskBook) throw Error("Task book unavailable");
       const order = draft.taskBook.tasks.find(t => t.id === ref.id);
@@ -643,7 +741,7 @@ export class ExecutionStore {
         return { id: ref.id, generation: archived.generation };
       }
       if (order) await this.archiveTaskReceipts(order);
-      const next = operatorTransition(draft.taskBook, ref, revision, eventId, action, text, this.now());
+      const next = operatorTransition(draft.taskBook, ref, revision, eventId, action, text, this.now(), reservedSeq);
       if (supersedes && supersedes.id !== ref.id && taskOpen(draft.taskBook, supersedes)) {
         const provisional = draft.taskBook.tasks.find(t => t.id === supersedes.id)!;
         await this.archiveTaskReceipts(provisional);
@@ -652,6 +750,62 @@ export class ExecutionStore {
       validateTaskBook(draft.taskBook); return next;
     });
   }
+  /** `guard` runs inside the same ledger mutation, right before the close: live child work
+   * or operator input arriving after the caller's checks cannot slip in between. */
+  closeTaskByEvidence(ref: TaskRef, revision: number, eventId: string, evidence: string,
+    guard?: (view: { executions: readonly Execution[]; laterOperatorInput: (sessionKey: string) => Array<{ at: number; text: string; truncated?: true }>; operatorMark: (sessionKey: string) => string }) => boolean): Promise<boolean> {
+    return this.mutate(async draft => {
+      if (!draft.taskBook) return false;
+      const order = draft.taskBook.tasks.find(t => t.id === ref.id);
+      if (order) await this.archiveTaskReceipts(order);
+      const book = draft.taskBook;
+      if (guard && !guard({ executions: draft.executions, laterOperatorInput: sessionKey => laterOperatorInput(book, sessionKey, ref),
+        operatorMark: sessionKey => operatorMarkOf(book, sessionKey) })) return false;
+      const closed = evidenceClose(draft.taskBook, ref, revision, eventId, evidence, this.now());
+      validateTaskBook(draft.taskBook); return closed;
+    });
+  }
+  /** Identity watermark of all authentic operator sources of the conversation's non-scheduled
+   * orders: any new operator source changes it, independent of clock resolution. */
+  operatorMark(sessionKey: string): string { return operatorMarkOf(this.data.taskBook, sessionKey); }
+  /** Highest ingress sequence of the operator's own input in one conversation (0: none sequenced). Monotonic: ledger
+   * retention may lower it, never raise it without new input. Unsequenced legacy sources never count. */
+  operatorSeqHigh(sessionKey: string): number {
+    const book = this.data.taskBook; if (!book) return 0;
+    const ids = new Set(book.bindings.filter(b => b.sessionKey === sessionKey).map(b => b.ref.id));
+    return Math.max(0, ...book.tasks.filter(t => ids.has(t.id) && !t.scheduled)
+      .flatMap(t => t.sources.filter(src => src.kind === "operator" && Number.isSafeInteger(src.seq)).map(src => src.seq!)));
+  }
+  laterOperatorInput(sessionKey: string, ref: TaskRef): Array<{ at: number; text: string; truncated?: true }> {
+    return this.data.taskBook ? laterOperatorInput(this.data.taskBook, sessionKey, ref) : [];
+  }
+  /** Same-owner exact duplicate retirement: both authority fences and child
+   * custody are checked in the writer transaction, not against a stale snapshot. */
+  retireScheduledDuplicate(parent: string, duplicate: TaskRef, keeper: TaskRef, revision: number,
+    keeperRevision: number, eventId: string, reason: string, boundary: () => boolean): Promise<void> {
+    return this.mutate(draft => {
+      const book = draft.taskBook;
+      const order = book?.tasks.find(t => t.id === duplicate.id), kept = book?.tasks.find(t => t.id === keeper.id);
+      if (!book || !order || !kept || duplicate.id === keeper.id || !order.scheduled || !kept.scheduled ||
+          order.original !== kept.original) throw Error("Exact scheduled duplicate pair unavailable");
+      const receipt = order.receipts.find(r => r.id === eventId);
+      if (receipt) {
+        if (receipt.digest !== taskDigest([duplicate.id, "close", reason])) throw Error("Duplicate retirement receipt conflict");
+        return;
+      }
+      if (!boundary()) throw Error("Duplicate repair idle boundary changed");
+      const bindings = book.bindings.filter(b => b.sessionKey === parent &&
+        (b.ref.id === duplicate.id && b.ref.generation === duplicate.generation || b.ref.id === keeper.id && b.ref.generation === keeper.generation));
+      if (!bindings.some(b => b.ref.id === duplicate.id) || !bindings.some(b => b.ref.id === keeper.id) ||
+          !taskOpen(book, duplicate) || !taskOpen(book, keeper) || order.revision !== revision || kept.revision !== keeperRevision ||
+          draft.executions.some(e => e.parent === parent &&
+            (!e.dependency?.taskId || bindings.some(b => b.taskId === e.dependency?.taskId)) &&
+            (!['completed', 'cancelled'].includes(e.status) || !!e.intent))) throw Error("Duplicate authority or custody changed");
+      operatorTransition(book, duplicate, revision, eventId, "close", reason, this.now());
+      validateTaskBook(book);
+    });
+  }
+
   bindTask(sessionKey: string, taskId: string, ref: TaskRef): Promise<void> {
     return this.mutate(draft => {
       if (!draft.taskBook || !taskOpen(draft.taskBook, ref)) throw Error("Open current operator task required");
@@ -668,6 +822,16 @@ export class ExecutionStore {
       const ids = expireInactiveTasks(draft.taskBook, this.now(), inactivityMs); validateTaskBook(draft.taskBook); return ids;
     });
   }
+  /** Operator-retired conversation scopes (taskLifecycle.retiredSessions). A proven no-op neither
+   * clones nor rewrites the ledger, so this is cheap on every tick. */
+  retireTasks(scopes: readonly string[]): Promise<string[]> {
+    return this.mutate(async draft => {
+      if (!draft.taskBook) return [];
+      const ids = new Set(retirableTaskIds(draft.taskBook, scopes));
+      for (const task of draft.taskBook.tasks) if (ids.has(task.id)) await this.archiveTaskReceipts(task);
+      const closed = retireBookTasks(draft.taskBook, scopes, this.now()); validateTaskBook(draft.taskBook); return closed;
+    }, undefined, data => !data.taskBook || !retirableTaskIds(data.taskBook, scopes).length).then(ids => ids ?? []);
+  }
   /** Conversation-scoped durable lookup, including compacted terminal records. */
   async findRequest(parent: string, requestId: string): Promise<Execution | undefined> {
     const task = this.data.executions.find(item => item.parent === parent && item.requestId === requestId)
@@ -676,6 +840,11 @@ export class ExecutionStore {
   }
   /** Read-only logical snapshot for diagnostics; disk format may contain refs. */
   snapshot(): Ledger { if (!this.loaded) throw Error("Execution store not loaded"); return structuredClone(this.data); }
+  /** One exact execution, copied alone (list() copies every matching row). */
+  findExecution(predicate: (execution: Readonly<Execution>) => boolean, parent?: string): Execution | undefined {
+    const found = this.data.executions.find(item => (parent === undefined || item.parent === parent) && predicate(item));
+    return found && structuredClone(found);
+  }
   list(parent?: string): Execution[] {
     return structuredClone(this.data.executions.filter(item => parent === undefined || item.parent === parent));
   }
@@ -895,9 +1064,10 @@ export class ExecutionStore {
       this.event(draft, task, "status", text);
     });
   }
-  ask(id: string, token: string, text: string, retainedAssessment = false): Promise<void> {
+  ask(id: string, token: string, text: string, retainedAssessment = false, swarm = false): Promise<void> {
     return this.mutate(draft => {
       const task = this.owned(draft, id, token);
+      if (swarm && (retainedAssessment || task.intent)) throw Error("Swarm proposal requires an effect-free boundary");
       // Trusted strategy may ask about retained review evidence. The intent
       // stays unresolved; an answer cannot settle it or authorize effect replay.
       if (task.intent && !retainedAssessment) throw Error("Cannot ask with unresolved effect intent");
@@ -913,7 +1083,7 @@ export class ExecutionStore {
       // later notification for this one. This does not release the intent.
       delete task.assessmentStalledEventId;
       delete task.assessmentStalledQuestionId;
-      task.question = { id: randomUUID(), text, ...(retainedAssessment ? { retainedAssessment: true } : {}) };
+      task.question = { id: randomUUID(), text, ...(retainedAssessment ? { retainedAssessment: true } : {}), ...(swarm ? { swarm: true as const } : {}) };
       task.status = "paused";
       delete task.workerRetry;
       delete task.assessmentHold;
@@ -1110,11 +1280,21 @@ export class ExecutionStore {
       delete task.token;
     });
   }
-  answer(parent: string, id: string, questionId: string, text: string): Promise<void> {
+  /** operator: authenticated operator command ingress, never a model tool. */
+  /** `swarmRevision`: proposal reference the operator answered (`v1`, …); checked inside the same mutation. */
+  answer(parent: string, id: string, questionId: string, text: string, operator = false, swarmRevision?: string): Promise<void> {
     return this.mutate(draft => {
       const task = this.find(draft, id);
       if (task.parent !== parent || task.parentStopped || (task.intent && !task.question?.retainedAssessment) || task.status !== "paused" ||
           task.question?.id !== questionId || task.question.answer !== undefined) throw Error("Question no longer awaiting an answer");
+      // A swarm proposal is an operator decision; Main/models cannot accept it.
+      if (task.question.swarm && !operator) throw Error("Swarm proposals are answered only by the operator (/swarm)");
+      if (task.question.swarm) {
+        const current = swarmRevisionRef(task.checkpoint);
+        if (!current || swarmRevision !== current) throw Error(`This answer refers to proposal ${swarmRevision ?? "?"}; the current proposal is ${current ?? "unknown"}`);
+        if (task.ownershipHold || !this.executionTaskAllowed(task) || (task.dependency?.expiresAt !== undefined && task.dependency.expiresAt <= this.now()))
+          throw Error("The swarm proposal is no longer valid (held, revoked or expired)");
+      }
       if (typeof text !== "string" || !text.trim() || text.length > 8000) throw Error("Invalid answer");
       task.question.answer = text;
       task.status = "ready";
@@ -1140,6 +1320,33 @@ export class ExecutionStore {
       }
       this.event(draft, task, "result", result);
     });
+  }
+  /** One startup fence for all retained stops, not one full ledger clone per task. */
+  cancelTasks(stops: readonly { parent: string; taskId: string; preexistingUnscoped?: readonly string[] }[]): Promise<void> {
+    const scopes = new Map<string, typeof stops[number][]>();
+    for (const stop of stops) {
+      if (!stop.taskId.trim()) return Promise.reject(Error("Task identity required"));
+      const rows = scopes.get(stop.parent) ?? []; rows.push(stop); scopes.set(stop.parent, rows);
+    }
+    const apply = (data: Ledger, write: boolean): boolean => {
+      let changed = false;
+      const revoked = new Set<string>();
+      for (const task of data.executions) {
+        const rows = scopes.get(task.parent); if (!rows) continue;
+        if (task.dependency?.taskId && rows.some(row => row.taskId === task.dependency!.taskId)) {
+          revoked.add(task.id);
+          changed ||= task.parentStopped !== true || !["completed", "cancelled"].includes(task.status) || task.terminalAt == null || task.token !== undefined;
+          if (write) { task.parentStopped = true; if (!["completed", "cancelled"].includes(task.status)) task.status = "cancelled"; task.terminalAt ??= this.now(); delete task.token; }
+        } else if (!task.dependency?.taskId && task.status !== "cancelled" && rows.some(row => !row.preexistingUnscoped?.includes(task.id))) {
+          changed ||= task.ownershipHold !== "unscoped-parent-stop" || task.status === "ready" || task.recoveryReason == null;
+          if (write) { task.ownershipHold = "unscoped-parent-stop"; if (task.status === "ready") task.status = "blocked"; task.recoveryReason ??= "Legacy execution ancestry held after a task-scoped parent stop; inspect ownership before retrying."; }
+        }
+      }
+      changed ||= data.events.some(event => revoked.has(event.executionId));
+      if (write) data.events = data.events.filter(event => !revoked.has(event.executionId));
+      return changed;
+    };
+    return this.mutate(data => { apply(data, true); }, undefined, data => !apply(data, false));
   }
   cancelTask(parent: string, taskId: string, preexistingUnscoped: readonly string[] = []): Promise<void> {
     if (!taskId.trim()) return Promise.reject(Error("Task identity required"));
@@ -1198,9 +1405,9 @@ export class ExecutionStore {
       this.event(draft, task, "status", scheduled
         ? "Interne Ausführungsunterbrechung; automatischer Wiederanlauf nach Backoff, keine Nutzeraktion erforderlich."
         : task.assessmentHold ? "Aufgabe wartet auf eine externe Voraussetzung. Ohne neue Informationen keine weiteren automatischen Prüfungen; bisherige Ergebnisse bleiben erhalten."
-        : code === "assessment-stalled" ? new ExecutionAssessmentStalled().message
+        : code === "assessment-stalled" ? message(resolveLanguage({}, { kind: "conversation", language: task.dependency?.anchor?.language }), "dispatcher.assessmentStalled")
         : code === "deadline-expired" ? `${task.status}: deadline-expired`
-        : task.diagnosticCode === "retry-exhausted" ? `${task.status}: retry-exhausted; automatische Wiederanläufe beendet nach ${this.retryCap()} Versuchen. Manuelle Intervention erforderlich: Aufgabe explizit fortsetzen oder abbrechen.`
+        : task.diagnosticCode === "retry-exhausted" ? `${task.status}: retry-exhausted; automatische Wiederanläufe beendet nach ${this.workerRecoveryLimit()} Versuchen. Manuelle Intervention erforderlich: Aufgabe explizit fortsetzen oder abbrechen.`
         : task.status,
         !!task.assessmentHold && (priorHold?.state !== task.assessmentHold.state || priorHold?.step !== task.assessmentHold.step));
     });
@@ -1263,7 +1470,7 @@ export class ExecutionStore {
     const prior = task.workerRetry?.attempts ?? 0;
     // Cap bounds total worker attempts (initial run + retries): once the next
     // attempt would exceed the budget, hold the task for manual intervention.
-    if (prior + 1 >= this.retryCap()) {
+    if (prior + 1 >= this.workerRecoveryLimit()) {
       task.status = task.intent ? "blocked" : "paused";
       task.diagnosticCode = "retry-exhausted";
       delete task.workerRetry;
@@ -1397,7 +1604,7 @@ export class ExecutionStore {
       // Dispatcher inboxes never replay independently; after claim recovery
       // their orphan turn records carry no additional execution authority.
       draft.turns = draft.turns?.filter(turn => !turn.sessionKey.startsWith("dispatch:") ||
-        draft.executions.some(task => task.token && task.intent && turn.sessionKey === `dispatch:${task.id}:${task.token}`));
+        draft.executions.some(task => task.token && task.intent && ownsWorkerSession(task, turn.sessionKey)));
     });
   }
   /** Explicit acknowledgement retains ambiguous intent and audit history. No budget reset. */
@@ -1528,6 +1735,12 @@ function validAddress(value: unknown): value is import("./types.js").Address {
 }
 
 /** Delivery target of an execution: task anchor, else submitting turn's origin, else configured home. Never another session's address. */
+/** Exact current worker session of an execution, including its swarm members. */
+export function ownsWorkerSession(task: Pick<Execution, "id" | "token">, key: string): boolean {
+  if (!task.token) return false;
+  const base = `dispatch:${task.id}:${task.token}`;
+  return key === base || key.startsWith(`${base}:swarm:`) && /^m\d{1,2}$/.test(key.slice(base.length + 7));
+}
 export function executionTarget(task: Pick<Execution, "dependency" | "origin"> | undefined, home: import("./types.js").Address | undefined): import("./types.js").Address | undefined {
   return task?.dependency?.anchor?.replyTo ?? task?.origin ?? home;
 }

@@ -1,6 +1,6 @@
 {
   "name": "hayate-agent",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Hayate Agent: a lightweight, persistent agent harness with a swappable runtime.",
   "type": "module",
   "license": "Apache-2.0",
@@ -40,6 +40,7 @@
     "@matrix-org/matrix-sdk-crypto-nodejs": "0.4.0",
     "croner": "10.0.1",
     "marked": "18.1.1",
+    "qrcode-terminal": "0.12.0",
     "yaml": "2.9.1"
   },
   "overrides": {

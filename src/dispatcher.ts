@@ -16,7 +16,7 @@ export interface DispatchContext {
   /** Optional only for source compatibility with existing strategy test adapters. */
   status?(text: string): Promise<void>;
   /** Persists a question and suspends this execution; never returns normally. */
-  question?(text: string, retainedAssessment?: boolean): Promise<never>;
+  question?(text: string, retainedAssessment?: boolean, swarm?: boolean): Promise<never>;
   intent(key: string, replay: "safe" | "unsafe", route?: import("./model-roles.js").ModelPair, decisionRevision?: number): Promise<void>;
   settleIntent(key: string, result: string, checkpoint: string, decisionRevision?: number): Promise<void>;
   /** Authenticated parent data, not authority expansion or verdict override. */
@@ -73,7 +73,7 @@ export class Dispatcher {
     /** Host-captured address of the parent's current turn; persisted so results return to the requesting room. */
     private readonly origin?: (parent: string) => Execution["origin"],
     /** Live parent metadata, never supplied by workers; undefined means normal. */
-    private readonly parentPriority?: (task: Execution) => TaskPriority | undefined,
+    private readonly parentPriority?: (task: Execution) => TaskPriority | undefined
   ) {
     if (!Number.isSafeInteger(capacity) || capacity < 1) throw Error("Invalid dispatcher capacity");
     for (const item of [strategy, ...retained])
@@ -122,14 +122,14 @@ export class Dispatcher {
   async start(options: { schedule?: boolean } = {}): Promise<void> {
     if (this.initialized) throw Error("Dispatcher already started");
     this.initialized = true;
-    await this.store.recover(this.strategies, undefined, this.recoveryPolicy, task => this.parentEnabled(task.parent));
+    await this.store.recover(this.strategies, this.store.workerRecoveryLimit(), this.recoveryPolicy, task => this.parentEnabled(task.parent));
     this.recovered = true;
     if (options.schedule !== false) await this.kick();
   }
   /** Explicit conversation selection may release only its retained, non-active workers. */
   async activateParent(parent: string): Promise<void> {
     if (!this.ready || !this.parentEnabled(parent)) return;
-    await this.store.recover(this.strategies, undefined, this.recoveryPolicy,
+    await this.store.recover(this.strategies, this.store.workerRecoveryLimit(), this.recoveryPolicy,
       task => task.parent === parent && !this.active.has(task.id));
     await this.kick();
   }
@@ -183,6 +183,17 @@ export class Dispatcher {
     await this.store.cancelTask(parent, taskId, preexistingUnscoped);
     for (const task of this.store.list(parent))
       if (task.dependency?.taskId === taskId || task.ownershipHold) this.active.get(task.id)?.abort.abort();
+    void this.kick().catch(this.report);
+  }
+  /** Ledger revocation was committed by the host bulk reconciliation. Notify
+   * live owners without cloning/revoking that same ledger once per old task. */
+  stopRevokedTasks(stops: readonly { parent: string; taskId: string }[]): void {
+    const scopes = new Map<string, Set<string>>();
+    for (const stop of stops) { const ids = scopes.get(stop.parent) ?? new Set<string>(); ids.add(stop.taskId); scopes.set(stop.parent, ids); }
+    for (const task of this.store.list()) {
+      const ids = scopes.get(task.parent);
+      if (ids && (task.dependency?.taskId && ids.has(task.dependency.taskId) || task.ownershipHold)) this.active.get(task.id)?.abort.abort();
+    }
     void this.kick().catch(this.report);
   }
   /** Also called by host retry ticks; no model calls are used to poll task status. */
@@ -272,8 +283,8 @@ export class Dispatcher {
           // event remains queued until a later delivery attempt succeeds.
           void this.flushEvents().catch(this.report);
         },
-        question: async (text, retainedAssessment) => {
-          check(); await this.store.ask(task.id, token, text, retainedAssessment);
+        question: async (text, retainedAssessment, swarm) => {
+          check(); await this.store.ask(task.id, token, text, retainedAssessment, swarm);
           void this.flushEvents().catch(this.report);
           throw new ExecutionClaimConflict("Execution waiting for answer");
         },
@@ -392,6 +403,17 @@ export class Dispatcher {
   }
   async answer(parent: string, id: string, questionId: string, text: string): Promise<void> {
     await this.store.answer(parent, id, questionId, text);
+    await this.kick();
+  }
+  /** Authenticated operator decision on a pending swarm proposal. */
+  /** `revision` is the proposal reference the operator saw (`v1`, `v2`, …): an answer to a
+   * superseded proposal is refused, never applied to the current one. */
+  async answerSwarm(parent: string, id: string, revision: string, text: string): Promise<void> {
+    if (/^(dispatch|subagent):/.test(parent)) throw Error("Swarm decisions belong to the operator conversation");
+    const task = this.store.list(parent).find(row => row.id === id);
+    if (!task?.question?.swarm || task.question.answer !== undefined) throw Error("No pending swarm proposal for this execution");
+    // Revision, hold, authority and deadline are re-checked inside the store mutation.
+    await this.store.answer(parent, id, task.question.id, text, true, revision);
     await this.kick();
   }
   async control(parent: string, id: string, action: "pause" | "resume" | "cancel"): Promise<void> {

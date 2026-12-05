@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { PluginHost } from "../src/plugins.js";
 import { Harness } from "../src/harness.js";
 import { installCommands } from "../src/commands.js";
-import { FakeRuntime } from "./fakes.js";
+import { FakeRuntime, MemoryChannel } from "./fakes.js";
 
 async function fixture(body: string, run: (host: PluginHost) => Promise<void>) {
   const home = await mkdtemp(path.join(os.tmpdir(), "harness-channel-"));
@@ -59,6 +59,22 @@ test("plugin channel routes through Harness, namespaces inputs and preserves adm
   }
 });
 
+test('plugin channels preserve attachment references without trusting transport routing', async () => {
+ try {
+  await fixture(transport, async host => {
+   const channel = host.channels.get('remote')!;
+   let received: any;
+   await channel.start(async input => { received = input; });
+   const reference = { sessionKey: 'plugin:remote:local', sha256: 'a'.repeat(64), size: 8, name: 'image.png' };
+   await (globalThis as any).testPluginDeliver({ session: 'local', target: 'room', text: '', attachments: [reference], sessionKey: 'forged' });
+   assert.equal(received.sessionKey, 'plugin:remote:local');
+   assert.deepEqual(received.attachments, [reference]);
+   reference.name = 'changed';
+   assert.equal(received.attachments[0].name, 'image.png', 'host input is detached from plugin mutations');
+  });
+ } finally { for (const key of ['testPluginReplies','testPluginDeliver','testPluginStopped']) delete (globalThis as any)[key]; }
+});
+
 test("plugin channels reject non-string names at startup", async () => {
   for (const name of ['undefined', 'null', "{toString(){return 'remote'}}"]) {
     await assert.rejects(fixture(transport.replace("name:'remote'", `name:${name}`), async () => {}), /Invalid plugin channel/);
@@ -68,4 +84,137 @@ test("plugin channels reject non-string names at startup", async () => {
 test("plugin channels cannot claim trusted or existing transport names", async () => {
   await assert.rejects(fixture(transport.replace("name:'remote'", "name:'console'"), async () => {}), /Channel conflict/);
   await assert.rejects(fixture(transport + transport, async () => {}), /Channel conflict/);
+});
+
+test("a plugin channel's original send time reaches the input only as a plausible number", async () => {
+  await fixture(transport, async (host) => {
+    const channel = [...host.channels.values()][0];
+    const seen: Array<number | undefined> = [];
+    await channel.start(async input => { seen.push(input.sentAt); });
+    const deliver = (globalThis as any).testPluginDeliver;
+    for (const sentAt of [1764539400000, "1764539400000", -5, 1.5, undefined])
+      await deliver({ session: "s", target: "t", text: "x", ...(sentAt !== undefined ? { sentAt } : {}) });
+    assert.deepEqual(seen, [1764539400000, undefined, undefined, undefined, undefined]);
+  });
+});
+
+const literalTransport = `api.registerChannel({name:'clients', literalInput:true, operatorSender:'operator',
+  async start(deliver, control){globalThis.testPluginDeliver=deliver; globalThis.testPluginControl=control},
+  async send(to,text,meta){globalThis.testPluginReplies.push({to,text,meta})},
+  async stop(){}
+});`;
+
+test("a literal-input channel (external clients) never runs commands, is never the operator, and cancels only its own inputs", async () => {
+  (globalThis as any).testPluginReplies = [];
+  const runtime = new FakeRuntime();
+  const harness = new Harness({ runtime, tickMs: 60000, log: () => {} });
+  const { isOperatorInput } = await import("../src/operator-identity.js");
+  try {
+    await fixture(literalTransport, async (host) => {
+      for (const channel of host.channels.values()) harness.addChannel(channel);
+      const operatorInputs: boolean[] = [];
+      installCommands({ harness, approvals: { mode: "off", tools: [] }, skills: () => [], reloadSkills: async () => {},
+        personality: { current: undefined, available: async () => [], set: async () => {} },
+        admins: ["operator"], openAdmin: true, agent: "fixture", restart: async () => {} });
+      const original = harness.accept.bind(harness);
+      (harness as any).accept = async (input: any) => { operatorInputs.push(isOperatorInput(input, ["operator"])); return original(input); };
+      await harness.start();
+      const deliver = (globalThis as any).testPluginDeliver, control = (globalThis as any).testPluginControl;
+      // Even naming the operator sender and a slash command, a literal channel's text is an ordinary turn.
+      await deliver({ session: "c1", target: "run-1", text: "/pause", sender: "operator", id: "run-1" });
+      await harness.drained();
+      assert.equal(harness.paused, false, "the command did not run");
+      assert.equal((globalThis as any).testPluginReplies.at(-1).text, "echo: /pause");
+      await deliver({ session: "c1", target: "run-2", text: "weiter", sender: "operator", id: "run-2" });
+      await harness.drained();
+      assert.equal((globalThis as any).testPluginReplies.at(-1).text, "echo: weiter", "a budget phrase is a literal turn too");
+      assert.deepEqual(operatorInputs, [false, false]);
+      // Cancel: own running input, then foreign/unknown ids are refused.
+      const session = () => runtime.sessions.get("plugin:clients:c1")!;
+      session().hold();
+      await deliver({ session: "c1", target: "run-3", text: "long", id: "run-3" });
+      while (!harness.state("plugin:clients:c1").running) await new Promise(r => setImmediate(r));
+      assert.equal(await control.cancel("c1", "run-4"), false, "unknown input");
+      assert.equal(await control.cancel("other", "run-3"), false, "other session");
+      assert.equal(await control.cancel("c1", "run-3"), "running");
+      await harness.drained();
+      const last = (globalThis as any).testPluginReplies.at(-1);
+      assert.equal(last.to.target, "run-3"); assert.equal(last.meta?.outcome, "cancelled");
+    });
+  } finally {
+    await harness.stop(0);
+    for (const key of ['testPluginReplies','testPluginDeliver','testPluginStopped','testPluginControl']) delete (globalThis as any)[key];
+  }
+});
+
+test("a channel's cancel control cannot address another channel's input in the same session", async () => {
+  const runtime = new FakeRuntime();
+  const harness = new Harness({ runtime, tickMs: 60000, log: () => {} });
+  try {
+    await fixture(literalTransport, async (host) => {
+      for (const channel of host.channels.values()) harness.addChannel(channel);
+      const mem = new MemoryChannel(); harness.addChannel(mem);
+      await harness.start();
+      const control = (globalThis as any).testPluginControl;
+      runtime.answer = t => `echo: ${t}`;
+      await harness.accept({ sessionKey: "plugin:clients:c1", text: "foreign", source: "channel", id: "plugin:clients:x1", replyTo: { channel: "mem", target: "r" } });
+      assert.equal(await control.cancel("c1", "x1"), false);
+      await harness.drained();
+    });
+  } finally { await harness.stop(0); delete (globalThis as any).testPluginControl; delete (globalThis as any).testPluginDeliver; }
+});
+
+test("literal client requests stay separate turns under steer and interrupt busy modes", async () => {
+  for (const busyMode of ["steer", "interrupt"] as const) {
+    (globalThis as any).testPluginReplies = [];
+    const runtime = new FakeRuntime();
+    const harness = new Harness({ runtime, tickMs: 60000, log: () => {}, busyMode });
+    try {
+      await fixture(literalTransport, async (host) => {
+        for (const channel of host.channels.values()) harness.addChannel(channel);
+        await harness.start();
+        const deliver = (globalThis as any).testPluginDeliver, control = (globalThis as any).testPluginControl;
+        await harness.sessionFor("plugin:clients:c1");
+        const release = runtime.sessions.get("plugin:clients:c1")!.hold();
+        await deliver({ session: "c1", target: "a", text: "first", id: "a" });
+        while (!harness.state("plugin:clients:c1").running) await new Promise(r => setImmediate(r));
+        await deliver({ session: "c1", target: "b", text: "second", id: "b" });
+        const session = runtime.sessions.get("plugin:clients:c1")!;
+        assert.deepEqual(session.steered, [], `${busyMode}: not steered into the running request`);
+        assert.equal(session.aborted, 0, `${busyMode}: the running request is not interrupted`);
+        assert.equal(await control.cancel("c1", "b"), "queued", `${busyMode}: the second request is its own cancel target`);
+        release();
+        await harness.drained();
+        const replies = (globalThis as any).testPluginReplies.map((r: any) => [r.to.target, r.text]);
+        assert.deepEqual(replies.filter(([target]: string[]) => target === "a"), [["a", "echo: first"]]);
+      });
+    } finally { await harness.stop(0); for (const key of ['testPluginReplies','testPluginDeliver','testPluginControl']) delete (globalThis as any)[key]; }
+  }
+});
+
+test("cancel ownership binds to the exact input cancel would select, also for colliding ids", async () => {
+  const runtime = new FakeRuntime();
+  const harness = new Harness({ runtime, tickMs: 60000, log: () => {} });
+  try {
+    await fixture(literalTransport, async (host) => {
+      for (const channel of host.channels.values()) harness.addChannel(channel);
+      const mem = new MemoryChannel(); harness.addChannel(mem);
+      await harness.start();
+      const control = (globalThis as any).testPluginControl, deliver = (globalThis as any).testPluginDeliver;
+      await harness.sessionFor("plugin:clients:c1");
+      const release = runtime.sessions.get("plugin:clients:c1")!.hold();
+      // A foreign input runs; this channel's own input is queued behind it. Then both carry the same
+      // id (ids are transport-supplied; a collision must never let one channel cancel the other).
+      await harness.accept({ sessionKey: "plugin:clients:c1", text: "foreign", source: "channel", id: "mem:foreign", replyTo: { channel: "mem", target: "r" } });
+      while (!harness.state("plugin:clients:c1").running) await new Promise(r => setImmediate(r));
+      await deliver({ session: "c1", target: "own", text: "own", id: "dup" });
+      const state = harness.state("plugin:clients:c1");
+      assert.equal(state.queue.at(-1)!.id, "plugin:clients:dup");
+      state.current!.id = "plugin:clients:dup";
+      assert.equal(await control.cancel("c1", "dup"), false, "the selected (running) input is foreign");
+      assert.equal(runtime.sessions.get("plugin:clients:c1")!.aborted, 0, "the foreign running input was not aborted");
+      assert.equal(state.queue.length, 1, "the queued own input was not touched either");
+      release();
+    });
+  } finally { await harness.stop(0); delete (globalThis as any).testPluginControl; delete (globalThis as any).testPluginDeliver; delete (globalThis as any).testPluginReplies; }
 });

@@ -51,7 +51,13 @@ function median(values: number[]): number {
   if (values.length === 0) return 0;
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  if (sorted.length % 2 === 1) return sorted[mid];
+  const lower = sorted[mid - 1], upper = sorted[mid];
+  const sum = lower + upper;
+  // Halve first only on finite overflow; preserve subnormals and nonfinite semantics.
+  return !Number.isFinite(sum) && Number.isFinite(lower) && Number.isFinite(upper)
+    ? lower / 2 + upper / 2
+    : sum / 2;
 }
 
 function p95(values: number[]): number {
@@ -156,15 +162,21 @@ export function summarizeMetrics(runs: WorkerMetrics[]): {
   outputTokensMedian: number;
 } {
   const durations = runs.map(run => run.durationMs);
-  const sum = (key: "assistantTurns" | "inputTokens" | "outputTokens" | "reasoningChars" | "toolCalls") =>
-    runs.reduce((acc, run) => acc + run[key], 0);
+  let assistantTurns = 0, inputTokens = 0, outputTokens = 0, reasoningChars = 0, toolCalls = 0;
+  for (const run of runs) {
+    assistantTurns += run.assistantTurns;
+    inputTokens += run.inputTokens;
+    outputTokens += run.outputTokens;
+    reasoningChars += run.reasoningChars;
+    toolCalls += run.toolCalls;
+  }
   return {
     runs: runs.length,
-    assistantTurns: sum("assistantTurns"),
-    inputTokens: sum("inputTokens"),
-    outputTokens: sum("outputTokens"),
-    reasoningChars: sum("reasoningChars"),
-    toolCalls: sum("toolCalls"),
+    assistantTurns,
+    inputTokens,
+    outputTokens,
+    reasoningChars,
+    toolCalls,
     durationMs: {
       min: durations.length ? Math.min(...durations) : 0,
       median: median(durations),

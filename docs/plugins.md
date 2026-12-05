@@ -279,6 +279,21 @@ Sender identity must come from authenticated upstream metadata, not message text
 When any plugin channel is configured, empty admin lists fail closed for remote
 commands. Configure admins explicitly; local console access remains trusted.
 
+A transport that admits **only** authenticated operator sessions (such as the WebUI)
+may set `operatorSender: "<sender>"` on the channel object. The host then stamps
+inputs from that transport with exactly that sender as the operator (no `admins`
+enrollment needed; superadmin still requires `/sudo` when configured). The stamp
+cannot be supplied through message metadata, and the channel name confers nothing.
+
+A transport for **external programmatic clients** (for example an MCP gateway used by
+Codex, Claude or Hermes) sets `literalInput: true`. Every input of that channel is a
+literal turn: never a slash command or budget phrase, and never the operator, whatever
+sender it names (`operatorSender` is ignored). Such a channel receives a second
+`start(deliver, control)` argument: `control.cancel(session, id)` stops one of its OWN
+inputs (queued: dropped; running: aborted, the reply arrives with `outcome: "cancelled"`)
+and returns `"queued"`, `"running"` or `false`. Session and id are the channel's own
+(unprefixed) values; inputs of other channels are never addressable.
+
 The Harness owns start/stop and response routing. Do not run another model loop.
 Start must establish the connection and return, not wait forever for messages.
 If any channel start fails, startup attempts Harness stop before plugin cleanup.
@@ -311,8 +326,13 @@ The PI adapter registers these in its normal tool pipeline: parameter validation
 tool-call approval hooks and progress events still apply. `tools: []` disables
 active model tools; an explicit list must include the desired plugin tool names.
 With omitted tools, registered plugin tools join runtime defaults. Execution gets
-the Harness session key and cancellation signal, not SDK internals. A tool must
-return a string. Errors use the runtime's normal tool error handling; avoid secret
+the Harness session key and cancellation signal, not SDK internals. A tool returns
+a string (one text part) or `{ content: [...] }` with 1-16 ordered parts, each exactly
+`{ type: "text", text }` or `{ type: "image", data, mimeType }` (`data` base64 without
+data-URL prefix, at most 16 Mi characters; `mimeType` one of `image/png`, `image/jpeg`,
+`image/gif`, `image/webp`). Other objects, extra keys, unknown part types or invalid
+data fail the tool call; the tool schema is unchanged. The runtime passes the parts on as native
+PI tool-result content. Errors use the runtime's normal tool error handling; avoid secret
 values in exceptions. JSON Schema must be valid for the runtime; malformed schemas
 can fail session creation. Registration is not authorization to bypass approval.
 

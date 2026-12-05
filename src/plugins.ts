@@ -8,6 +8,8 @@ import type { MemoryProviderFactory } from "./memory.js";
 import type { CompactionStrategy } from "./compaction.js";
 import type { SessionProviderFactory } from "./sessions.js";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import type { PluginToolResult } from "./plugin-tool-result.js";
+export type { PluginToolResult, PluginToolTextPart, PluginToolImagePart } from "./plugin-tool-result.js";
 import type { Address, Channel, Inbound, SendMeta, TurnEvent } from "./types.js";
 
 export interface PluginTool {
@@ -15,7 +17,8 @@ export interface PluginTool {
   name: string;
   description: string;
   parameters: { type: "object"; properties?: Record<string, unknown>; required?: string[]; [key: string]: unknown };
-  execute(input: Record<string, unknown>, context: { sessionKey: string; signal?: AbortSignal; cwd?: string }): Promise<string>;
+  /** A plain string stays the normal text result; `PluginToolResult` adds native image parts. */
+  execute(input: Record<string, unknown>, context: { sessionKey: string; signal?: AbortSignal; cwd?: string }): Promise<string | PluginToolResult>;
 }
 
 /** Plain text only: no terminal escape sequences or focus/input ownership. */
@@ -32,20 +35,29 @@ export interface PluginMessage {
   sender?: string;
   id?: string;
   thread?: string;
+  /** Opaque attachment references; the host still validates session scope and bytes. */
+  attachments?: import('./types.js').InboundAttachment[];
+  /** Trusted adapter-supplied original send time (epoch ms) of the operator message. */
+  sentAt?: number;
   /** Trusted adapter-selected overrides; routing/authority remain host-owned. */
   turn?: import("./types.js").TurnOptions;
 }
 
 export interface PluginChannel {
   readonly name: string;
+  /** See Channel.operatorSender: declare only for an authenticated operator surface. */
+  readonly operatorSender?: string;
   readonly messaging?: import("./types.js").ChannelMessaging;
   readonly conversationPolicy?: 1;
+  /** Every input is a literal turn (never a command): external programmatic clients, not the operator. */
+  readonly literalInput?: true;
   /** Implements SendMeta.progressId resolution, ordered edits and final replacement. */
   readonly editableProgress?: boolean;
   progressEnabled?(): boolean;
   configureGateway?(settings: import("./gateway-settings.js").GatewaySettings): void;
   turnStatus?(to: Address, input: Inbound, status: "started" | "completed" | "failed" | "cancelled"): Promise<void>;
-  start(deliver: (message: PluginMessage) => Promise<void>): Promise<void>;
+  /** `control.cancel` stops one of THIS channel's own inputs (same session/id namespace as PluginMessage). */
+  start(deliver: (message: PluginMessage) => Promise<void>, control?: PluginChannelControl): Promise<void>;
   send(to: Address, text: string, meta?: SendMeta): Promise<void>;
   stop(budgetMs?: number): Promise<void>;
   turnEvent?(to: Address, event: TurnEvent, input?: Inbound): void;
@@ -53,12 +65,16 @@ export interface PluginChannel {
   typing?(to: Address, on: boolean): Promise<void>;
 }
 
+export interface PluginChannelControl {
+  cancel(session: string, id: string): Promise<"queued" | "running" | false>;
+}
+
 /** Constrain untrusted transport metadata, even though the plugin code itself is trusted. */
 function wrapChannel(channel: PluginChannel): Channel {
   const name = channel.name;
   return {
     name,
-    start: (deliver) => channel.start(async (message) => {
+    start: (deliver, _dedup, control) => channel.start(async (message) => {
       if (!message || typeof message.session !== "string" || !message.session ||
           typeof message.target !== "string" || !message.target || typeof message.text !== "string" ||
           [message.sender, message.id, message.thread].some((v) => v !== undefined && typeof v !== "string")) {
@@ -71,13 +87,23 @@ function wrapChannel(channel: PluginChannel): Channel {
       const input: Inbound = {
         source: "channel", text: message.text, turn: message.turn ? structuredClone(message.turn) : undefined,
         sessionKey: `plugin:${name}:${message.session}`,
+        ...(message.attachments !== undefined ? { attachments: structuredClone(message.attachments) } : {}),
         sender: message.sender,
         id: message.id === undefined ? undefined : `plugin:${name}:${message.id}`,
         replyTo: { channel: name, target: message.target, thread: message.thread },
+        ...(typeof message.sentAt === "number" && Number.isSafeInteger(message.sentAt) && message.sentAt > 0 ? { sentAt: message.sentAt } : {}),
       };
       await deliver(input);
-    }),
+    }, control ? Object.freeze({
+      // Namespaced exactly like delivered inputs: a channel can only address its own sessions and ids.
+      cancel: (session: string, id: string) => {
+        if (typeof session !== "string" || !session || typeof id !== "string" || !id) return Promise.reject(new Error("Invalid cancel target"));
+        return control.cancel(`plugin:${name}:${session}`, `plugin:${name}:${id}`);
+      },
+    }) : undefined),
+    ...(channel.literalInput === true ? { literalInput: true as const } : {}),
     ...(channel.messaging ? { messaging: channel.messaging } : {}),
+    ...(typeof channel.operatorSender === "string" && channel.operatorSender ? { operatorSender: channel.operatorSender } : {}),
     ...(channel.conversationPolicy === 1 ? { conversationPolicy: 1 as const } : {}),
     editableProgress: channel.editableProgress === true,
     ...(channel.progressEnabled ? { progressEnabled: () => channel.progressEnabled!() } : {}),
@@ -111,7 +137,9 @@ export interface PluginCommand {
   help: string;
   /** Default true. Explicit false permits ordinary channel users. */
   admin?: boolean;
-  run(args: string, context: { sessionKey: string; sender?: string; inputId?: string; source?: Inbound["source"]; operatorAuthorized?: boolean; ui?: PluginUI; cwd?: string }): Promise<string | void>;
+  run(args: string, context: { sessionKey: string; sender?: string; inputId?: string; source?: Inbound["source"]; operatorAuthorized?: boolean; ui?: PluginUI; cwd?: string; operatorSeq?: number;
+    /** Input from a multi-chat operator surface (WebUI/workspace, host-stamped): chat-scoped views apply. */
+    chatSurface?: boolean }): Promise<string | void>;
 }
 
 import { ReportProcessingRegistry, type ReportProcessing } from "./report-processing.js";
@@ -120,15 +148,42 @@ export interface HostExecutionContexts {
   get(sessionKey: string): { cwd: string; directories: string[] };
   bind(sessionKey: string, context: { cwd: string; directories?: string[] }): Promise<{ cwd: string; directories: string[] }>;
 }
+/** One order of a conversation as a work view shows it: id, status and the planned steps (todos). Bounded; display only. */
+export interface OrderView {
+  id: string; status: "open" | "done" | "unresolved"; original: string; at: number;
+  /** Open orders only: current runtime state (e.g. "läuft", "gestoppt", "angehalten (Rückfrage offen)") and the operator
+   * commands that apply (`/orders start|stop <id>`, sent by the operator through the chat; the view itself grants nothing). */
+  runtime?: string; actions?: Array<"start" | "stop">;
+  steps: Array<{ id: string; title: string; status: "open" | "running" | "waiting" | "done" | "omitted" }>;
+}
+export interface HostOrders { list(sessionKey: string): OrderView[] }
+/** The scheduled jobs (cron) that wake the agent up, as seen from ONE conversation: its own jobs and the agent-wide ones. Read-only; pausing,
+ * resuming and running stay with the operator command (`/cron`). */
+export interface HostCron { list(sessionKey: string): import("./scheduler.js").CronView[] }
+/** One model the operator may pick for a chat: its `provider/model` ref and the reasoning levels it supports ("off" only = no reasoning). */
+export interface ModelChoice { ref: string; reasoning: string[] }
+/** The models this agent can use, read-only (for a model picker). Choosing one stays with the operator command (`/model`, `/reasoning`). */
+export interface HostModels { list(): Promise<ModelChoice[]> }
 export interface PluginService { version: number; implementation: unknown }
 export interface PluginServices { get(name: string): PluginService | undefined }
 
 export interface PluginAPI {
   readonly version: 1;
+  readonly channelAttachments?: 1;
   /** Trusted in-process capabilities; never infer authority from model input. */
   readonly executionContexts?: HostExecutionContexts;
   /** Reserve host admission for trusted work outside model turns. */
   readonly foregroundWork?: <T>(work: () => Promise<T>) => Promise<T>;
+  /** Tools of the operator's enabled MCP servers for generated dashboards; reads are only those the server marks readOnly. */
+  readonly mcpTools?: import("./mcp-management.js").DashboardToolHost;
+  /** The operator's orders of ONE conversation, read-only (for a work view). Changing an order stays with the operator command. */
+  readonly orders?: HostOrders;
+  /** The scheduled jobs of ONE conversation (plus agent-wide ones), read-only (for a work view). */
+  readonly cron?: HostCron;
+  /** The usable models with their reasoning levels, read-only (for a model picker in the chat header). */
+  readonly models?: HostModels;
+  /** Effective plugin configuration file in home (installation file plus operator-released agent overlay keys). */
+  readonly config?: import("./config-overlays.js").HostConfig;
   readonly services: PluginServices;
   registerService(name: string, version: number, implementation: object): void;
   readonly agent: string;
@@ -187,7 +242,7 @@ export class PluginHost {
   private loading?: Promise<void>;
   private stopping?: Promise<void>;
 
-  load(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
+  load(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "orders" | "models" | "cron" | "config">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
     if (this.closed || this.closing) return Promise.reject(new Error("Plugin host is closed"));
     if (this.loading) return Promise.reject(new Error("Plugin activation already in progress"));
     const loading = this.activate(files, context, reserved, reservedChannels, bundled, optionalModules);
@@ -196,7 +251,7 @@ export class PluginHost {
     return loading;
   }
 
-  private async activate(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
+  private async activate(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "orders" | "models" | "cron" | "config">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
     if (this.closed) throw new Error("Plugin host is closed");
     const names = new Set([...reserved, ...this.commands.keys()]);
     const channelNames = new Set([...reservedChannels, ...this.channels.keys()]);
@@ -214,7 +269,7 @@ export class PluginHost {
         let registering = true;
         try {
           await module.activate(Object.freeze({
-            version: 1 as const, ...context,
+            version: 1 as const, channelAttachments: 1 as const, ...context,
             services: this.services,
             registerService: (name: string, version: number, implementation: object) => {
               if (!registering || !/^[a-z][a-z0-9_-]*$/.test(name) || !Number.isSafeInteger(version) || version < 1 ||

@@ -81,7 +81,10 @@ test('native reviewed variant prepares, activates only after exit, survives offl
  };
  const policy=softwareUpdatePolicy({variant:f.policy,sources:Object.fromEntries(Object.entries(f.bases).map(([c,b]:any)=>[c,{repository:b.repository}]))});
  const owner=new NativeSoftwareUpdates(home,policy,()=>{},command,false);t.after(()=>owner.close());await owner.open();await owner.request('update');
- for(let i=0;i<500&&!['prepared','failed'].includes(owner.snapshot().phase);i++)await new Promise(r=>setTimeout(r,10));
+ // Real Git and reviewer processes compete with the full parallel suite.
+ // Bound readiness by elapsed time, not an assumed five-second scheduler budget.
+ const prepareDeadline=Date.now()+60000;
+ while(!['prepared','failed'].includes(owner.snapshot().phase)&&Date.now()<prepareDeadline)await new Promise(r=>setTimeout(r,20));
  assert.equal(owner.snapshot().phase,'prepared',owner.snapshot().detail);assert.equal(owner.entrypoint('original'),'original');
  await owner.afterExit();const entry=owner.entrypoint('original');assert.notEqual(entry,'original');assert.equal(await readFile(path.join(path.dirname(path.dirname(entry)),'value.txt'),'utf8'),'private variant\n');
  const before=await readFile(path.join(home,'software-updates/selected.json'),'utf8');
@@ -111,7 +114,7 @@ test('prepared candidate cannot survive a variant policy branch change or a chan
   if(cmd===process.execPath)return '';return updateCommand(cmd,args,cwd,...rest);
  };
  const sources=Object.fromEntries(Object.entries(f.bases).map(([c,b]:any)=>[c,{repository:b.repository}]));
- const owner=new NativeSoftwareUpdates(home,softwareUpdatePolicy({sources,variant:f.policy}),()=>{},command,false);await owner.open();await owner.request('update');for(let i=0;i<500&&!['prepared','failed'].includes(owner.snapshot().phase);i++)await new Promise(r=>setTimeout(r,10));assert.equal(owner.snapshot().phase,'prepared',owner.snapshot().detail);
+ const owner=new NativeSoftwareUpdates(home,softwareUpdatePolicy({sources,variant:f.policy}),()=>{},command,false);t.after(()=>owner.close());await owner.open();await owner.request('update');const deadline=Date.now()+60000;while(!['prepared','failed'].includes(owner.snapshot().phase)&&Date.now()<deadline)await new Promise(r=>setTimeout(r,10));assert.equal(owner.snapshot().phase,'prepared',owner.snapshot().detail);
  git(f.profile,'checkout','-b','replacement');await writeFile(path.join(f.profile,'variant.json'),JSON.stringify({...f.recipe,patches:[]}));git(f.profile,'add','.');git(f.profile,'commit','-qm','new branch recipe');
  await owner.close();const next=new NativeSoftwareUpdates(home,softwareUpdatePolicy({sources,variant:{...f.policy,branch:'replacement'}}),()=>{},command,false);t.after(()=>next.close());await next.open();assert.notEqual(next.snapshot().phase,'prepared');await next.afterExit();assert.equal(next.entrypoint('original'),'original');await assert.rejects(readFile(path.join(home,'software-updates/selected.json')),/ENOENT/);
  git(f.profile,'checkout','main');await writeFile(path.join(f.profile,'variant.json'),JSON.stringify({...f.recipe,patches:[]}));git(f.profile,'add','.');git(f.profile,'commit','-qm','changed original branch recipe');

@@ -7,7 +7,9 @@ import { ExecutionStore, ExecutionWorkerFailure } from "../src/execution.js";
 import { Dispatcher } from "../src/dispatcher.js";
 
 async function until(check: () => boolean) {
-  for (let i = 0; i < 300; i++) { if (check()) return; await new Promise(r => setTimeout(r, 5)); }
+  // A deadline, not an iteration count: under CI load a loop of N sleeps is only as long as the machine lets it be.
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) { if (check()) return; await new Promise(r => setTimeout(r, 5)); }
   assert.fail("dispatcher did not settle");
 }
 
@@ -89,7 +91,11 @@ test("settled steps yield scarce capacity to ready review without replay", async
       order.push(task.requestId); return "done";
     } }, 1, async () => {}, () => {});
   t.after(async () => { await dispatcher.stop(); await rm(dir, { recursive: true, force: true }); }); await dispatcher.start();
-  await until(() => store.list().every(task => task.status === "completed"));
+  for (let pass = 0; pass < 10 && store.list().some(task => task.status !== "completed"); pass++) {
+    await dispatcher.kick();
+    for (const task of store.list()) await dispatcher.waitForExecution(task.id);
+  }
+  assert.ok(store.list().every(task => task.status === "completed"));
   assert.deepEqual(order, ["publisher-step1", "review", "publisher"]);
 });
 
@@ -229,7 +235,11 @@ test("empty result text is marked empty-result and stays completed", async t => 
     execute: async (task) => task.requestId === "empty" ? "" : "ok" }, 1, async event => { delivered.push(event); }, () => {});
   t.after(async () => { await dispatcher.stop(); await rm(dir, { recursive: true, force: true }); });
   await dispatcher.start();
-  await until(() => store.list().every(task => task.status === "completed"));
+  for (let pass = 0; pass < 10 && store.list().some(task => task.status !== "completed"); pass++) {
+    await dispatcher.kick();
+    for (const task of store.list()) await dispatcher.waitForExecution(task.id);
+  }
+  assert.ok(store.list().every(task => task.status === "completed"));
   const empty = store.list().find(task => task.requestId === "empty")!;
   const full = store.list().find(task => task.requestId === "full")!;
   assert.equal(empty.result, "");

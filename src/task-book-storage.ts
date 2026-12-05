@@ -4,6 +4,7 @@ import { constants } from "node:fs";
 import path from "node:path";
 import { syncDirStrict, writeFileDurableExclusive } from "./durable.js";
 import type { TaskBook } from "./task-lifecycle.js";
+import { mirror, same, UNCACHEABLE } from "./session-state-storage.js";
 
 /** Immutable task-book pages are published before the ledger root. The root is
  * the only commit point; orphaned pages after a crash never become authority. */
@@ -11,6 +12,15 @@ export class TaskBookStorage {
   private readonly dir: string;
   private readonly known = new Map<string, string>();
   private readonly limit = 256 * 1024 * 1024;
+  /** Pages of the last COMMITTED root (hydrated or acknowledged by committed()). */
+  private committedPages?: Set<string>;
+  /** Pages of each root this writer staged but has not seen committed yet. */
+  private readonly staged = new Map<string, Set<string>>();
+  /** Structural mirror per encoded item (by position and kind): an unchanged task/binding is
+   * proven equal without JSON.stringify. A page whose items are all proven unchanged reuses its
+   * hash; the file itself is still re-verified by put() exactly as before. */
+  private items: Record<"tasks" | "bindings", Array<{ mirror: unknown; size: number } | undefined>> = { tasks: [], bindings: [] };
+  private pagesByItems = new Map<string, string>();
   constructor(ledger: string) { this.dir = `${ledger}.task-book`; }
   private hash(raw: string): string { return createHash("sha256").update(raw).digest("hex"); }
   private authorizedGroup(gid: number): boolean {
@@ -67,7 +77,13 @@ export class TaskBookStorage {
       return { raw, identity };
     } finally { await h.close(); }
   }
-  private async put(value: unknown): Promise<string> {
+  private async put(value: unknown, provenHash?: string): Promise<string> {
+    // A structurally proven unchanged page of this writer: skip encoding, but keep the
+    // per-stage ownership/mode/identity check of its already durable file.
+    if (provenHash !== undefined) {
+      const known = this.known.get(provenHash);
+      if (known !== undefined && await this.identity(provenHash).catch(() => undefined) === known) return provenHash;
+    }
     const raw = JSON.stringify(value), hash = this.hash(raw);
     if (Buffer.byteLength(raw) > this.limit) throw Error("Task book page exceeds reader budget");
     const known = this.known.get(hash);
@@ -95,31 +111,70 @@ export class TaskBookStorage {
     // Stable item-count pages plus a byte budget: a single permitted large task
     // gets its own page, while ordinary small updates only rewrite one page.
     const pages = async (kind: "tasks" | "bindings", items: unknown[], max: number, out: string[]) => {
-      let page: unknown[] = [], bytes = 0;
-      for (const item of items) {
-        const size = Buffer.byteLength(JSON.stringify(item)) + 1;
-        if (page.length && (page.length >= max || bytes + size > 4 * 1024 * 1024)) {
-          out.push(await this.put({ kind, items: page })); page = []; bytes = 0;
+      const cache = this.items[kind], next: typeof cache = [], used = new Map<string, string>();
+      let page: unknown[] = [], bytes = 0, start = 0, unchanged = true;
+      const flush = async (end: number) => {
+        // Same page boundaries and every item proven unchanged: identical bytes, so identical hash.
+        const id = `${kind}:${start}:${end}`, known = unchanged ? this.pagesByItems.get(id) : undefined;
+        const hash = await this.put({ kind, items: page }, known);
+        used.set(id, hash); out.push(hash);
+      };
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i], cached = cache[i];
+        let size: number, proven = false;
+        if (cached && same(cached.mirror, item)) { size = cached.size; proven = true; next[i] = cached; }
+        else {
+          size = Buffer.byteLength(JSON.stringify(item)) + 1;
+          try { next[i] = { mirror: mirror(item), size }; } catch (error) { if (error !== UNCACHEABLE) throw error; next[i] = undefined; }
         }
-        page.push(item); bytes += size;
+        if (page.length && (page.length >= max || bytes + size > 4 * 1024 * 1024)) {
+          await flush(i); page = []; bytes = 0; start = i; unchanged = true;
+        }
+        page.push(item); bytes += size; unchanged &&= proven;
       }
-      if (page.length) out.push(await this.put({ kind, items: page }));
+      if (page.length) await flush(items.length);
+      this.items[kind] = next;
+      for (const key of [...this.pagesByItems.keys()]) if (key.startsWith(`${kind}:`)) this.pagesByItems.delete(key);
+      for (const [key, hash] of used) this.pagesByItems.set(key, hash);
     };
     await pages("tasks", book.tasks, 64, tasks);
     await pages("bindings", book.bindings, 256, bindings);
-    const root = await this.put({ version: 1, tasks, bindings });
+    const root = await this.put({ version: 1, tasks, bindings, ...(book.sourceSeq ? { sourceSeq: book.sourceSeq } : {}) });
     await syncDirStrict(this.dir);
+    this.staged.clear(); this.staged.set(root, new Set([root, ...tasks, ...bindings]));
     return { version: 1, root };
+  }
+  /** The ledger root now durably names `ref`. Pages only the previous committed root
+   * used are unreachable from every committed generation and are removed. Call ONLY
+   * after a successful (non-uncertain) ledger publication by the single home owner. */
+  async committed(ref: { version: 1; root: string }): Promise<number> {
+    const next = this.staged.get(ref.root); this.staged.clear();
+    if (!next) return 0;
+    const previous = this.committedPages; this.committedPages = next;
+    if (!previous) return 0;
+    let removed = 0;
+    for (const hash of previous) {
+      if (next.has(hash)) continue;
+      try { await unlink(path.join(this.dir, `${hash}.json`)); removed++; }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+      this.known.delete(hash);
+    }
+    if (removed) await syncDirStrict(this.dir);
+    return removed;
   }
   /** Offline maintenance only: caller must hold exclusive ownership across all
    * readers and writers, e.g. with the existing process-wide home lock. */
   async collectOffline(ref: { version: 1; root: string }): Promise<number> {
     const manifest = JSON.parse((await this.read(ref.root)).raw);
     if (manifest.version !== 1 || !Array.isArray(manifest.tasks) || !Array.isArray(manifest.bindings)) throw Error("Invalid task book manifest");
-    const keep = new Set([ref.root, ...manifest.tasks, ...manifest.bindings]); let removed = 0;
+    const keep = new Set<string>([ref.root, ...manifest.tasks, ...manifest.bindings]); let removed = 0;
+    this.committedPages = keep;
     for (const name of await readdir(this.dir)) {
       const match = /^([a-f0-9]{64})\.json$/.exec(name);
-      if (match && !keep.has(match[1])) { await unlink(path.join(this.dir, name)); this.known.delete(match[1]); removed++; }
+      if (!match || keep.has(match[1])) continue;
+      try { await unlink(path.join(this.dir, name)); removed++; }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+      this.known.delete(match[1]);
     }
     await syncDirStrict(this.dir); return removed;
   }
@@ -133,7 +188,9 @@ export class TaskBookStorage {
     await this.validateDirectory();
     const root = JSON.parse((await this.read(r.root)).raw);
     if (root.version !== 1 || !Array.isArray(root.tasks) || !Array.isArray(root.bindings)) throw Error("Invalid task book manifest");
-    const book: TaskBook = { tasks: [], bindings: [] };
+    if (root.sourceSeq !== undefined && (!Number.isSafeInteger(root.sourceSeq) || root.sourceSeq < 1)) throw Error("Invalid task book manifest");
+    const book: TaskBook = { tasks: [], bindings: [], ...(root.sourceSeq ? { sourceSeq: root.sourceSeq } : {}) };
+    this.committedPages = new Set<string>([r.root, ...root.tasks, ...root.bindings]);
     for (const kind of ["tasks", "bindings"] as const) for (const hash of root[kind]) {
       const page = JSON.parse((await this.read(hash)).raw);
       if (page.kind !== kind || !Array.isArray(page.items) || page.items.length > (kind === "tasks" ? 64 : 256)) throw Error("Invalid task book page");

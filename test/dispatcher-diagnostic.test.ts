@@ -10,7 +10,9 @@ import { ExecutionStore, ExecutionWorkerFailure } from '../src/execution.js';
 import { dispatcherPlugin } from '../src/builtin-plugins/dispatcher-plugin.js';
 
 async function until(predicate: () => boolean) {
-  for (let i = 0; i < 300; i++) { if (predicate()) return; await new Promise(r => setTimeout(r, 10)); }
+  // A deadline, not an iteration count: under CI load a loop of N sleeps is only as long as the machine lets it be.
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) { if (predicate()) return; await new Promise(r => setTimeout(r, 5)); }
   assert.fail('timeout');
 }
 function surfaces(store: ExecutionStore) {

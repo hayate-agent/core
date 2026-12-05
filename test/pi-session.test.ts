@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { ModelRefusalError } from "../src/model-refusal.js";
 import { test } from "node:test";
-import { AgentSession } from "@earendil-works/pi-coding-agent";
+import { AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import { PiSession, toTurnEvent, boundedMaintenance } from "../src/runtime/pi.js";
 
 import type { LanguagePolicy } from "../src/language.js";
@@ -12,6 +13,8 @@ const B = { provider: "p", id: "b" };
 function fakeAgentSession() {
   const s = {
     model: A as unknown,
+    sessionManager: SessionManager.inMemory(),
+    refreshContext() {},
     thinkingLevel: "high",
     messages: [] as unknown[],
     prompts: [] as string[],
@@ -286,7 +289,11 @@ for (const ending of ["empty-abort", "partial-abort", "no-message", "empty", "to
       if (ending === "fresh") agent.last = "fresh answer";
       else if (ending !== "empty-abort") agent.last = "";
     };
-    assert.equal(await session.prompt("next"), ending === "fresh" ? "fresh answer" : "");
+    if (ending.endsWith("abort")) {
+      await assert.rejects(session.prompt("next"), /interrupted without host cancellation/);
+    } else {
+      assert.equal(await session.prompt("next"), ending === "fresh" ? "fresh answer" : "");
+    }
   });
 }
 
@@ -317,13 +324,31 @@ test("PiSession: old provider failure is not attributed to an empty new prompt",
   assert.equal(await session.prompt("next"), "");
 });
 
+test("PiSession: SDK abort without host cancellation cannot settle as an empty success", async () => {
+  const { agent, session } = make();
+  agent.prompt = async () => {
+    agent.messages.push({ role: "assistant", stopReason: "aborted", errorMessage: "Request aborted", content: [] });
+  };
+  // No session.abort() was requested. Do not run afterTurn/nightly completion
+  // with an empty success after a provider/SDK interruption.
+  await assert.rejects(session.prompt("next"), /abort|interrupt/i);
+});
+
 test("PiSession: provider error stop surfaces as a failure", async () => {
   const { agent, session } = make();
   agent.prompt = async (text: string) => {
     agent.prompts.push(text);
     agent.messages.push({ role: "assistant", stopReason: "error", errorMessage: "429 upstream", content: [] });
   };
-  await assert.rejects(session.prompt("x"), /429 upstream/);
+  await assert.rejects(session.prompt("x"), (error: unknown) => /429 upstream/.test(String(error)) && !(error instanceof ModelRefusalError));
+});
+
+test("PiSession: provider content-filter refusal surfaces as a typed refusal", async () => {
+  const { agent, session } = make();
+  agent.prompt = async () => {
+    agent.messages.push({ role: "assistant", stopReason: "error", rawStopReason: "refusal", errorMessage: "claude refusal (cyber)", content: [] });
+  };
+  await assert.rejects(session.prompt("x"), (error: unknown) => error instanceof ModelRefusalError && error.explanation === "claude refusal (cyber)");
 });
 
 test("tool details are lazy, bounded and do not invoke payload getters", () => {
@@ -334,6 +359,16 @@ test("tool details are lazy, bounded and do not invoke payload getters", () => {
   if (event.type !== "tool") throw new Error("wrong event");
   assert.ok(event.detail!.length <= 2000);
   assert.equal(inspected,false);
+});
+
+test("tool argument details preserve bounded array shape without invoking getters", () => {
+  let inspected = false;
+  const plan = [{ id: "diagnose" }, { id: "resolve" }];
+  Object.defineProperty(plan, "2", { enumerable: true, get() { inspected = true; throw Error("getter"); } });
+  const event = toTurnEvent({ type: "tool_execution_start", toolName: "plugin_tasks", args: { action: "propose-plan", plan } } as any)!;
+  if (event.type !== "tool") throw Error("wrong event");
+  assert.deepEqual(JSON.parse(event.detail!), { action: "propose-plan", plan: [{ id: "diagnose" }, { id: "resolve" }, null] });
+  assert.equal(inspected, false);
 });
 
 test("toTurnEvent maps text deltas, tools and per-message usage", () => {

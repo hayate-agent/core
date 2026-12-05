@@ -10,7 +10,6 @@ import {FakeRuntime, MemoryChannel} from './fakes.js';
 
 for (const proposal of ['blocked','waiting'] as const) test(`semantic continue overrides ${proposal} and runs independent parent steps after real child effect and 503`, async t => {
  const home=await mkdtemp(path.join(os.tmpdir(),'independent-parent-'));
- t.after(()=>rm(home,{recursive:true,force:true}));
  const store=new ExecutionStore(path.join(home,'executions.json')); await store.load();
  const child=await store.submit('mem:room1','child','Edit routing','direct',1,{taskId:'parent',depth:0,original:'Fix routing and document acceptance criteria'});
  const claim=await store.claim(child.id);
@@ -44,11 +43,11 @@ for (const proposal of ['blocked','waiting'] as const) test(`semantic continue o
  let saved: ReturnType<Harness['snapshotSessions']> = [];
  h.onStateChange=async()=>{ saved=structuredClone(h.snapshotSessions()); writeFileSync(path.join(home,'sessions.json'),JSON.stringify(saved)); };
  h.restoreSessions([{key:'mem:room1',task:{id:'parent',original:'Fix routing and document acceptance criteria',state:'blocked',depth:0,explicitBlocked:true},replyTo:{channel:'mem',target:'room1'}}]);
- t.after(()=>h.stop(0));
+ t.after(async()=>{ await h.drained(); await h.stop(0); await rm(home,{recursive:true,force:true}); });
  await h.recoverTasks();
  assert.equal(h.pendingInputs().length,1,'independent supervisor decision must enqueue its admitted next step');
  await h.start(); h.releaseRestored();
- for(let i=0;i<100&&h.state('mem:room1').task?.state!=='completed';i++) await new Promise(r=>setTimeout(r,10));
+ await h.drained();
  assert.equal(h.state('mem:room1').task?.state,'completed');
  assert.equal(runs,2); assert.equal(denied,6);
  for (const n of [1,2]) assert.equal(await readFile(path.join(home,`criteria-${n}.txt`),'utf8'),'Acceptance: preserve routing identity');

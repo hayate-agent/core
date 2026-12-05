@@ -1,5 +1,5 @@
 /**
- * Hermes-compatible HTTP API (`hermes_gateway` protocol, as used by AgentOS/Paperclip):
+ * Hermes-compatible HTTP API (`hermes_gateway` protocol):
  * POST /v1/runs, GET /v1/runs/{id}, GET /v1/runs/{id}/events (SSE), POST /v1/runs/{id}/stop,
  * GET /v1/models, GET /v1/capabilities, GET /health. Contract: docs/hermes-gateway-protocol.md.
  *
@@ -306,6 +306,7 @@ export class ApiChannel implements Channel {
       sessionKey: record.session_key,
       text: input,
       source: "api",
+      operatorIngress: true,
       replyTo: { channel: API_CHANNEL, target: record.run_id },
       turn: {
         ...(modelWork ? { modelWork } : {}),
@@ -386,7 +387,7 @@ export class ApiChannel implements Channel {
     // "drain". Replayed history is bounded by the registry's buffer and always sent; a client
     // whose backlog of *live* frames exceeds the limit is not keeping up and is disconnected
     // (it reconnects with Last-Event-ID). A single large frame never counts as slowness.
-    const pending: Array<{ frame: string; live: boolean } | null> = [];
+    let pending: Array<{ frame: string; live: boolean } | null> = [];
     let liveBytes = 0;
     let waiting = false;
     const pump = () => {
@@ -427,7 +428,7 @@ export class ApiChannel implements Channel {
       res.write(`data: ${JSON.stringify({ event: "replay.truncated", run_id: runId, oldest_retained_seq: s.truncated, requested_seq: lastSeq })}\n\n`);
     }
     // Replay goes ahead of anything published meanwhile (subscribe delivers only newer events).
-    pending.unshift(...s.replay.map((e) => ({ frame: frame(e), live: false })));
+    pending = [...s.replay.map((e) => ({ frame: frame(e), live: false })), ...pending];
     if (s.closed) pending.push(null);
     pump();
     if (s.closed) return;
@@ -487,7 +488,7 @@ function lastUserText(messages: unknown[]): string {
     if (m?.role !== "user") continue;
     if (typeof m.content === "string") return m.content;
     if (Array.isArray(m.content)) {
-      return m.content.map((c) => (typeof c === "object" && c && "text" in c ? String((c as { text: unknown }).text) : "")).join("");
+      return m.content.map((c) => (typeof c === "object" && c && "text" in c && typeof c.text === "string" ? c.text : "")).join("");
     }
   }
   return "";

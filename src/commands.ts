@@ -2,6 +2,7 @@
  * Hermes-compatible slash commands (gateway-relevant subset; TUI-only commands are left out).
  * Names and aliases follow hermes_cli/commands.py so operators can keep their habits.
  */
+import { isOperatorActor, isOperatorInput, operatorSurface } from "./operator-identity.js";
 import { languageCommand, type LanguageSettings } from "./language-command.js";
 import { languageTag, message, resolveLanguage } from "./language.js";
 import { validateModelRoles } from "./model-roles.js";
@@ -59,6 +60,12 @@ export interface CommandContext {
   restart: () => Promise<void>;
   /** Pinned model/reasoning benchmarking; absent when the dispatcher is not enabled. */
   benchmark?: import("./benchmark/index.js").BenchmarkService;
+  /** Agent overlays of read-only plugin configuration (installation `configOverlays`). */
+  configOverlays?: import("./config-overlays.js").ConfigOverlays;
+  /** Operator-installed plugin components (`/component`). */
+  components?: import("./components.js").Components;
+  /** Optional superadmin level (/sudo, TOTP). Absent or unconfigured: every admin holds superadmin authority. */
+  sudo?: { sessions: import("./sudo.js").SudoSessions; configured: () => Promise<boolean>; timezone?: string };
 }
 
 interface Command {
@@ -66,7 +73,35 @@ interface Command {
   aliases?: string[];
   help: string;
   admin?: boolean;
+  /** Core function: when superadmin authentication is configured, requires an active /sudo elevation. */
+  superadmin?: boolean;
   run: (args: string, input: Inbound, ctx: CommandContext) => Promise<string | void>;
+}
+
+/** Superadmin authority for this input: admin plus (no configured sudo, or an active /sudo in this conversation). */
+export async function holdsSuperadmin(ctx: Pick<CommandContext, "sudo" | "admins" | "openAdmin" | "harness">, input: Inbound): Promise<boolean> {
+  if (!isAdmin(ctx as CommandContext, input)) return false;
+  if (!ctx.sudo || !await ctx.sudo.configured()) return true;
+  // Elevation is bound to authentic channel ingress: never API, host or model-produced input.
+  return ctx.harness.isAcceptingChannelInput(input) && !!await ctx.sudo.sessions.elevated(input.sessionKey, sudoActor(input));
+}
+/** Superadmin authority of a RUNNING turn (tools, e.g. rule changes): its input must be an authentic
+ * operator channel message (not API, host, cron, child or continuation) whose sender holds an active
+ * /sudo in this conversation. Channel acceptance itself ended at ingress, so it is not re-checked. */
+export async function turnSuperadmin(input: Inbound | undefined, admins: string[], sudo: CommandContext["sudo"]): Promise<{ holds: boolean; elevated: boolean; elevation?: string; current?: () => boolean }> {
+  if (!input) return { holds: false, elevated: false };
+  // Without sudo every operator holds superadmin authority, but only while sudo stays unconfigured.
+  if (!sudo || !await sudo.configured()) return { holds: true, elevated: false, current: () => !sudo?.sessions.configuredSync() };
+  const authentic = input.source === "channel" && !input.continuationDepth && !/^(dispatch|subagent|cron):/.test(input.sessionKey) &&
+    isOperatorInput(input, admins);
+  const actor = sudoActor(input);
+  const elevation = authentic && actor ? await sudo.sessions.elevation(input.sessionKey, actor) : undefined;
+  // `current` is synchronous for commit boundaries: the very same elevation, not ended or expired.
+  return { holds: !!elevation, elevated: !!elevation, ...(elevation ? { elevation, current: () => sudo.sessions.elevationSync(input.sessionKey, actor) === elevation } : {}) };
+}
+/** The console is one local actor; remote actors are their channel identity. */
+export function sudoActor(input: Inbound): string | undefined {
+  return input.replyTo?.channel === "console" ? "console:local" : input.sender ? `${input.replyTo?.channel ?? "?"}:${input.sender}` : undefined;
 }
 
 function globalArgument(args: string): string | undefined {
@@ -89,7 +124,8 @@ const BUSY_MODES: BusyMode[] = ["queue", "steer", "interrupt"];
 
 /** Command replies go through the durable outbox: delivery retries never re-run the command. */
 function reply(ctx: CommandContext, input: Inbound, text: string): void {
-  ctx.harness.post(input, text);
+  // The answer to an operator command: marked, so a surface can set it apart from the agent's own output.
+  ctx.harness.post(input, text, { notice: true });
 }
 
 function recurringCommand(kind: "heartbeat" | "loop"): Command["run"] {
@@ -105,7 +141,7 @@ function recurringCommand(kind: "heartbeat" | "loop"): Command["run"] {
           : `no ${kind} set`;
       case "run": {
         if (kind !== "loop") return "unknown heartbeat action";
-        if (!ctx.harness.isAcceptingChannelInput(input) || !(input.replyTo?.channel === "console" || !!input.sender && ctx.admins.includes(input.sender))) return "⛔ authenticated admin only";
+        if (!ctx.harness.isAcceptingChannelInput(input) || !isOperatorInput(input, ctx.admins)) return "⛔ authenticated admin only";
         if (!current) return "no loop set";
         if (current.paused) return "loop paused; not started";
         if (!input.id) throw Error("Loop run requires a durable input ID");
@@ -159,10 +195,10 @@ export const COMMANDS: Command[] = [
     run: (args, input, ctx) => languageCommand(args, input.sessionKey, ctx.language, isAdmin(ctx, input)) },
 
   {
-    name: "model-roles", admin: true, help: "Inspect or configure persistent model roles",
+    name: "model-roles", admin: true, superadmin: true, help: "Inspect or configure persistent model roles",
     run: async (args, input, ctx) => {
       // Unlike historical openAdmin commands, this surface is never public.
-      if (input.source !== "channel" || !(input.replyTo?.channel === "console" || (!!input.sender && ctx.admins.includes(input.sender)))) return "⛔ authenticated admin only";
+      if (input.source !== "channel" || !isOperatorInput(input, ctx.admins)) return "⛔ authenticated admin only";
       if (!ctx.modelRoles) throw Error("Model roles unavailable");
       const { modelRoleNames } = await import("./model-roles.js");
       const parts = args.trim().split(/\s+/);
@@ -184,8 +220,7 @@ export const COMMANDS: Command[] = [
     name: "task-resume", admin: true,
     help: "<task-id> — explicitly enroll one held historical task in this conversation; preserve deadlines and budgets",
     run: async (args, input, ctx) => {
-      if (input.source !== "channel" || !(input.replyTo?.channel === "console" ||
-          !!input.sender && ctx.admins.includes(input.sender))) return "⛔ authenticated operator channel required";
+      if (input.source !== "channel" || !isOperatorInput(input, ctx.admins)) return "⛔ authenticated operator channel required";
       const [id, extra] = args.trim().split(/\s+/);
       if (!id || extra) return "usage: /task-resume <exact-task-id>";
       return ctx.harness.resumeHeldTask(input.sessionKey, id);
@@ -197,8 +232,7 @@ export const COMMANDS: Command[] = [
     run: async (args, input, ctx) => {
       // Unlike legacy openAdmin mode, this control requires an identified operator.
       // Host/API/model inputs and sender-less remote messages never establish authority.
-      if (input.source !== "channel" || !(input.replyTo?.channel === "console" ||
-          !!input.sender && ctx.admins.includes(input.sender))) return "⛔ authenticated operator channel required";
+      if (input.source !== "channel" || !isOperatorInput(input, ctx.admins)) return "⛔ authenticated operator channel required";
       const [action, key, id, token, request, extra] = args.trim().split(/\s+/);
       if (!key || !id || extra || !["inspect", "reset", "resume", "reset-resume"].includes(action) ||
           (action === "inspect" ? !!token : !token || !request))
@@ -373,8 +407,9 @@ export const COMMANDS: Command[] = [
         await ctx.harness.enqueueChannel({ ...input, text: args.trim() });
         return;
       }
-      await s.session.steer(args.trim());
-      return "↪️ steered";
+      // Same admission as any steered operator message: ledgered as its own order first.
+      await ctx.harness.steerChannel(input, args.trim());
+      return s.steered?.some(item => item.id === input.id && item.text === args.trim()) ? "↪️ steered" : `queued (#${s.queue.length})`;
     },
   },
   {
@@ -511,7 +546,30 @@ export const COMMANDS: Command[] = [
   {
     name: "whoami",
     help: "Show your command access",
-    run: async (_a, input, ctx) => `${input.sender ?? "unknown"}: ${isAdmin(ctx, input) ? "admin" : "user"}`,
+    run: async (_a, input, ctx) => `${input.sender ?? "unknown"}: ${isAdmin(ctx, input) ? await holdsSuperadmin(ctx, input) ? "superadmin" : "admin" : "user"}`,
+  },
+  {
+    name: "sudo",
+    aliases: ["superadmin"],
+    admin: true,
+    help: "Superadmin mode for 15 minutes in this conversation: /sudo <6-digit TOTP code> | off | status",
+    run: async (args, input, ctx) => {
+      const locale = resolveLanguage(ctx.language?.get(), { kind: "conversation", sessionKey: input.sessionKey, language: input.language });
+      const arg = args.trim(), actor = sudoActor(input);
+      if (!ctx.sudo || !await ctx.sudo.configured()) return message(locale, "sudo.unconfigured");
+      // Only authentic operator channel input can elevate; the model cannot author such input.
+      if (!ctx.harness.isAcceptingChannelInput(input) || !actor) return message(locale, "sudo.channelOnly");
+      const time = (until: number) => new Date(until).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", ...(ctx.sudo?.timezone ? { timeZone: ctx.sudo.timezone } : {}) });
+      if (arg === "off") { ctx.sudo.sessions.end(input.sessionKey, actor); return message(locale, "sudo.ended"); }
+      if (!arg || arg === "status") {
+        const until = await ctx.sudo.sessions.elevated(input.sessionKey, actor);
+        return until ? message(locale, "sudo.active", { until: time(until) }) : message(locale, "sudo.inactive");
+      }
+      if (!/^\d{6}$/.test(arg)) return message(locale, "sudo.usage");
+      const result = await ctx.sudo.sessions.elevate(input.sessionKey, actor, arg);
+      if (result.ok) return message(locale, "sudo.active", { until: time(result.until) });
+      return result.reason === "locked" ? message(locale, "sudo.locked", { until: time(result.until ?? Date.now()) }) : message(locale, "sudo.invalid");
+    },
   },
   { name: "profile", help: "Show the active agent", run: async (_a, _i, ctx) => `agent: ${ctx.agent}` },
   {
@@ -554,7 +612,7 @@ export const COMMANDS: Command[] = [
     run: (args, input, ctx) => globalSetting("reviewModel", args.trim(), input, ctx),
   },
   {
-    name: "hashtag-model", help: "Instance metadata model: <provider/model|reset> (otherwise Main; thinking off)",
+    name: "hashtag-model", help: "Instance metadata model: <provider/model|reset> (otherwise modelRoles.roles.basic, then Main of the scope; thinking off)",
     run: (args, input, ctx) => globalSetting("hashtagModel", args.trim(), input, ctx),
   },
   {
@@ -588,7 +646,7 @@ export const COMMANDS: Command[] = [
   {
     name: "yolo",
     help: "on|off|status (default: status): skip manual tool approvals; does not bypass permissions or review",
-    admin: true,
+    admin: true, superadmin: true,
     run: async (args, _i, ctx) => {
       const mode = args.trim();
       if (mode && !["on", "off", "status"].includes(mode)) return "usage: /yolo on|off|status";
@@ -600,7 +658,7 @@ export const COMMANDS: Command[] = [
   {
     name: "approvals",
     help: "Tool approval details: off|manual [tool...] (same state as /yolo, not a separate mode)",
-    admin: true,
+    admin: true, superadmin: true,
     run: async (args, _i, ctx) => {
       const [mode, ...tools] = args.trim().split(/\s+/).filter(Boolean);
       if (!mode) return `approvals: ${ctx.approvals.mode}${ctx.approvals.tools.length ? ` (${ctx.approvals.tools.join(", ")})` : ""}`;
@@ -631,10 +689,61 @@ export const COMMANDS: Command[] = [
     },
   },
   {
+    name: "component",
+    admin: true, superadmin: true,
+    help: "Install plugin components into a read-only installation: status | list | install <name> [release|latest] [sha256=<hex>] [relay=<https-origin>] | remove <name>; takes effect after /restart",
+    run: async (args, input, ctx) => {
+      const components = ctx.components;
+      if (!components) throw Error("Components unavailable");
+      // Authentic operator channel input only (like /sudo): API, host and model-produced input cannot install code.
+      if (!ctx.harness.isAcceptingChannelInput(input) || !isOperatorInput(input, ctx.admins)) return "⛔ authenticated admin only";
+      const [action = "status", name, ...rest] = args.trim().split(/\s+/).filter(Boolean);
+      const { COMPONENT_CATALOG } = await import("./components.js");
+      if (action === "list") return Object.entries(COMPONENT_CATALOG).map(([id, entry]) => `${id}: ${entry.help}`).join("\n");
+      if (action === "status") {
+        const rows = await components.status();
+        return `${components.enabled ? "" : "⛔ component installation is disabled in this installation\n"}${rows.length
+          ? rows.map(row => `${row.name}: ${row.release} (${row.state}) sha256 ${row.sha256.slice(0, 16)}… — ${row.plugins.join(", ")}`).join("\n")
+          : "No components installed."}`;
+      }
+      if (action === "remove" && name) return await components.remove(name) ? `✅ ${name} removed; /restart to unload it` : `${name} is not installed`;
+      if (action !== "install" || !name) throw Error("usage: /component status | list | install <name> [release|latest] [sha256=<hex>] [relay=<https-origin>] | remove <name>");
+      let release: string | undefined, sha256: string | undefined, relay: string | undefined;
+      for (const part of rest) {
+        if (part.startsWith("sha256=")) sha256 = part.slice(7).toLowerCase();
+        else if (part.startsWith("relay=")) relay = part.slice(6);
+        else if (!release) release = part;
+        else throw Error(`Unexpected argument ${JSON.stringify(part)}`);
+      }
+      const installed = await components.install(name, { release, sha256, relay, by: sudoActor(input) ?? "operator" });
+      return `✅ ${name} ${installed.release} installed (sha256 ${installed.sha256}). It loads after /restart; a component that fails to start is disabled automatically.`;
+    },
+  },
+  {
+    name: "config-overlay",
+    admin: true, superadmin: true,
+    help: "Release read-only configuration for agent overlays: status | allow <file> [key...] | revoke <file> [key...]",
+    run: async (args, input, ctx) => {
+      if (!ctx.configOverlays) throw Error("Configuration overlays unavailable");
+      // Authentic operator channel input only (like /sudo): API, host and model-produced input cannot release.
+      if (!ctx.harness.isAcceptingChannelInput(input) || !isOperatorInput(input, ctx.admins)) return "⛔ authenticated admin only";
+      const [action = "status", file, ...keys] = args.trim().split(/\s+/).filter(Boolean);
+      if (action === "status") {
+        const rows = await ctx.configOverlays.status();
+        return rows.length ? rows.map(row => `${row.file}: overlayable ${row.overlayable.join(", ")}; released ${row.released.join(", ") || "-"}; overlaid ${row.overlaid.join(", ") || "-"}`).join("\n")
+          : "No configuration is overlayable in this installation (configOverlays is empty).";
+      }
+      if (!file || !["allow", "revoke"].includes(action)) throw Error("usage: /config-overlay status | allow <file> [key...] | revoke <file> [key...]");
+      if (action === "allow") return `✅ ${file}: released for agent overlay: ${(await ctx.configOverlays.allow(file, keys, sudoActor(input) ?? "operator")).join(", ")}`;
+      const remaining = await ctx.configOverlays.revoke(file, keys);
+      return `✅ ${file}: ${remaining.length ? `still released: ${remaining.join(", ")}` : "no longer overlayable; installation values apply"}`;
+    },
+  },
+  {
     name: "restart",
     aliases: ["reload"],
     help: "Fence new input, checkpoint work and restart within lifecycle.restartTimeoutSeconds (default 60s)",
-    admin: true,
+    admin: true, superadmin: true,
     run: async (_a, input, ctx) => {
       reply(ctx, input, message(resolveLanguage(ctx.language?.get(), { kind: "system" }), "lifecycle.restarting"));
       await ctx.restart();
@@ -652,7 +761,7 @@ export const COMMANDS: Command[] = [
   },
   {
     name: "update",
-    admin: true,
+    admin: true, superadmin: true,
     help: "Check and install updates; check downloads only; install activates a prepared update; status | apply [skills|cron|all]",
     run: async (args, _input, ctx) => {
       const [action = "update", target = "all", ...extra] = args.trim().split(/\s+/).filter(Boolean);
@@ -676,7 +785,7 @@ export const COMMANDS: Command[] = [
   {
     name: "reload-models",
     aliases: ["reload_models"],
-    admin: true,
+    admin: true, superadmin: true,
     help: "Reload provider/model configuration; preserve model choices and update idle sessions at their next turn",
     run: async (_a, _i, ctx) => {
       if (!ctx.harness.runtime.reloadModels) throw Error("This runtime does not support model catalog reload");
@@ -687,7 +796,7 @@ export const COMMANDS: Command[] = [
   },
   {
     name: "mcp",
-    admin: true,
+    admin: true, superadmin: true,
     help: "Manage MCP servers, connections, tools and OAuth: /mcp help",
     run: async (args, input, ctx) => {
       const locale = resolveLanguage(ctx.language?.get(), { kind: "system" });
@@ -780,14 +889,15 @@ for (const c of COMMANDS) for (const n of [c.name, ...(c.aliases ?? [])]) BY_NAM
 export const builtinCommandNames = [...BY_NAME.keys()];
 
 function isAdmin(ctx: CommandContext, input: Inbound): boolean {
+  if (input.literal) return false;
   // The attached local terminal is trusted independently of remote identity lists.
-  if (input.replyTo?.channel === "console") return true;
+  if (operatorSurface(input)) return true;
   if (ctx.admins.length === 0) return ctx.openAdmin !== false;
   return !!input.sender && ctx.admins.includes(input.sender);
 }
 
 function mayApprove(ctx: CommandContext, input: Inbound): boolean {
-  if (input.replyTo?.channel === "console") return true;
+  if (operatorSurface(input)) return true;
   if (ctx.approvers?.length) return !!input.sender && ctx.approvers.includes(input.sender);
   return isAdmin(ctx, input);
 }
@@ -810,20 +920,19 @@ export function parseCommand(text: string): { name: string; args: string } | und
 
 /** Install the command layer on a harness. Unknown /words fall through to the agent. */
 export function installCommands(ctx: CommandContext): void {
-  ctx.harness.operatorBudgetActorAllowed = actor => actor === "console:local" ||
-    ctx.admins.includes(actor.slice(actor.indexOf(":") + 1));
+  ctx.harness.operatorBudgetActorAllowed = actor => isOperatorActor(actor, ctx.admins, channel => ctx.harness.channels.get(channel)?.operatorSender);
   ctx.harness.commandHandler = async (input) => {
     const reset = naturalBudgetReset(input.text);
-    if (reset) {
+    const resetActor = input.replyTo?.channel === "console" ? "console:local" : `${input.replyTo?.channel}:${input.sender}`;
+    if (reset && (!reset.simple || !!reset.taskId || ctx.harness.hasBudgetHeldTask(input.sessionKey, reset.taskId) || ctx.harness.hasBudgetGrantForInput(input, resetActor))) {
       // No openAdmin fallback: only an actual channel accept with identified admin provenance.
-      if (!ctx.harness.isAcceptingChannelInput(input) || !(input.replyTo?.channel === "console" ||
-          !!input.sender && ctx.admins.includes(input.sender))) {
+      if (!ctx.harness.isAcceptingChannelInput(input) || !isOperatorInput(input, ctx.admins)) {
         reply(ctx, input, "Budget reset failed because an authenticated operator channel is required.");
         return true;
       }
       try {
         reply(ctx, input, await ctx.harness.requestNaturalBudgetReset(input,
-          input.replyTo?.channel === "console" ? "console:local" : `${input.replyTo?.channel}:${input.sender}`, reset.taskId));
+          resetActor, reset.taskId));
       } catch (error) {
         reply(ctx, input, `Budget reset failed because ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -838,8 +947,9 @@ export function installCommands(ctx: CommandContext): void {
         if (plugin.admin && !isAdmin(ctx, input)) reply(ctx, input, message(resolveLanguage(ctx.language?.get(), { kind: "system" }), "command.adminOnly"));
         else {
           try {
-            const text = await plugin.run(parsed.args, { sessionKey: input.sessionKey, sender: input.sender, inputId: input.id, source: input.source,
-              operatorAuthorized: ctx.harness.isAcceptingChannelInput(input) && (input.replyTo?.channel === "console" || !!input.sender && ctx.admins.includes(input.sender)), cwd: ctx.cwdFor?.(input.sessionKey),
+            const text = await plugin.run(parsed.args, { sessionKey: input.sessionKey, sender: input.sender, inputId: input.id, operatorSeq: input.operatorSeq, source: input.source,
+              operatorAuthorized: ctx.harness.isAcceptingChannelInput(input) && isOperatorInput(input, ctx.admins), cwd: ctx.cwdFor?.(input.sessionKey),
+              chatSurface: input.source === "channel" && input.operatorSurface === true,
               ui: input.replyTo?.channel === "console" && input.sessionKey === (ctx.localSessionKey?.() ?? "console:local") ? ctx.pluginUI?.() : undefined });
             if (text) reply(ctx, input, text);
           } catch { reply(ctx, input, `⚠️ /${plugin.name}: plugin command failed (details withheld)`); }
@@ -856,6 +966,7 @@ export function installCommands(ctx: CommandContext): void {
     }
     let out: string | void;
     if (cmd.admin && !isAdmin(ctx, input)) out = message(resolveLanguage(ctx.language?.get(), { kind: "system" }), "command.adminOnly");
+    else if (cmd.superadmin && !await holdsSuperadmin(ctx, input)) out = message(resolveLanguage(ctx.language?.get(), { kind: "system" }), "sudo.required", { command: cmd.name });
     else {
       try {
         out = await cmd.run(parsed.args, input, ctx);

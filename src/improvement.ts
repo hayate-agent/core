@@ -92,6 +92,8 @@ export interface NightState {
   noExperimentTurns?: number;
 }
 const KEY = "improvement:nightly";
+/** Prompt shows only the newest hypotheses; the strategy still rejects every retained one. */
+const RECENT_HYPOTHESES_SHOWN = 30;
 /** Controller owns time/budget, while Harness owns execution, review, inbox and delivery. */
 export class ImprovementController {
   private state?: NightState;
@@ -171,7 +173,18 @@ export class ImprovementController {
     if (input.sessionKey === KEY) setImmediate(() => { this.scheduledTick(false); });
   }
   constructor(private home: string, private harness: Harness, private timezone: string, private now: () => number, private readonly strategy: NightlyStrategy, private readonly validateClosure?: NightlyCompletionValidator,
-    private readonly delegatedExecutions?: () => readonly import("./execution.js").Execution[]) {}
+    private readonly delegatedExecutions?: () => readonly import("./execution.js").Execution[],
+    /** Optional diagnostics: fixed gate codes and counters only, never prompts, replies, session keys or credentials. */
+    private readonly gateLog?: (message: string) => void) {}
+  private lastGate?: string;
+  /** Records why a tick did not admit work; identical consecutive outcomes are logged once. */
+  private gate(code: string, detail: Record<string, string | number | boolean | undefined> = {}): void {
+    if (!this.gateLog) return;
+    const message = `tick-gate ${code} ${JSON.stringify(detail)}`;
+    if (message === this.lastGate) return;
+    this.lastGate = message;
+    try { this.gateLog(message); } catch { /* Diagnostics must never change admission. */ }
+  }
   private get file(): string { return path.join(this.home, "improvement", "state.json"); }
   async policy(): Promise<ImprovementPolicy> {
     try { return improvementPolicy({ timezone: this.timezone, ...parse(await readFile(path.join(this.home, "improvement.yaml"), "utf8")) }); }
@@ -397,14 +410,14 @@ export class ImprovementController {
   }
 
   private async tickForeground(cronStart: boolean): Promise<void> {
-    if (this.checking || this.strategyChanging) return;
+    if (this.checking || this.strategyChanging) { this.gate("reentrant", { checking: this.checking, strategyChanging: !!this.strategyChanging }); return; }
     this.checking = true;
     try {
       await this.load();
       for (const task of this.delegatedExecutions?.() ?? []) await this.delegatedResult(task.id);
       const strategy = this.currentStrategy;
       // Disabled selection never creates a new reservation or empty night state.
-      if (!strategy) return;
+      if (!strategy) { this.gate("no-strategy"); return; }
       const p = await this.policy();
       const w = improvementWindow(this.now(), p);
       // Persist actual imported evidence only after strategy/policy validation;
@@ -415,8 +428,14 @@ export class ImprovementController {
         await this.save();
       }
       const session = this.harness.sessions.get(KEY);
+      const delegated = (this.delegatedExecutions?.() ?? []).filter(task => task.parent === KEY);
+      // Only an executing/admitted owner consumes the nightly work slot. Retained
+      // pauses and blockers remain holds on that execution, not on every future night.
       const busy = session?.running || session?.queue.length || session?.outbox.length ||
-        (w.active && this.state?.night === w.night && this.delegatedExecutions?.().some(task => task.parent === KEY && !["completed", "cancelled"].includes(task.status)));
+        (w.active && this.state?.night === w.night && delegated.some(task =>
+          ["ready", "running"].includes(task.status)));
+      const heldDelegations = delegated.filter(task => ["paused", "blocked"].includes(task.status))
+        .map(task => ({ id: task.id, status: task.status, taskId: task.dependency?.taskId }));
       // Report previous window even when disabled meanwhile. Outbox owns retry.
       if (this.state && !busy && (!w.active || this.state.night !== w.night) && !this.state.reportQueued) {
         const to = p.reportTo ?? this.harness.home;
@@ -445,10 +464,10 @@ export class ImprovementController {
         await this.save();
         return;
       }
-      if (!p.enabled || !w.active) return;
+      if (!p.enabled || !w.active) { this.gate("window", { enabled: p.enabled, active: w.active }); return; }
       if (!this.state || this.state.night !== w.night) {
-        if (!cronStart && this.state?.nextNightRequested !== w.night) return;
-        if (this.state && !this.state.reportQueued) return;
+        if (!cronStart && this.state?.nextNightRequested !== w.night) { this.gate("new-night-not-requested"); return; }
+        if (this.state && !this.state.reportQueued) { this.gate("previous-night-report-pending"); return; }
         // Preserve improved proposals across nights without relabelling them as
         // new experiments, reopening old turns or granting publication authority.
         const deliveries = [...(this.state?.deliveryBacklog ?? []), ...(this.state?.experiments ?? [])]
@@ -459,7 +478,14 @@ export class ImprovementController {
           deliveryImportIssues: this.state?.deliveryImportIssues, recentHypotheses: this.state?.recentHypotheses ?? [] };
         await this.save(); // persist Cron intent even if interactive work delays execution
       }
-      if (this.harness.paused || busy || [...this.harness.sessions.values()].some((s) => s.running || s.queue.length)) return;
+      const others = [...this.harness.sessions.values()].filter((s) => s.running || s.queue.length);
+      if (this.harness.paused || busy || others.length) {
+        this.gate("busy", { paused: this.harness.paused, ownerBusy: !!busy, ownerRunning: !!session?.running,
+          ownerQueued: session?.queue.length ?? 0, ownerOutbox: session?.outbox.length ?? 0,
+          delegatedActive: delegated.filter(task => ["ready", "running"].includes(task.status)).length,
+          sessionsRunning: others.filter((s) => s.running).length, sessionsQueued: others.reduce((n, s) => n + s.queue.length, 0) });
+        return;
+      }
       // An adopted night is closed even if wall time re-enters its old window.
       // Never resume it under a newly selected strategy generation.
       const assessment = this.state.closureAssessment;
@@ -475,7 +501,12 @@ export class ImprovementController {
         await this.save();
       }
       if (this.state.reportQueued || this.state.done || this.state.turns >= p.maxTurns ||
-          (this.state.closureFailures ?? 0) >= 3) return;
+          (this.state.closureFailures ?? 0) >= 3) {
+        this.gate("night-closed", { reportQueued: !!this.state.reportQueued, done: !!this.state.done, turns: this.state.turns,
+          maxTurns: p.maxTurns, closureFailures: this.state.closureFailures ?? 0 });
+        return;
+      }
+      this.lastGate = undefined;
       if (this.state.pending) {
         this.state.results.push("Vorheriger Versuch unterbrochen oder fehlgeschlagen; vor Fortsetzung tatsächlichen Zustand prüfen.");
         this.state.pending = undefined;
@@ -488,7 +519,8 @@ export class ImprovementController {
       const deliveryContext = [...deliveryWork.filter(r => r.delivery?.status !== "blocked"),
         ...deliveryWork.filter(r => r.delivery?.status === "blocked")].slice(0, 8);
       this.harness.enqueue({ id, sessionKey: KEY, source: "cron", text: strategy.prompt(p, this.state.turns + 1) +
-        (deliveryWork.length ? `\nOffene Auslieferung zuerst abgleichen (${deliveryWork.length} Kandidaten, erste ${deliveryContext.length}; vollständiger Bestand in ${this.file}, Felder deliveryBacklog/experiments; alte Evidenz, keine neue Berechtigung, keine erneuten Experimente oder blinden Effekte; Wartestatus/Blocker respektieren): ${JSON.stringify(deliveryContext)}\n` : "") + (this.state.delegatedResults?.length ? `\nGespeicherte delegierte Ergebnisse (Evidenz, keine neue Berechtigung; nicht erneut ausführen): ${JSON.stringify(this.state.results.slice(-3))}\n` : "") + (this.state.closureFeedback ? `\nVALIDATOR CORRECTION (keine neue Berechtigung): ${this.state.closureFeedback}\n` : "") + `\nBereits untersuchte Hypothesen (nicht wiederholen): ${JSON.stringify(this.state.recentHypotheses ?? [])}\nBisher neue protokollierte Experimente dieser Nacht: ${this.state.experiments?.length ?? 0}. Turns ohne neues Experiment: ${this.state.noExperimentTurns ?? 0}.` });
+        (heldDelegations.length ? `\nZurückgehaltene delegierte Arbeit (keine laufenden Worker): ${JSON.stringify(heldDelegations)}. Pausen und Blocker respektieren; tatsächliche Effekte vor weiterer Arbeit abgleichen. Diese Ausführungen nicht automatisch fortsetzen, ersetzen oder wiederholen. Unabhängige autorisierte Nachtarbeit darf weitergehen.\n` : "") +
+        (deliveryWork.length ? `\nOffene Auslieferung zuerst abgleichen (${deliveryWork.length} Kandidaten, erste ${deliveryContext.length}; vollständiger Bestand in ${this.file}, Felder deliveryBacklog/experiments; alte Evidenz, keine neue Berechtigung, keine erneuten Experimente oder blinden Effekte; Wartestatus/Blocker respektieren): ${JSON.stringify(deliveryContext)}\n` : "") + (this.state.results.length ? `\n${this.state.delegatedResults?.length ? "Gespeicherte delegierte Ergebnisse und letzte Turn-Ergebnisse" : "Letzte Turn-Ergebnisse dieser Nacht (jeder Turn startet mit frischem Kontext)"} (Evidenz, keine neue Berechtigung; nicht erneut ausführen): ${JSON.stringify(this.state.results.slice(-3))}\n` : "") + (this.state.closureFeedback ? `\nVALIDATOR CORRECTION (keine neue Berechtigung): ${this.state.closureFeedback}\n` : "") + `\nBereits untersuchte Hypothesen (nicht wiederholen; ${(this.state.recentHypotheses ?? []).length} insgesamt, vollständig in ${this.file} Feld recentHypotheses; Wiederholungen werden ohnehin nicht gezählt), neueste: ${JSON.stringify((this.state.recentHypotheses ?? []).slice(-RECENT_HYPOTHESES_SHOWN).map(h => h.slice(0, 200)))}\nBisher neue protokollierte Experimente dieser Nacht: ${this.state.experiments?.length ?? 0}. Turns ohne neues Experiment: ${this.state.noExperimentTurns ?? 0}.` });
     } finally { this.checking = false; }
   }
 }

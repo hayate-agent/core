@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { ProjectTrustStore, type McpServerConfig, type McpServerEntry } from "@earendil-works/pi-coding-agent";
@@ -6,6 +6,30 @@ import { message, type MessageKey } from "./language.js";
 import { writeFileDurable } from "./durable.js";
 import type { PluginUI } from "./plugins.js";
 import { piMcpManagementAdapter, type McpConnection, type McpCredentials, type McpManagementAdapter } from "./runtime/pi-mcp-management.js";
+
+/** A tool of a configured MCP server, as offered to generated dashboards (docs/DASHBOARD-TOOLS.md in the WebUI). */
+export interface DashboardTool { name: string; kind: "read" | "write"; description?: string }
+export interface DashboardToolHost {
+  list(): Promise<DashboardTool[]>;
+  /** `readOnly: true` runs the tool only if the server declares it read-only AT THIS MOMENT; otherwise it is refused. */
+  call(name: string, args: Record<string, unknown>, options?: { readOnly?: boolean; signal?: AbortSignal }): Promise<unknown>;
+}
+/**
+ * The name a dashboard uses for one tool of one server. It is a pure function of the exact (server, tool) pair, so it
+ * never changes when other tools appear, hide or collide, and two different pairs never share a name:
+ *  - `mcp__<server>__<tool>` only when both parts are plain words (letters, digits, single underscores inside), so
+ *    the first `__` after the prefix is the one and only separator;
+ *  - otherwise `mcph_<hash of the exact pair>_<readable part>`. That form never starts with `mcp__`, so it cannot
+ *    equal a plain name either.
+ */
+export function dashboardToolName(server: string, tool: string): string {
+  const word = /^[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*$/;
+  const plain = `mcp__${server}__${tool}`;
+  if (word.test(server) && word.test(tool) && plain.length <= 80) return plain;
+  const hash = createHash("sha256").update(`${server.length}:${server}\0${tool}`).digest("hex").slice(0, 16);
+  return `mcph_${hash}_${`${server}_${tool}`.replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 50)}`;
+}
+const DASHBOARD_MAX_TOOLS = 64, DASHBOARD_MAX_RESULT = 180_000 /* stays below the 200 000 byte relay/ledger envelope */, DASHBOARD_IDLE_MS = 60_000;
 
 export class McpUserError extends Error {
   constructor(public readonly key: MessageKey, locale = "en") { super(message(locale, key)); }
@@ -111,6 +135,7 @@ export class McpManagement {
       if (current !== before) throw new McpUserError("mcp.concurrent");
       await writeFileDurable(file, JSON.stringify(document, null, 2) + "\n", 0o600);
       for (const flow of this.logins.values()) if (flow.name === name && ["starting", "waiting"].includes(flow.state)) this.abortLogin(flow);
+      this.dropPool(name);
       await this.opts.changed();
     });
     this.writes = next;
@@ -184,7 +209,7 @@ export class McpManagement {
           await c.reconnect();
         }
         if (flow.controller.signal.aborted || this.stopping) throw Error("Cancelled");
-        flow.state = "complete";
+        flow.state = "complete"; this.dropPool(name);
         await this.opts.changed();
         notify(message(locale, "mcp.authComplete", { name, count: c.tools.length, id: flow.id }));
       } catch {
@@ -228,7 +253,7 @@ export class McpManagement {
     if ((action === "enable" || action === "disable") && !name) {
       if (rest) throw Error("Use /mcp enable|disable [name]");
       if (action === "disable") for (const flow of this.logins.values()) this.abortLogin(flow);
-      await this.opts.setEnabled(action === "enable"); await this.opts.changed();
+      await this.opts.setEnabled(action === "enable"); this.dropPool(); await this.opts.changed();
       return message(locale, "mcp.globalChanged", { state: message(locale, action === "enable" ? "mcp.enabled" : "mcp.disabled") });
     }
     if (!name) throw new McpUserError("mcp.help");
@@ -262,13 +287,18 @@ export class McpManagement {
     if (action === "login") { if (rest) throw Error("Use /mcp login <name>"); return this.beginLogin(name, op); }
     if (action === "logout") {
       if (rest) throw Error("Use /mcp logout <name>");
-      const entry = await this.entry(name, op.cwd), c = await this.connection(entry, op.cwd);
+      // While a logout runs, no dashboard connection to this server may be opened or kept (barrier), and the pool is
+      // emptied again afterwards: a connection that slipped in before the barrier is closed after the credentials are gone.
+      this.signingOut.add(name); this.dropPool(name);
       try {
-        if (!c.oauthUrl) throw Error("This server uses configured credentials rather than OAuth");
-        for (const flow of this.logins.values()) if (flow.name === name) this.abortLogin(flow);
-        await Promise.all([...this.logins.values()].filter(f => f.name === name).map(f => f.finished));
-        this.credentials!.remove(name, c.oauthUrl); await this.opts.changed();
-      } finally { await c.close(); }
+        const entry = await this.entry(name, op.cwd), c = await this.connection(entry, op.cwd);
+        try {
+          if (!c.oauthUrl) throw Error("This server uses configured credentials rather than OAuth");
+          for (const flow of this.logins.values()) if (flow.name === name) this.abortLogin(flow);
+          await Promise.all([...this.logins.values()].filter(f => f.name === name).map(f => f.finished));
+          this.credentials!.remove(name, c.oauthUrl); await this.opts.changed();
+        } finally { await c.close(); }
+      } finally { this.dropPool(name); this.signingOut.delete(name); }
       return message(locale, "mcp.signedOut", { name });
     }
     throw new McpUserError("mcp.help");
@@ -310,7 +340,118 @@ export class McpManagement {
     if (["edit", "exposure"].includes(action) && !value) return message(locale, "mcp.menuCancelled");
     return this.execute(`${action} ${name}${value ? " " + value : ""}`, op);
   }
+  // One connection per server. Creation is shared (concurrent first calls await the same promise) and a
+  // connection is closed only when nobody uses it: the idle timer starts when the last user is done.
+  private readonly signingOut = new Set<string>();
+  /** Raised by every change that must end running dashboard use (logout, disable, configuration). A call that began under an older value never executes. */
+  private epoch = 0;
+  private readonly pool = new Map<string, { opening: Promise<McpConnection>; fingerprint: string; users: number; timer?: NodeJS.Timeout }>();
+  private async withPooled<T>(entry: McpServerEntry, cwd: string, run: (connection: McpConnection) => Promise<T>, epoch = this.epoch): Promise<T> {
+    if (epoch !== this.epoch) throw Error("MCP configuration changed; retry");
+    if (this.signingOut.has(entry.name)) throw Error("MCP server is being signed out");
+    const fingerprint = JSON.stringify([entry.config, entry.scope]);
+    let held = this.pool.get(entry.name);
+    if (held && held.fingerprint !== fingerprint) {
+      this.pool.delete(entry.name); clearTimeout(held.timer);
+      const old = held; void old.opening.then(connection => connection.close()).catch(() => {});
+      held = undefined;
+    }
+    if (!held) {
+      held = { opening: this.connection(entry, cwd), fingerprint, users: 0 };
+      this.pool.set(entry.name, held);
+      held.opening.catch(() => { if (this.pool.get(entry.name) === held) this.pool.delete(entry.name); });
+    }
+    const mine = held; clearTimeout(mine.timer); mine.users++;
+    try { const connection = await mine.opening; if (epoch !== this.epoch) throw Error("MCP configuration changed; retry"); return await run(connection); }
+    finally {
+      mine.users--;
+      if (mine.users === 0 && this.pool.get(entry.name) === mine) {
+        mine.timer = setTimeout(() => { if (mine.users === 0 && this.pool.get(entry.name) === mine) { this.pool.delete(entry.name); void mine.opening.then(connection => connection.close()).catch(() => {}); } }, DASHBOARD_IDLE_MS);
+        mine.timer.unref?.();
+      }
+    }
+  }
+  /** Closes pooled dashboard connections (all, or one server). Called whenever credentials or configuration change. */
+  private dropPool(name?: string): void {
+    this.epoch++;
+    for (const [key, held] of [...this.pool]) {
+      if (name !== undefined && key !== name) continue;
+      this.pool.delete(key); clearTimeout(held.timer);
+      void held.opening.then(connection => connection.close()).catch(() => {});
+    }
+  }
+  private async dashboardEntries(cwd: string) {
+    if (!this.opts.enabled() || this.stopping) return [];
+    return (await this.entries(cwd)).filter(entry => entry.config.enabled !== false && entry.config.exposure !== "hidden");
+  }
+  /**
+   * Tools that generated dashboards may call: those of the MCP servers the operator configured and enabled.
+   * `kind: "read"` only when the server itself declares readOnlyHint; everything else is a write. The names are
+   * the ones PI shows the model (`mcp__<server>__<tool>`), so one name means one tool everywhere.
+   */
+  async dashboardTools(cwd: string): Promise<Array<DashboardTool & { server: string; tool: string }>> {
+    const found: Array<DashboardTool & { server: string; tool: string }> = [];
+    const taken = new Set<string>();
+    for (const entry of await this.dashboardEntries(cwd)) {
+      try {
+        await this.withPooled(entry, cwd, async connection => {
+          await connection.getClient();
+          for (const tool of connection.tools) {
+            if (entry.config.toolExposure?.[tool.name] === "hidden") continue;
+            // The name depends ONLY on (server, tool), never on discovery order or on which other tools exist or are
+            // hidden: a name a dashboard was given can never later resolve to a different tool. A name that the plain
+            // form cannot carry unambiguously (characters replaced, or too long) always gets the hash of the exact pair.
+            const name = dashboardToolName(entry.name, tool.name);
+            if (taken.has(name)) continue; // only an identical pair could repeat; never rename
+            taken.add(name);
+            found.push({ name, kind: tool.annotations?.readOnlyHint === true ? "read" : "write", server: entry.name, tool: tool.name,
+              ...(tool.description ? { description: tool.description.slice(0, 300) } : {}) });
+          }
+        });
+      } catch { continue; }
+    }
+    return found.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "read" ? -1 : 1)).slice(0, DASHBOARD_MAX_TOOLS);
+  }
+  /** Runs one tool from `dashboardTools`. The name must be in the current list; nothing else is reachable. */
+  async dashboardCall(cwd: string, name: string, args: Record<string, unknown>, options: { readOnly?: boolean; signal?: AbortSignal } = {}): Promise<unknown> {
+    if (typeof name !== "string" || !args || typeof args !== "object" || Array.isArray(args)) throw Error("Invalid dashboard tool call");
+    const epoch = this.epoch; // everything below is valid only for this configuration state
+    // Resolved fresh: the kind used for the decision is the one the server declares NOW, for exactly this tool.
+    const tool = (await this.dashboardTools(cwd)).find(item => item.name === name);
+    if (!tool) throw Error("Dashboard tool not found");
+    if (options.readOnly === true && tool.kind !== "read") throw Error("Dashboard tool is not read-only");
+    const entry = (await this.dashboardEntries(cwd)).find(item => item.name === tool.server);
+    // The entry may have changed since the lookup: what runs must be visible in the entry that runs it.
+    if (!entry || entry.config.toolExposure?.[tool.tool] === "hidden") throw Error("Dashboard tool not found");
+    const result = await this.withPooled(entry, cwd, async connection => {
+      if (typeof connection.callTool !== "function") throw Error("This MCP connection cannot run tools");
+      // A read claim is decided on what the SERVER declares right now: ask it again instead of trusting the cached list.
+      let current = connection.tools.find(item => item.name === tool.tool);
+      if (options.readOnly === true) {
+        const client = await connection.getClient() as { listTools?: () => Promise<Array<{ name: string; annotations?: { readOnlyHint?: boolean } }>> };
+        if (typeof client.listTools !== "function") throw Error("Dashboard tool is not read-only");
+        current = (await client.listTools()).find(item => item.name === tool.tool);
+        if (current?.annotations?.readOnlyHint !== true) throw Error("Dashboard tool is not read-only");
+      }
+      if (!current) throw Error("Dashboard tool not found");
+      if (epoch !== this.epoch) throw Error("MCP configuration changed; retry");
+      return connection.callTool(tool.tool, args, { signal: options.signal });
+    }, epoch);
+    const text = (result.content ?? []).filter(block => block.type === "text").map(block => block.text ?? "").join("\n");
+    if (result.isError) throw Error(text.slice(0, 500) || "Tool failed");
+    let value: unknown = result.structuredContent;
+    if (value === undefined) { try { value = JSON.parse(text); } catch { value = text; } }
+    if (Buffer.byteLength(JSON.stringify(value) ?? "") > DASHBOARD_MAX_RESULT) throw Error("Tool result too large for a dashboard");
+    return value;
+  }
+  /** What plugins receive: bound to the agent's working directory, nothing else about MCP is exposed. */
+  dashboardHost(cwd: string): DashboardToolHost {
+    return { list: async () => (await this.dashboardTools(cwd)).map(({ name, kind, description }) => ({ name, kind, ...(description ? { description } : {}) })),
+      call: (name, args, options) => this.dashboardCall(cwd, name, args, options) };
+  }
   async close(): Promise<void> {
+    for (const held of this.pool.values()) { clearTimeout(held.timer); void held.opening.then(connection => connection.close()).catch(() => {}); }
+    this.pool.clear();
     this.stopping = true;
     for (const flow of this.logins.values()) this.abortLogin(flow);
     await Promise.allSettled([...this.logins.values()].map(f => f.finished));

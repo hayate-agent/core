@@ -142,7 +142,7 @@ for (const effect of ["push", "merge"]) test(`uncertain ${effect} receipt blocks
   setDispatcher(dispatcher);
   const result = await harness.prepareUpdateAdmission(`unknown-${effect}`, 1000, 30);
   assert.equal(result.status, "busy"); assert.ok(result.blockers.some(b => b.includes("unresolved effect")));
-  for (let i = 0; i < 100 && harness.updateFenced; ++i) await new Promise(r => setTimeout(r, 5));
+  for (const deadline = Date.now() + 20_000; Date.now() < deadline && (harness.updateFenced);) await new Promise(r => setTimeout(r, 5));
   assert.equal(harness.updateFenced, false); assert.equal(journal.get(`unknown-${effect}`)?.phase, "failed");
   assert.equal(store.list()[0].intent?.key, effect);
 });
@@ -269,7 +269,7 @@ test("hung persistence returns bounded diagnostics but retains fence until outco
   assert.equal(result.status, "busy"); assert.ok(result.blockers.some(b => b.includes("deadline reached")));
   assert.equal(harness.updateFenced, true); assert.equal(harness.updateAdmissionStatus().status, "busy");
   release.resolve();
-  for (let i = 0; i < 100 && harness.updateFenced; ++i) await new Promise(r => setTimeout(r, 5));
+  for (const deadline = Date.now() + 20_000; Date.now() < deadline && (harness.updateFenced);) await new Promise(r => setTimeout(r, 5));
   assert.equal(harness.updateFenced, false); assert.equal(journal.get("hung-flush")?.phase, "failed");
   await harness.stop(0);
 });

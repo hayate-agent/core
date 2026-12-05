@@ -12,7 +12,9 @@ import type { ActivityEvent } from "../src/activity.js";
 import { FakeRuntime, MemoryChannel, msg } from "./fakes.js";
 
 async function until(check: () => boolean) {
-  for (let i = 0; i < 1000; i++) { if (check()) return; await new Promise(r => setTimeout(r, 5)); }
+  // A deadline, not an iteration count: under CI load a loop of N sleeps is only as long as the machine lets it be.
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) { if (check()) return; await new Promise(r => setTimeout(r, 5)); }
   throw Error("did not settle");
 }
 

@@ -1,0 +1,7 @@
+# Fused numeric aggregation experiment
+Hypothesis: fusing five numeric reductions in public summarizeMetrics reduces median CPU at least 10% for 10000 runs, with exact output parity and <=10% common-path regression.
+Base: 42afc1ef145f41eeace9719fdc2d32923044f8d2. Original implementation, no external copied code.
+Command: node --import tsx probe.ts baseline / candidate; nine warmed batches, 100 iterations per large batch, 100000 per two-row batch. Artifact root /home/hermes/experiments/2026-11-29/metrics-sums. Probe retained there, not required at runtime.
+Initial large baseline median 3.61421263 ms, candidate 2.26501803 ms (37.33% reduction); two-row 0.00120732889 ms -> 0.00054773884 ms. Reverse-order repeat candidate 1.89633007 ms vs baseline 2.45734383 ms (22.83% reduction), two-row 0.00036262632 vs 0.00108009846 ms. Output parity on 0/1/2/10000-row fixtures; input unchanged. Sequential synthetic timings, no claim of live latency/cost reduction.
+Targeted tests: node --import tsx --test test/benchmark-metric-sums.test.ts test/benchmark-metrics.test.ts test/benchmark-report.test.ts: 9/9. New test covers cancellation, NaN, Infinity, empty and 10000 rows. Existing baseline tests 8/8. npm run -s typecheck passes. Full suite/live runtime untested.
+Independent evaluator returned 'Nightly evaluator unavailable outside configured improvement session/window'. No independent approval. External exact-head review required before integration/release/activation. Source saved on candidate branch only.

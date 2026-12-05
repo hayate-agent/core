@@ -22,10 +22,35 @@ and remain unusable. Task state is not stored solely in model/session history.
 
 ```text
 /orders
+/orders all
 /orders show <exact-order-id>
 /orders done <exact-order-id>
 /orders reopen <exact-order-id>
+/orders start <exact-order-id>
+/orders stop <exact-order-id>
 ```
+
+On an authenticated WebUI/workspace chat (an input the host stamped as operator
+surface), `/orders` lists only the orders bound to that chat. Messengers and the
+console list every order. `/orders all` lists every order on every surface.
+Open orders show what the agent is doing with them right now: `läuft`,
+`eingereiht`, `wartet`, `aktiv`, `gestoppt` or `angehalten … – /orders start`
+(open question, repetition hold, legacy hold).
+
+`/orders start <id>` is a fresh operator authorization for exactly that open
+order: it lifts the repetition/stall hold and the pending question and hands the
+order to the ordinary independent assessment, which decides whether and what to
+work next. No step is replayed; closed orders, expired deadlines and live workers
+stay binding. `/orders stop <id>` ends the order's work (queued continuation,
+running turn, its workers) but keeps the order open and visible; start continues
+it, `done` closes it. Stop covers every chat carrying the order; if the order's
+instruction was steered into another order's running turn, stop is refused
+without change (use `/stop` for that turn). Both are idempotent per message,
+serialized per order and audited on the task.
+The same actions exist for the host owner on the private operator-control socket:
+`{"op":"order-status","order":"<id>"}`,
+`{"op":"order-start"|"order-stop","order":"<id>","requestId":"<unique>"}`.
+`show`, `done` and `reopen` accept an exact ID from any chat; only the list is scoped.
 
 These commands use the existing authenticated admin command path. `/tasks` retains
 its historical `/agents` alias; it is not silently repurposed. Inspection shows
@@ -58,15 +83,43 @@ step. Further skill changes become scoped todos, not an endless optimization loo
 Plan updates are proposals, not direct ledger writes. They are independently
 checked against the request, clarifications and available tool/worker outcomes.
 Successful turn settlement atomically commits the plan, technical outcome and
-ordinary durable outbox entries. Main displays the committed checklist in its
-normal thread. Failed/cancelled turns cannot adopt pending plan proposals.
-Unchanged lists are not emitted again. A new outcome cannot silently delete or
+ordinary durable outbox entries. The committed checklist is pull-only in chat:
+operators inspect it with `/orders show <id>`; plan edits are never pushed into
+the conversation. API runs still receive it as nonterminal progress.
+Failed/cancelled turns cannot adopt pending plan proposals. A new outcome cannot silently delete or
 reopen an already settled todo. The original operator request still bounds scope.
 
 The Core completion context for these orders includes the scoped original,
 clarifications, plan, task-local retained observations and worker outcomes. It no
 longer needs every old task or the conversation's recent unrelated topics merely
 to judge one order. Existing prompt byte limits remain binding.
+
+## Evidence-based self-closure
+
+Operator decision (2026-11-23): an agent closes an open order itself when its result
+is independently assessed as complete; the operator does not have to close it.
+
+- Only the existing independent completion check (selected `completionCheck` provider,
+  e.g. the TypeSafe Decision Model, with the configured model cross-check below its
+  confidence floor) can close. A worker's or Main's self-report never does; uncertain,
+  unavailable or `continue` verdicts keep the order open.
+- The closure is recorded as a separate `evidence-close` receipt (not `operator-close`),
+  with the assessed result as technical evidence. `/orders reopen <id>` remains available.
+- Schedule occurrences, Dispatcher/subagent sessions, orders with live child work and
+  stale revisions are never closed this way. Open plan todos block closure unless later
+  authentic operator input in the same conversation exists.
+- A foreground chat reply already is the single message. A background closure sends exactly
+  one notice; there are no reminders. API run orders are owned by their run result (the
+  completion check does not assess source `api`) and are never self-closed; API input still
+  triggers the recheck of other orders below.
+- Later authentic operator messages of the same conversation (stored on other orders) are
+  included in each order's assessment evidence as `laterOperatorMessagesSameConversation`:
+  they can complete, narrow or supersede an older order, never widen it.
+- When a new operator message arrives, other orders' already admitted continuations are
+  withdrawn (not run) and go through one read-only reassessment that sees that message,
+  instead of blindly resuming. No effect is replayed or revoked.
+- Unfinished todos keep their title. A todo cannot be retitled as a rolling cursor
+  (for example `TEST-266` -> `TEST-267`); settle it with an outcome and add a new todo.
 
 ## Inactivity policy
 
@@ -83,6 +136,24 @@ orders are exempt from this chat-inactivity disposition. Each scheduler occurren
 preserves technical evidence and records its separate reason; it does not claim
 successful work. Detailed recurring-series generation policy remains separate
 from individual schedule occurrences.
+
+## Retired conversation scopes
+
+When an integration is removed (for example a channel plugin), its conversations can still hold
+open orders that nobody can answer, continue or close there, yet every tick re-examines them.
+The operator lists such scopes explicitly:
+
+```yaml
+taskLifecycle:
+  retiredSessions: ["api:paperclip"] # channel:name; matches that key and every key below it
+```
+
+An open order is closed only when ALL its conversation bindings fall into a listed scope; an
+order also bound to a live conversation stays open. The close is an `operator-close` receipt with
+source `operator-config:taskLifecycle.retiredSessions` and the scope as reason. Nothing is deleted:
+the order, its sources, technical evidence and receipts remain, and `/orders reopen <id>` restores
+it. A tick with nothing to retire neither copies nor rewrites the ledger. Nothing is inferred from
+a missing plugin; only the listed scopes count.
 
 ## Durable page reuse
 

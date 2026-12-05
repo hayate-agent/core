@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile, realpath } from "node:fs/promises";
 import { readExecutionLedgerFixture } from "./execution-ledger-fixture.js";
 import os from "node:os";
 import path from "node:path";
@@ -11,8 +11,11 @@ import { ValidatorRegistry } from "../src/validator.js";
 import { Dispatcher } from "../src/dispatcher.js";
 import { ExecutionStore, executionRecoveryHash, type ExecutionEvent } from "../src/execution.js";
 import { Harness } from "../src/harness.js";
-import { parsePlan, planPrompt, stepStatus, validatorRole, type SequentialState } from "../src/dispatcher-sequential.js";
+import { parsePlan, parsePlanned, planPrompt, stepStatus, validatorRole, crossCheckRole, type SequentialState } from "../src/dispatcher-sequential.js";
 import { FakeRuntime } from "./fakes.js";
+import { parseSwarm, swarmDeliverable, swarmWritesDisjoint, classifySwarmAnswer, swarmToolDenial } from "../src/dispatcher-swarm.js";
+import { mkdtempSync, mkdirSync, symlinkSync, realpathSync, rmSync, writeFileSync, linkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dispatcherPlugin } from "../src/builtin-plugins/dispatcher-plugin.js";
 import { PluginHost } from "../src/plugins.js";
 import type { ModelRoles } from "../src/model-roles.js";
@@ -27,7 +30,7 @@ const roles: ModelRoles = { enabled: true, roles: {
 const defaults = { model: "p/default", thinking: "high" };
 const steps = (...list: Array<[string, string]>) => JSON.stringify({ steps: list.map(([task, role]) => ({ task, role, reason: `${role} suffices`, evidence: `evidence of ${task}` })) });
 
-interface Script { ready?: string | (() => Promise<string>); verdictDelayMs?: number; verdict?: string | ((prompt: string) => string | Promise<string>); toolEvents?: (prompt: string) => Array<{ name: string; detail: string; result: string }>; plan?: string | (() => string); worker?: (prompt: string, model?: string) => string | Promise<string>; tools?: (prompt: string) => number }
+interface Script { ready?: string | (() => Promise<string>); verdictDelayMs?: number; verdict?: string | ((prompt: string) => string | Promise<string>); toolEvents?: (prompt: string) => Array<{ name: string; detail: string; result: string }>; plan?: string | (() => string); worker?: (prompt: string, model?: string, key?: string) => string | Promise<string>; tools?: (prompt: string) => number }
 const fixtureCleanup = new WeakMap<import("node:test").TestContext, Array<{ home: string; stop(): Promise<void> }>>();
 function retainFixture(t: import("node:test").TestContext, fixture: { home: string; stop(): Promise<void> }): void {
   let fixtures = fixtureCleanup.get(t);
@@ -85,7 +88,7 @@ async function setup(t: import("node:test").TestContext, script: Script, opts: {
       }
       for (let i = 0; i < (script.tools?.(text) ?? 0); i++) o.onEvent?.({ type: "tool", phase: "start", name: "bash" });
       await prompt(text, o);
-      return (await script.worker?.(text, o.model)) ?? "content\nSTEP-STATUS: complete";
+      return (await script.worker?.(text, o.model, key)) ?? "content\nSTEP-STATUS: complete";
     };
     return session;
   };
@@ -115,7 +118,7 @@ async function setup(t: import("node:test").TestContext, script: Script, opts: {
       now++; await dispatcher.kick(); await dispatcher.waitForExecution(id); await dispatcher.flushEvents();
       return store.list().find(item => item.id === id)!;
     },
-    async run(input: string, dependency?: { expiresAt?: number }) {
+    async run(input: string, dependency?: { expiresAt?: number; original?: string }) {
       settled = new Promise<void>(r => { settle = r; });
       await dispatcher.start();
       const task = dependency
@@ -167,6 +170,30 @@ test("uncertain assessment asks Main once, retains effects, and stops identical 
   const reviews = f.calls.review.length;
   for (let i = 0; i < 10; i++) await f.dispatcher.kick();
   assert.equal(f.calls.review.length, reviews);
+});
+
+test("sequential worker prompts carry the result contract only for the trusted nightly parent", async t => {
+  for (const parent of ["improvement:nightly", "parent", "improvement:nightly-extra"]) {
+    const f = await setup(t, {
+      plan: steps(["Measure one local hypothesis", "simple"]),
+      worker: prompt => {
+        if (parent === "improvement:nightly") {
+          assert.match(prompt, /```improvement-experiment\n/);
+          assert.match(prompt, /reporting a measured experiment does not complete blocked delivery/);
+        } else {
+          assert.doesNotMatch(prompt, /NIGHTLY EXPERIMENT RESULT CONTRACT/);
+        }
+        return "No experiment performed in this fixture.\nSTEP-STATUS: complete";
+      },
+      tools: () => 1,
+      verdict: () => '{"state":"completed"}',
+    });
+    await f.dispatcher.start();
+    const task = await f.dispatcher.submit(parent, "contract-test", "Measure one local hypothesis");
+    await f.dispatcher.waitForExecution(task.id);
+    assert.equal(f.store.list().find(item => item.id === task.id)!.status, "completed");
+    assert.equal(f.calls.worker.length, 1);
+  }
 });
 
 test("fresh parent evidence reopens a stalled assessment without replaying the settled worker", async t => {
@@ -244,6 +271,53 @@ test("each new step gets a small fresh context; independent validation sees the 
   assert.equal(shortened, 2); assert.doesNotMatch(task.result!, /RAW TOOL DETAIL/);
 });
 
+test("REAL dispatcher path: oversized parser-valid experiment receipt survives compactResult and the step slice into task.result", async t => {
+  const { compactTaskReport } = await import("../src/context-artifacts.js");
+  const { experimentReceipts } = await import("../src/builtin-plugins/improvement-report.js");
+  const f = (n: number, tag: string) => `${tag} `.padEnd(n, "x");
+  const receipt = { execution: "performed", hypothesis: f(2000, "h"), baseline: f(2000, "b"), candidate: f(2000, "c"), evidence: f(2000, "e"), outcome: "improved" };
+  const fence = "```improvement-experiment\n" + JSON.stringify(receipt) + "\n```";
+  const report = "step result\n" + "Measured.\n".repeat(400) + fence + "\n" + "Notes.\n".repeat(400) + "\nSTEP-STATUS: complete";
+  assert.ok(fence.length > 8000 && experimentReceipts(report).length === 1);
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), "seq-receipt-")));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const env = await setup(t, { plan: steps(["do experiment", "simple"]), worker: () => report, verdict: '{"state":"completed"}' });
+  (env.runtime as AgentRuntime).compactResult = (_key, value) => compactTaskReport(dir, value);
+  const task = await env.run("Run the experiment, without external changes.");
+  assert.equal(task.status, "completed");
+  assert.deepEqual(experimentReceipts(task.result!), [receipt]);
+});
+
+test("INTEGRATION: real dispatcher task.result feeds ImprovementController; each valid performed receipt adopted exactly once after repeated adoption", async t => {
+  const { compactTaskReport } = await import("../src/context-artifacts.js");
+  const { ImprovementController } = await import("../src/improvement.js");
+  const { default: nightlyDefault } = await import("../src/builtin-plugins/nightly-default.js");
+  const { Harness } = await import("../src/harness.js");
+  const { FakeRuntime } = await import("./fakes.js");
+  const { mkdir, readFile } = await import("node:fs/promises");
+  const f = (n: number, tag: string) => `${tag} `.padEnd(n, "x");
+  const receipt = { execution: "performed", hypothesis: f(2000, "h"), baseline: f(2000, "b"), candidate: f(2000, "c"), evidence: f(2000, "e"), outcome: "improved" };
+  const report = "step result\n" + "Measured.\n".repeat(400) + "```improvement-experiment\n" + JSON.stringify(receipt) + "\n```\n" + "Notes.\n".repeat(400) + "\nSTEP-STATUS: complete";
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), "seq-int-")));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const env = await setup(t, { plan: steps(["do experiment", "simple"]), worker: () => report, verdict: '{"state":"completed"}' });
+  (env.runtime as AgentRuntime).compactResult = (_key, value) => compactTaskReport(dir, value);
+  const task = await env.run("Run the experiment, without external changes.");
+  assert.equal(task.status, "completed");
+  const home = await realpath(await mkdtemp(path.join(os.tmpdir(), "seq-int-home-")));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await mkdir(path.join(home, "improvement"));
+  await writeFile(path.join(home, "improvement/state.json"), JSON.stringify({ version: 1, night: "2026-11-21", turns: 6, results: [], experiments: [], recentHypotheses: [], noExperimentTurns: 0, done: false }));
+  const harness = new Harness({ runtime: new FakeRuntime(), tickMs: 60000 });
+  t.after(() => harness.stop(1000));
+  const child = { id: "child-1", parent: "improvement:nightly", status: "completed", result: task.result, dependency: { taskId: "improvement:2026-11-21:2", original: "nightly", depth: 0 } } as any;
+  const c = new ImprovementController(home, harness, "UTC", () => Date.parse("2026-11-22T10:00:00Z"), nightlyDefault, undefined, () => [child]);
+  await c.delegatedResult("child-1"); await c.delegatedResult("child-1"); await c.delegatedResult("child-1");
+  const st = JSON.parse(await readFile(path.join(home, "improvement/state.json"), "utf8"));
+  assert.equal(st.experiments.length, 1);
+  assert.deepEqual(st.delegatedResults, ["child-1"]);
+});
+
 test("a report above 64K reaches independent validation with material evidence in its middle", async t => {
   const report = "ordinary detail ".repeat(600) + "MATERIAL-MIDDLE: required receipt was never obtained\n" + "ordinary detail ".repeat(4200) + "\nSTEP-STATUS: complete";
   assert(report.length > 64000);
@@ -255,75 +329,6 @@ test("a report above 64K reaches independent validation with material evidence i
   const task = await env.run("Inspect the required receipt without changing external state.");
   assert.equal(checked, 1); assert.equal(task.status, "paused");
   assert.equal(env.calls.worker.length, 1, "independent rejection does not replay the worker");
-});
-
-test("inconclusive step permits separately admitted original plan work without replay", async t => {
-  const env = await setup(t, {
-    plan: steps(["inspect unclear evidence", "simple"], ["independent source work", "simple"]),
-    ready: '{"state":"continue","next":"2"}',
-    worker: text => text.includes("inspect unclear evidence") ? "unclear evidence\nSTEP-STATUS: complete" : "source verified\nSTEP-STATUS: complete",
-    verdict: text => JSON.parse(text.slice(text.lastIndexOf("DATA: ") + 6)).reply.includes("unclear evidence") ? '{"state":"uncertain","next":"Receipt remains ambiguous"}' : '{"state":"completed"}',
-  });
-  const task = await env.run("Inspect unclear evidence and independently verify source.");
-  assert.equal(env.calls.worker.length, 2);
-  assert.equal(task.status, "ready");
-  assert.match(state(task.checkpoint).assessment!.reply, /unclear evidence/);
-  assert.deepEqual(state(task.checkpoint).assessment!.failure, { cause: "uncertain", reason: "Receipt remains ambiguous" });
-  const reload = new ExecutionStore(env.file); await reload.load();
-  assert.deepEqual(state(reload.list()[0]!.checkpoint).assessment!.failure, { cause: "uncertain", reason: "Receipt remains ambiguous" });
-  assert.equal(state(task.checkpoint).outcomes.length, 1);
-});
-
-test("blocked verification does not strand independently admitted same-role publication or replay its settled worker", async t => {
-  const env = await setup(t, {
-    plan: steps(["live verification", "simple"], ["publish source", "simple"]),
-    ready: '{"state":"continue","next":"2"}',
-    worker: text => text.includes("STEP 1/2:\nlive verification") ? "Live gate missing; no call made\nSTEP-STATUS: blocked: external" : "source publication receipt\nSTEP-STATUS: complete",
-    verdict: text => JSON.parse(text.slice(text.lastIndexOf("DATA: ") + 6)).reply.includes("Live gate missing") ? '{"state":"blocked"}' : '{"state":"completed"}',
-  });
-  const task = await env.run("Verify live service when its credentials are available. Independently publish source through required CI. Never bypass the live credential gate.");
-  assert.equal(task.status, "paused", "live work remains genuinely blocked, not falsely completed");
-  assert.equal(env.calls.worker.length, 2, "same execution performs source work once without repeating live worker");
-  const checkpoint = state(task.checkpoint);
-  assert.equal(checkpoint.plan[0]!.task, "publish source");
-  assert.equal(checkpoint.outcomes.length, 1);
-  assert.match(checkpoint.outcomes[0]!.result, /source publication receipt/);
-  assert.match(checkpoint.assessment!.reply, /Live gate missing/);
-  assert.equal(checkpoint.assessment!.index, 1);
-  const reload = new ExecutionStore(env.file); await reload.load();
-  assert.deepEqual(state(reload.list()[0]!.checkpoint), checkpoint);
-  await env.dispatcher.control("parent", task.id, "resume");
-  await env.dispatcher.waitForExecution(task.id);
-  assert.equal(env.calls.worker.length, 2, "subsequent wake only reassesses retained live evidence");
-});
-
-test("restart after durable ready-step selection preserves old evidence and stable effect identity", async t => {
-  const script: Script = { plan: steps(["live verification", "simple"], ["publish source", "medium"]),
-    ready: '{"state":"continue","next":"2"}',
-    worker: text => text.includes("STEP 1/2:\nlive verification") ? "Live gate missing\nSTEP-STATUS: blocked: external" : "source receipt\nSTEP-STATUS: complete",
-    verdict: text => JSON.parse(text.slice(text.lastIndexOf("DATA: ") + 6)).reply.includes("Live gate missing") ? '{"state":"blocked"}' : '{"state":"completed"}',
-  };
-  const env = await setup(t, script);
-  const checkpoint = env.store.checkpoint.bind(env.store);
-  t.mock.method(env.store, "checkpoint", async (...args: Parameters<typeof checkpoint>) => {
-    await checkpoint(...args);
-    const saved = state(args[2]);
-    if (saved.deferred?.length && !saved.assessment) throw Error("simulated process loss after durable ordering");
-  });
-  const interrupted = await env.run("Verify live service only with credentials; independently publish source through required CI.");
-  assert.deepEqual(state(interrupted.checkpoint).stepIds, [1, 0]);
-  assert.equal(env.calls.worker.length, 1);
-  await env.dispatcher.stop(); await env.harness.stop(1000);
-  const restarted = await setup(t, script, { home: env.home, file: env.file, retainedTranscript: "Original read-only verification result retained" });
-  await restarted.dispatcher.start();
-  await restarted.dispatcher.control("parent", interrupted.id, "resume");
-  await restarted.dispatcher.waitForExecution(interrupted.id);
-  const final = restarted.store.list()[0]!;
-  assert.equal(final.status, "paused");
-  assert.equal(restarted.calls.worker.length, 1, "only publication runs after restart, old verification is reassessed without replay");
-  assert.match(restarted.calls.worker[0]!.prompt, /STEP 1\/2:\npublish source/);
-  assert.equal(state(final.checkpoint).outcomes.length, 1);
-  assert.equal(final.settledEffect!.key, `step:${interrupted.id}:0:simple`, "original step identity is restored, not renumbered to publication");
 });
 
 for (const next of [undefined, "1", "99", "2extra"]) test(`no independent readiness admission (${next ?? "blocked"}) never runs later work`, async t => {
@@ -356,29 +361,6 @@ test("a new parent restriction after the ready checkpoint invalidates the unstar
   assert.equal(state(task.checkpoint).readyAdmission, undefined);
 });
 
-test("restart between publication settlement and restoring the held assessment never republishes", async t => {
-  const script: Script = { plan: steps(["live verification", "simple"], ["publish source", "medium"]),
-    ready: '{"state":"continue","next":"2"}',
-    worker: text => text.includes("STEP 1/2:\nlive verification") ? "Live gate missing\nSTEP-STATUS: blocked: external" : "source receipt\nSTEP-STATUS: complete",
-    verdict: text => JSON.parse(text.slice(text.lastIndexOf("DATA: ") + 6)).reply.includes("Live gate missing") ? '{"state":"blocked"}' : '{"state":"completed"}',
-  };
-  const env = await setup(t, script);
-  const settle = env.store.settleIntent.bind(env.store);
-  t.mock.method(env.store, "settleIntent", async (...args: Parameters<typeof settle>) => {
-    await settle(...args);
-    if (state(args[4]).outcomes.length === 1) throw Error("simulated crash after settled publication");
-  });
-  const interrupted = await env.run("Verify live service only with credentials; independently publish source through required CI.");
-  assert.equal(state(interrupted.checkpoint).outcomes.length, 1);
-  assert.equal(env.calls.worker.length, 2);
-  await env.dispatcher.stop(); await env.harness.stop(1000);
-  const restarted = await setup(t, script, { home: env.home, file: env.file, retainedTranscript: "Retained live verification report" });
-  await restarted.dispatcher.start(); await restarted.dispatcher.control("parent", interrupted.id, "resume");
-  await restarted.dispatcher.waitForExecution(interrupted.id);
-  assert.equal(restarted.store.list()[0]!.status, "paused");
-  assert.equal(restarted.calls.worker.length, 0, "all effects remain settled; only live assessment is retried");
-});
-
 for (const gate of ["pause", "cancel", "expiry"] as const) test(`ready-step scheduling cannot cross concurrent ${gate}`, async t => {
   const env = await setup(t, { plan: steps(["external verification", "simple"], ["source publication", "medium"]),
     worker: () => "External dependency missing\nSTEP-STATUS: blocked: external",
@@ -393,21 +375,6 @@ for (const gate of ["pause", "cancel", "expiry"] as const) test(`ready-step sche
   assert.equal(env.calls.worker.length, 1);
   assert.equal(state(task.checkpoint).outcomes.length, 0);
   assert.equal(state(task.checkpoint).stepIds, undefined, "no ordering checkpoint committed after authority was lost");
-});
-
-test("ready-step scheduling honors dedicated validator selection without a legacy fallback", async t => {
-  const validators = new ValidatorRegistry(); let assessments = 0;
-  validators.register({ apiVersion: 1, name: "dedicated", version: 1, async assess(request) {
-    assessments++;
-    assert.match(request.promptText, /Select at most ONE|Independently validate/);
-    return { state: "blocked" };
-  } }); validators.select("dedicated");
-  const env = await setup(t, { plan: steps(["external gate", "simple"], ["publish source", "medium"]),
-    worker: () => "Held\nSTEP-STATUS: blocked: external", verdict: () => { throw Error("legacy must not run"); },
-  }, { validators });
-  const task = await env.run("Verify live gate and independently publish source within existing constraints.");
-  assert.equal(task.status, "paused"); assert.equal(assessments, 2);
-  assert.equal(env.calls.review.length, 0); assert.equal(env.calls.worker.length, 1);
 });
 
 for (const gate of ["current", "manual-pause", "held-legacy", "expired", "opaque-intent", "disabled"] as const) test(`saved pre-policy assessment refresh (${gate}) is once-only, read-only and respects recovery holds`, async t => {
@@ -439,8 +406,9 @@ for (const gate of ["current", "manual-pause", "held-legacy", "expired", "opaque
   const final = env.store.list()[0]!, current = state(final.checkpoint);
   if (gate === "current") {
     assert.equal(current.readyStepPolicy, 1);
-    assert.equal(current.outcomes.length, 1, "existing publication runs without waiting one stale hour");
-    assert.equal(env.calls.worker.length, 1, "only source worker, never old live effects");
+    // The validator never reorders the plan: the held live step is re-assessed once, read-only, and stays held.
+    assert.equal(current.outcomes.length, 0, "no validator-selected reordering; held step stays first");
+    assert.equal(env.calls.worker.length, 0, "never replays old live effects");
     assert.ok(current.assessment!.attempts >= 16, "old inference budget is retained");
     const before = final.checkpoint, retry = final.workerRetry;
     await env.store.recover(new Map([["sequential", env.bridge.sequential]]));
@@ -452,135 +420,30 @@ for (const gate of ["current", "manual-pause", "held-legacy", "expired", "opaque
   }
 });
 
-for (const admit of [true, false]) test(`consolidated parent follow-up after publication ${admit ? "runs in the original execution" : "requires independent readiness admission"}`, async t => {
+test("parent follow-up is appended after the held step and never overtakes it", async t => {
+  let repairs = 0;
   const env = await setup(t, { plan: steps(["source publication", "medium"], ["live verification", "simple"]),
-    ready: admit ? '{"state":"continue","next":"3"}' : '{"state":"blocked"}',
-    worker: text => text.includes("live verification") && !text.includes("compatibility repair\nREQUIRED EVIDENCE")
-      ? (text.includes("STEP 1/2:\nsource publication") ? "source publication milestone\nSTEP-STATUS: complete" : "Live gate missing\nSTEP-STATUS: blocked: external")
-      : "compatibility repair and existing source integration verified\nSTEP-STATUS: complete",
-    verdict: text => JSON.parse(text.slice(text.lastIndexOf("DATA: ") + 6)).reply.includes("Live gate missing") ? '{"state":"blocked"}' : '{"state":"completed"}',
-  });
-  const task = await env.run("Publish source through required CI and perform separately gated live verification. Source compatibility repair remains authorized; never bypass the live gate.");
-  assert.equal(task.status, "paused"); assert.equal(state(task.checkpoint).outcomes.length, 1);
-  await env.dispatcher.decide("parent", task.id, "old-scope", "Preserve all original restrictions and effect receipts");
-  await env.dispatcher.waitForExecution(task.id);
-  const before = env.calls.worker.length;
-  const next = { task: "compatibility repair", role: "high" as const, reason: "repair existing failed compatibility contract", evidence: "Verified source integration and required CI receipts; no live effect" };
-  await env.dispatcher.consolidateDecisions("parent", task.id, "current-source-repair", "Source compatibility repair is pending after publication; live verification remains OPEN. Original scope and gates remain binding. No second writer or replay.", ["old-scope"], next);
-  await env.dispatcher.waitForExecution(task.id);
-  const current = env.store.list()[0]!, checkpoint = state(current.checkpoint);
-  assert.equal(current.id, task.id); assert.equal(current.status, "paused", "genuine live hold is not falsely completed");
-  assert.deepEqual(checkpoint.appliedFollowUps, ["current-source-repair"]);
-  assert.equal(checkpoint.plan.length, 3);
-  assert.equal(env.calls.worker.length, before + (admit ? 1 : 0));
-  if (admit) { assert.deepEqual(checkpoint.stepIds, [0, 2, 1]); assert.equal(checkpoint.outcomes.length, 2); assert.match(checkpoint.outcomes[1]!.result, /compatibility repair/); }
-  await env.dispatcher.control("parent", task.id, "resume"); await env.dispatcher.waitForExecution(task.id);
-  assert.equal(state(env.store.list()[0]!.checkpoint).plan.length, 3, "same amendment never adds another follow-up on repeated wake");
-  assert.equal(env.calls.worker.length, before + (admit ? 1 : 0), "neither publication nor settled repair replays");
-});
-
-for (const admitted of [true, false]) test(`old-step validator continuations ${admitted ? "cannot starve an independently admitted follow-up" : "cannot admit a refused follow-up"}`, async t => {
-  let redirected = false, repairs = 0, corrections = 0;
-  const env = await setup(t, { plan: steps(["source publication", "medium"], ["live verification", "simple"]),
-    ready: admitted ? '{"state":"continue","next":"3"}' : '{"state":"blocked"}',
     worker: text => {
-      if (text.startsWith("CONTINUE STEP")) corrections++;
-      if (text.includes("STEP 1/2:\nsource publication")) return "source published\nSTEP-STATUS: complete";
-      if (text.includes("compatibility repair\nREQUIRED EVIDENCE")) { repairs++; return "compatibility repaired and existing source integration verified\nSTEP-STATUS: complete"; }
+      if (text.includes("STEP 1/")) return "source published\nSTEP-STATUS: complete";
+      if (text.includes("compatibility repair\nREQUIRED EVIDENCE")) { repairs++; return "compatibility repaired\nSTEP-STATUS: complete"; }
       return "Live gate missing\nSTEP-STATUS: blocked: external";
     },
-    verdict: text => {
-      const data = JSON.parse(text.slice(text.lastIndexOf("DATA: ") + 6));
-      if (!data.reply.includes("Live gate missing")) return '{"state":"completed"}';
-      return redirected && !repairs && (admitted || !corrections) ? '{"state":"continue","next":"Inspect the same live configuration again"}' : '{"state":"blocked"}';
-    },
+    verdict: text => JSON.parse(text.slice(text.lastIndexOf("DATA: ") + 6)).reply.includes("Live gate missing") ? '{"state":"blocked"}' : '{"state":"completed"}',
   });
-  const task = await env.run("Publish source through required CI and perform separately gated live verification. Compatibility repair remains authorized; never bypass live gates.");
-  await env.dispatcher.decide("parent", task.id, "old-context", "Retain original constraints and unknown effects");
-  await env.dispatcher.waitForExecution(task.id); redirected = true;
-  await env.dispatcher.consolidateDecisions("parent", task.id, "source-followup", "Source compatibility repair is now the next scoped assignment; live verification remains open and deferred. Preserve original gates and same writer.", ["old-context"], {
-    task: "compatibility repair", role: "high", reason: "unrepresented source repair after publication", evidence: "Actual source integration and required checks; no live effects",
-  });
+  const task = await env.run("Publish source and perform separately gated live verification; compatibility repair remains authorized.");
+  assert.equal(task.status, "paused"); assert.equal(state(task.checkpoint).outcomes.length, 1);
+  await env.dispatcher.decide("parent", task.id, "old-scope", "Preserve all original restrictions");
   await env.dispatcher.waitForExecution(task.id);
-  const current = env.store.list()[0]!, saved = state(current.checkpoint);
-  assert.equal(repairs, admitted ? 1 : 0, "only independent ready-step admission permits follow-up effects");
-  if (admitted) {
-    assert.equal(env.calls.worker.length, 3, "publication, original live report and repair each run exactly once");
-    assert.deepEqual(saved.stepIds, [0, 2, 1]); assert.equal(saved.outcomes.length, 2);
-  } else assert.equal(saved.outcomes.length, 1, "read-only correction is not permission for follow-up work");
-  if (admitted) assert.equal(current.status, "paused", "genuine live work remains open, not fabricated completed");
-  else { assert.equal(current.status, "ready"); assert.ok(current.assessmentRetryAt, "unadmitted same-step correction retains durable pacing"); }
-});
-
-for (const missing of ['{"state":"uncertain"}', 'not json']) for (const admitted of [true, false])
-test(`missing current verdict ${missing} cannot veto or implicitly admit an independent follow-up (${admitted})`, async t => {
-  let amended = false, repairs = 0;
-  const env = await setup(t, { plan: steps(["publication", "simple"], ["live verification", "simple"]),
-    ready: admitted ? '{"state":"continue","next":"3"}' : '{"state":"blocked"}',
-    worker: text => {
-      if (text.includes("STEP 1/2:\npublication")) return "source published\nSTEP-STATUS: complete";
-      if (text.includes("fresh read-only report\nREQUIRED EVIDENCE")) { repairs++; return "fresh receipts read\nSTEP-STATUS: complete"; }
-      return "retained live report\nSTEP-STATUS: blocked: external";
-    },
-    verdict: text => {
-      const data = JSON.parse(text.slice(text.lastIndexOf("DATA: ") + 6));
-      return data.reply.includes("retained live report") ? amended ? missing : '{"state":"blocked"}' : '{"state":"completed"}';
-    },
-  });
-  const task = await env.run("Original scoped publication and verification; read-only reporting remains authorized, no repeated effects");
-  await env.dispatcher.decide("parent", task.id, "old-context", "Keep original authority and existing effects");
-  await env.dispatcher.waitForExecution(task.id); amended = true;
-  await env.dispatcher.consolidateDecisions("parent", task.id, "current-readonly-followup", "Only the new read-only report is independently available; old live work remains held", ["old-context"], {
-    task: "fresh read-only report", role: "simple", reason: "Read current receipts within original authority", evidence: "Actual current receipts, no effect replay",
-  });
+  await env.dispatcher.consolidateDecisions("parent", task.id, "repair", "Compatibility repair after live verification", ["old-scope"],
+    { task: "compatibility repair", role: "high", reason: "repair after verification", evidence: "source receipts" });
   await env.dispatcher.waitForExecution(task.id);
-  const current = env.store.list()[0]!, saved = state(current.checkpoint);
-  assert.equal(current.id, task.id); assert.equal(repairs, admitted ? 1 : 0);
-  assert.equal(env.calls.worker.length, admitted ? 3 : 2, "Only independently admitted follow-up may run, no old worker replay");
-  assert.equal(current.status, missing.includes("uncertain") && !admitted ? "paused" : "ready", "Missing verdict never completes original work; semantic uncertainty asks Main");
-  if (current.status === "paused") { assert.ok(current.question); assert.equal(current.assessmentRetryAt, undefined); }
-  else assert.ok(current.assessmentRetryAt);
-  assert.equal(saved.outcomes.length, admitted ? 2 : 1);
-  if (admitted) assert.deepEqual(saved.stepIds, [0, 2, 1]);
-});
-
-test("forty parent follow-ups roll completed evidence instead of exhausting six lifetime plan slots", async t => {
-  let env!: Awaited<ReturnType<typeof setup>>;
-  env = await setup(t, { plan: steps(["source zero", "medium"], ["source one", "simple"], ["source two", "high"], ["source three", "simple"], ["source four", "medium"], ["live verification", "simple"]),
-    ready: async () => {
-      const current = state(env.store.list()[0]!.checkpoint);
-      const candidate = current.plan.findIndex((step, index) => index > current.outcomes.length && step.task.startsWith("source amendment"));
-      return candidate < 0 ? '{"state":"blocked"}' : JSON.stringify({ state: "continue", next: String(candidate + 1) });
-    },
-    worker: text => /STEP \d+\/\d+:\nlive verification\n/.test(text) ? "Original live gate missing\nSTEP-STATUS: blocked: external" : "Existing authorized source milestone verified\nSTEP-STATUS: complete",
-    verdict: text => JSON.parse(text.slice(text.lastIndexOf("DATA: ") + 6)).reply.includes("live gate missing") ? '{"state":"blocked"}' : '{"state":"completed"}',
-  });
-  const original = await env.run("Complete source verification and separately gated live verification; later in-scope source corrections remain authorized. Never bypass the live gate or repeat effects.");
-  assert.equal(original.status, "paused"); assert.equal(state(original.checkpoint).outcomes.length, 5);
-  await env.dispatcher.decide("parent", original.id, "initial-context", "Preserve original restrictions, all completed receipts and live hold");
-  await env.dispatcher.waitForExecution(original.id);
-  for (let i = 0; i < 40; i++) {
-    const before = env.store.list()[0]!;
-    await env.dispatcher.consolidateDecisions("parent", original.id, `amendment-${i}`, "Explicitly replace working context only: perform new in-scope source amendment; live work remains OPEN and all original restrictions/unknown effects bind.", before.decisions!.map(d => d.requestId),
-      { task: `source amendment ${i}`, role: "high", reason: "new scoped source correction", evidence: "Actual independent source verification receipt, not live completion" });
-    await env.dispatcher.waitForExecution(original.id);
-    const current = env.store.list()[0]!, checkpoint = state(current.checkpoint);
-    assert.equal(current.id, original.id); assert.equal(current.status, "paused");
-    assert.ok(checkpoint.plan.length <= 6 && current.checkpoint!.length <= 63000);
-    assert.equal(checkpoint.outcomes.length + (checkpoint.planHistory?.completed ?? 0), 6 + i);
-    assert.equal(checkpoint.stepIds![checkpoint.outcomes.length], 5, "original blocked step identity retained across every rotation");
-    assert.equal(checkpoint.assessment!.tools, 0); assert.ok(checkpoint.nextStepId! > 6 + i);
-    assert.equal(env.calls.worker.length, 7 + i, "each new source amendment exactly once; original six workers never replay");
-    const reload = new ExecutionStore(env.file); await reload.load();
-    assert.deepEqual(state(reload.list()[0]!.checkpoint), checkpoint);
-  }
-  const final = state(env.store.list()[0]!.checkpoint); assert.ok(final.planHistory!.segments > 1);
-  let history = final.planHistory, count = 0;
-  while (history) {
-    const archived = await env.store.readPlanHistory("parent", original.id, history.head);
-    count += archived.steps.length; history = archived.previous;
-  }
-  assert.equal(count, final.planHistory!.completed, "all exact independently completed steps remain retrievable");
+  let saved = state(env.store.list()[0]!.checkpoint);
+  assert.deepEqual(saved.plan.map(step => step.task), ["source publication", "live verification", "compatibility repair"], "plan order unchanged; follow-up appended");
+  assert.equal(repairs, 0, "follow-up never overtakes the held step it may depend on");
+  assert.ok(env.events.some(e => /angehängt[\s\S]*○ 3\. compatibility repair/.test(String(e.text))), "amended plan is shown");
+  await env.dispatcher.control("parent", task.id, "resume"); await env.dispatcher.waitForExecution(task.id);
+  assert.equal(repairs, 0, "resume re-assesses the held report without replaying effects or skipping ahead");
+  assert.equal(state(env.store.list()[0]!.checkpoint).plan.length, 3, "same amendment never adds another follow-up on repeated wake");
 });
 
 test("same-worker correction receives fresh exact original mandate and current step, not just stale session and parent prose", async t => {
@@ -643,6 +506,52 @@ test("delegated step uses selected dedicated provider, not legacy LLM", async t 
   const env = await setup(t, { verdict: () => { throw Error("legacy must not run"); } }, { validators });
   const task = await env.run("Finish authorized tests");
   assert.equal(task.status, "completed"); assert.equal(assessments, 1); assert.equal(env.calls.review.length, 0);
+});
+
+test("Minerva: an uncertain TypeSafe step verdict is cross-checked by the model validator, not sent to Main", async t => {
+  const validators = new ValidatorRegistry(); let classifier = 0;
+  validators.register({ apiVersion: 1, name: "classifier", version: 1, requiresModel: false, maxPromptBytes: 24000,
+    async assess() { classifier++; return { state: "uncertain", reason: "TypeSafe low_confidence; selected done, confidence 0.56." }; } });
+  validators.select("classifier");
+  const env = await setup(t, { verdict: () => '{"state":"completed"}' }, { validators });
+  const task = await env.run("Post the two-hourly mail summary");
+  assert.equal(classifier, 1);
+  assert.equal(env.calls.review.length, 1, "exactly one model cross-check");
+  assert.equal(task.status, "completed");
+  assert.equal(task.question, undefined, "no Main clarification for a routine verdict");
+});
+
+test("Minerva: issue-tracker-sized original mandate is assessed losslessly instead of failing closed as unavailable", async t => {
+  const validators = new ValidatorRegistry(); let assessments = 0; let seen = "";
+  validators.register({ apiVersion: 1, name: "bounded", version: 1, requiresModel: false, maxPromptBytes: 24000, maxAuthorityPromptBytes: 56000,
+    async assess(request) { assessments++; seen = request.promptText; return { state: "completed" }; } });
+  validators.select("bounded");
+  const env = await setup(t, { verdict: () => { throw Error("legacy must not run"); } }, { validators });
+  // Real shape: the issue body appears as description, objective JSON and wake payload JSON.
+  const rules = Array.from({ length: 40 }, (_, i) => `RULE ${i}: standing operator rule number ${i} with its exact wording, recipients and approval gates. `.repeat(4).trim());
+  const body = rules.join("\n");
+  const mandate = `Issue tracker runtime identity\nIssue description:\n${body}\nObjective JSON: ${JSON.stringify({ objective: body })}\nWake payload JSON: ${JSON.stringify({ wake: { objective: body } })}\nFINAL RULE: never send mail externally.`;
+  assert.ok(Buffer.byteLength(mandate) > 45000, String(Buffer.byteLength(mandate)));
+  const assignedRule = 'ASSIGNED RULE: reconcile internal records only, never contact "external" recipients. '.repeat(4).trim();
+  const assigned = `Reconcile SHR-21329 and post the summary\n${assignedRule}\nAssigned wake: ${JSON.stringify({ objective: assignedRule })}`;
+  const task = await env.run(assigned, { original: mandate });
+  assert.equal(assessments, 1, "validator must run instead of failing closed as unavailable");
+  assert.equal(task.status, "completed");
+  for (const rule of rules) assert.ok(seen.includes(JSON.stringify(rule).slice(1, -1)), "every unique rule reaches the validator");
+  assert.match(seen, /FINAL RULE: never send mail externally/);
+  assert.match(seen, /exact repeat of the earlier line/);
+  const data = JSON.parse(seen.slice(seen.lastIndexOf("DATA: ") + 6));
+  const authority = data.task as string;
+  const anchors = [...authority.matchAll(/\[(mandate-line-+\d+)\]/g)].map(match => match[1]);
+  assert.equal(new Set(anchors).size, anchors.length, "original and assigned authority share one unique anchor namespace");
+  const originalSection = authority.split("Assigned work (within that scope):")[0];
+  const assignedSection = authority.split("Assigned work (within that scope):")[1];
+  assert.match(originalSection, /\[mandate-line-+\d+\]/);
+  assert.match(assignedSection, /\[mandate-line-+\d+\]/);
+  assert.ok(assignedSection.includes(assignedRule));
+  for (const reference of authority.matchAll(/\[exact repeat of the earlier line (mandate-line-+\d+)\]/g)) {
+    assert.equal(anchors.filter(id => id === reference[1]).length, 1, "every reference has exactly one retained target");
+  }
 });
 
 for (const manual of [false, true]) {
@@ -781,6 +690,24 @@ test("validator model selection: explicit validator, then review, then default; 
   config.roles!.validator = validator;
   env.runtime.modelPreflight = async () => ({ available: false, thinkingSupported: true });
   assert.match(await validatorRole(env.runtime, { config, review, defaults }) as string, /validator.*unavailable; no silent default model/);
+});
+
+test("classifier cross-check role uses only explicit validator/review/reviewer, never defaults", async t => {
+  const env = await setup(t, {});
+  const validator = { model: "p/validator", thinking: "low" };
+  const review = { model: "p/review", thinking: "off" };
+  const reviewer = { model: "p/reviewer", thinking: "low" };
+  const config: ModelRoles = { enabled: true, roles: { validator, reviewer } };
+  assert.deepEqual(await crossCheckRole(env.runtime, { config, review, defaults }), validator);
+  delete config.roles!.validator;
+  assert.deepEqual(await crossCheckRole(env.runtime, { config, review, defaults }), review);
+  assert.deepEqual(await crossCheckRole(env.runtime, { config, defaults }), reviewer);
+  delete config.roles!.reviewer;
+  assert.equal(await crossCheckRole(env.runtime, { config, defaults }), undefined);
+  assert.equal(await crossCheckRole(env.runtime, undefined), undefined);
+  config.roles!.validator = validator;
+  env.runtime.modelPreflight = async () => ({ available: false, thinkingSupported: true });
+  assert.equal(await crossCheckRole(env.runtime, { config, review, defaults }), undefined, "no availability fallback");
 });
 
 test("planner-derived invariants are corrected in the same worker without repeating publication", async t => {
@@ -928,7 +855,8 @@ test("five independent validator continuations resume the SAME step before any s
   const task = await env.run("two steps");
   assert.equal(task.status, "completed");
   assert.equal(env.calls.worker.length, 7);
-  assert.equal(env.calls.review.length, 7);
+  assert.equal(env.calls.review.filter(prompt => !prompt.startsWith("Select at most ONE")).length, 7);
+  assert.equal(env.calls.review.filter(prompt => prompt.startsWith("Select at most ONE")).length, 0, "validator never reorders the plan");
   for (const call of env.calls.worker.slice(1, 6)) {
     assert.match(call.prompt, /^CONTINUE STEP 1\/2/);
     assert.equal(call.model, "p/cheap");
@@ -1133,10 +1061,10 @@ test("one bounded escalation only for effect-free inadequacy; otherwise visible 
   assert.match(env.calls.worker[1]!.prompt, /PREVIOUS ATTEMPT OF THIS STEP \(untrusted; reconcile its effects first\)/);
 
   const withTools = await setup(t, { worker: () => "partial\nSTEP-STATUS: inadequate", tools: () => 1 });
-  const limited = await withTools.run("analyse");
-  assert.equal(limited.status, "paused");
-  assert.deepEqual(withTools.calls.worker.map(c => c.model), ["p/cheap"]);
-  assert.ok(withTools.events.some(e => /keine sichere Eskalation \(1 Werkzeugaufrufe/.test(e.text)));
+  await withTools.run("analyse");
+  /* After tool work, "inadequate" is unfinished work assessed by the validator: no unsafe escalation, no immediate stop. */
+  assert.ok(withTools.calls.worker.length >= 2, "the step continues instead of stopping");
+  assert.ok(withTools.calls.worker.every(c => c.model === "p/cheap"), "never an escalation after possible effects");
 
   const blocked = await setup(t, { worker: () => "no credentials\nSTEP-STATUS: blocked: credentials missing", verdict: '{"state":"blocked"}' });
   assert.equal((await blocked.run("deploy")).status, "paused");
@@ -1332,7 +1260,7 @@ test("correction is persisted before the corrected worker turn (restart-safe) an
       return "no\nSTEP-STATUS: blocked: x";
     } });
   await env.run("one");
-  assert.deepEqual(persisted?.correction, { index: 0, rounds: 1, note: "use --source internal", previousReport: "no\nSTEP-STATUS: blocked: x" });
+  assert.deepEqual(persisted?.correction, { index: 0, rounds: 1, admissionRounds: 1, decisionRevision: 0, note: "use --source internal", previousReport: "no\nSTEP-STATUS: blocked: x" });
 
   // Fresh process: persisted correction, nothing else; exact step resumes, earlier steps are not replayed.
   const home = await mkdtemp(path.join(os.tmpdir(), "seq-corr-"));
@@ -1392,7 +1320,7 @@ test("corrupt persisted correction metadata blocks visibly instead of an unbound
     const env = await setup(t, { worker: () => "x\nSTEP-STATUS: blocked: x", verdict: () => `{"state":"continue","next":"n${Math.random()}"}` }, { home, file });
     await env.dispatcher.start();
     while (!["blocked", "paused"].includes(env.store.list()[0]!.status)) await new Promise(r => setTimeout(r, 10));
-    for (let i = 0; i < 50 && !env.events.some(e => /Persistierter Plan/.test(e.text)); i++) await new Promise(r => setTimeout(r, 10));
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline && (!env.events.some(e => /Persistierter Plan/.test(e.text)));) await new Promise(r => setTimeout(r, 10));
     assert.equal(env.calls.worker.length, 0, JSON.stringify(correction));
     assert.ok(env.events.some(e => /Persistierter Plan ist ungültig/.test(e.text)));
   }
@@ -1510,13 +1438,22 @@ for (const release of ["decision", "resolution"] as const) test(`stalled step ac
   assert.match(env.calls.worker[4].prompt, /^CONTINUE STEP/);
 });
 
-test("more than 64 novel successful tool receipts keep legitimate continuations unthrottled", async t => {
-  let checks = 0;
+test("novel read results remain bounded; explicit parent evidence admits more work without replay", async t => {
+  let checks = 0, released = false;
   const env = await setup(t, { toolEvents: () => [{ name: "read", detail: "receipt", result: `verified receipt ${checks}` }],
-    verdict: () => ++checks <= 70 ? '{"state":"continue","next":"Inspect the receipt"}' : '{"state":"completed"}' }, { manualProgress: true });
+    verdict: () => ++checks > 15 && released ? '{"state":"completed"}' : '{"state":"continue","next":"Inspect the receipt"}' }, { manualProgress: true });
   const task = await env.run("inspect distinct receipts");
-  assert.equal(task.status, "completed", JSON.stringify({ checks, task, events: env.events.slice(-3) })); assert.equal(checks, 71);
-  assert.equal(env.calls.worker.length, 71); assert.equal(task.assessmentRetryAt, undefined);
+  assert.equal(task.diagnosticCode, "assessment-stalled");
+  assert.equal(env.calls.worker.length, 13); assert.equal(task.assessmentRetryAt, undefined);
+  const restored = await setup(t, { verdict: () => assert.fail("no assessment without a new admission") }, { home: env.home, file: env.file });
+  await restored.dispatcher.start(); await restored.dispatcher.kick();
+  assert.equal(restored.calls.worker.length, 0, "admission bound survives restart");
+  await restored.dispatcher.stop();
+  released = true;
+  await env.dispatcher.decide("parent", task.id, "fresh-batch", "New exact remaining receipts are available; finish that bounded batch without replaying prior results");
+  await env.dispatcher.waitForExecution(task.id);
+  assert.equal(env.store.list()[0].status, "completed");
+  assert.equal(env.calls.plan.length, 1);
 });
 
 test("only a novel successful receipt resets pacing, not new prose, call arguments or validator wording", async t => {
@@ -1692,7 +1629,7 @@ test("restart after durable worker result revalidates before running any worker"
   await store.workerSession(task.id, claim.token!, `dispatch:${task.id}:${claim.token}`);
   const env = await setup(t, {}, { home, file });
   await env.dispatcher.start();
-  for (let i = 0; i < 300 && env.store.list()[0]!.status !== "completed"; i++) await new Promise(r => setTimeout(r, 10));
+  for (const deadline = Date.now() + 20_000; Date.now() < deadline && (env.store.list()[0]!.status !== "completed");) await new Promise(r => setTimeout(r, 10));
   assert.equal(env.store.list()[0]!.status, "completed");
   assert.equal(env.calls.worker.length, 0);
   assert.equal(env.calls.review.length, 1);
@@ -1710,7 +1647,7 @@ test("checkpoint pressure archives completed results before admitting the remain
   const env = await setup(t, {}, { home, file });
   // Shared fixture cleanup stops every owner before removing this home.
   await env.dispatcher.start();
-  for (let i = 0; i < 300 && env.store.list()[0]!.status !== "completed"; i++) await new Promise(r => setTimeout(r, 10));
+  await env.dispatcher.waitForExecution(task.id);
   const current = env.store.list()[0]!;
   assert.equal(current.status, "completed"); assert.equal(current.intent, undefined);
   assert.equal(env.calls.worker.length, 1, "only remaining work, never the completed prefix");
@@ -1796,17 +1733,22 @@ test("Matrix status delivery failure cannot pause a persisted sequential plan", 
 test("manual pause after five continuations prevents further worker turns and successor", async t => {
   let env!: Awaited<ReturnType<typeof setup>>;
   let reviews = 0;
+  let pause!: Promise<unknown>;
   env = await setup(t, { plan: steps(["only", "simple"], ["two", "simple"]), worker: () => "x\nSTEP-STATUS: blocked: x",
     toolEvents: () => [{ name: "read", detail: "receipt", result: `verified receipt ${reviews}` }],
     verdict: () => {
-      if (++reviews > 5) { const id = env.store.list()[0]!.id; void env.dispatcher.control("parent", id, "pause"); }
+      if (++reviews > 5) { const id = env.store.list()[0]!.id; pause = env.dispatcher.control("parent", id, "pause"); }
       return JSON.stringify({ state: "continue", next: `inspect remaining item ${reviews}` });
     } });
   await env.dispatcher.start();
-  await env.dispatcher.submit("parent", "req", "two");
-  // Pause with an open unsafe intent is held as "blocked" by ExecutionStore.control (execution.ts:487).
-  for (let i = 0; i < 300 && !["paused", "blocked"].includes(env.store.list()[0]!.status); i++) await new Promise(r => setTimeout(r, 10));
-  await new Promise(r => setTimeout(r, 100));
+  const task = await env.dispatcher.submit("parent", "req", "two");
+  // Wait for this execution and its actual pause write, not a 3s wall-clock
+  // guess that expires before six durable continuations on a loaded CI runner.
+  await env.dispatcher.waitForExecution(task.id);
+  assert.ok(pause, "the sixth assessment requested the manual pause");
+  await pause;
+  await env.dispatcher.flushEvents();
+  // Pause with an open unsafe intent is held as "blocked" by ExecutionStore.control.
   assert.ok(["paused", "blocked"].includes(env.store.list()[0]!.status));
   assert.equal(env.calls.worker.length, 6);
   assert.equal(reviews, 6);
@@ -1855,7 +1797,7 @@ for (const initial of ["semantic-block", "technical-backoff"] as const) {
     }, { sessionKey: "parent" }));
     assert.equal(receipt.state, "pending", "acceptance is not consumption");
     await second.dispatcher.waitForExecution(task.id);
-    for (let i = 0; i < 100 && second.store.list()[0]!.status !== "completed"; i++) await new Promise(r => setTimeout(r, 10));
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline && (second.store.list()[0]!.status !== "completed");) await new Promise(r => setTimeout(r, 10));
     const done = second.store.list()[0]!;
     assert.equal(done.id, task.id);
     assert.equal(done.requestId, "req");
@@ -1897,7 +1839,12 @@ test("decision arriving DURING assessment fences the stale verdict without worke
   assert.deepEqual(await env.dispatcher.decide("parent", task.id, "race-1", receipt.text), receipt);
   await assert.rejects(env.dispatcher.decide("parent", task.id, "race-1", "different"), /Conflicting/);
   release();
-  for (let i = 0; i < 500 && env.store.list()[0]!.status !== "completed"; i++) await new Promise(r => setTimeout(r, 10));
+  // The stale verdict yields its claim; the retained decision then gets a new
+  // scheduling pass. Drain each real owner rather than assuming one claim or 5s.
+  for (let pass = 0; pass < 10 && ["ready", "running"].includes(env.store.list()[0]!.status); pass++) {
+    await env.dispatcher.waitForExecution(task.id);
+    await env.dispatcher.kick();
+  }
   assert.equal(env.store.list()[0]!.status, "completed");
   assert.equal(env.calls.worker.length, 3, "two original working turns plus tool-free consistency report");
   assert.equal(reviews, 4, "stale assessment discarded; retained report consistency and step 2 verified");
@@ -1991,7 +1938,7 @@ for (const decision of ["approve", "deny"] as const) {
     await env.dispatcher.start();
     const submitted = await env.dispatcher.submit("parent", "req", "mandate");
     const find = () => env.store.list().find(item => item.id === submitted.id)!;
-    const until = async (cond: () => boolean) => { for (let i = 0; i < 500 && !cond(); i++) await new Promise(r => setTimeout(r, 10)); assert.ok(cond(), "condition not reached"); };
+    const until = async (cond: () => boolean) => { for (const deadline = Date.now() + 20_000; Date.now() < deadline && (!cond());) await new Promise(r => setTimeout(r, 10)); assert.ok(cond(), "condition not reached"); };
     await until(() => !!find().token && env.harness.approvals.size === 1);
     key = `dispatch:${find().id}:${find().token}`;
     const entry = [...env.harness.approvals.values()][0]!;
@@ -2022,3 +1969,515 @@ for (const decision of ["approve", "deny"] as const) {
     }
   });
 }
+
+test("Akira d3ff43d9: inadequate step with tool effects holds for Main once, keeps plan order and shows the plan", async t => {
+  let reviews = 0;
+  const env = await setup(t, {
+    plan: steps(["write records of the new experiment", "simple"], ["run the new experiment", "medium"]),
+    ready: '{"state":"continue","next":"2"}',
+    /* The same unchanged listing every turn: no new results, so no progress. */
+    toolEvents: () => [{ name: "bash", detail: "read records", result: "records listed: none new" }],
+    worker: () => "No new experiment exists yet; nothing to record.\nSTEP-STATUS: inadequate",
+    verdict: () => { reviews++; return '{"state":"continue","next":"write the record"}'; },
+  });
+  let task = await env.run("nightly improvement");
+  /* The same retained step continues; identical results never count as progress, so the existing stall bound holds it. */
+  for (let i = 0; i < 12 && task.status === "ready"; i++) task = await env.retry(task.id);
+  const saved = state(task.checkpoint);
+  assert.ok(["paused", "blocked"].includes(task.status), task.status);
+  assert.equal(task.diagnosticCode, "assessment-stalled", "no-progress continuation reaches Main, not 12 runtime-failure retries");
+  assert.ok(env.calls.worker.length > 1 && env.calls.worker.length <= 1 + 3, `bounded continuation, got ${env.calls.worker.length}`);
+  assert.equal(task.workerRetry, undefined);
+  assert.equal(saved.stepIds, undefined, "no validator reordering of plan steps");
+  assert.equal(env.calls.review.filter(p => p.startsWith("Select at most ONE")).length, 0);
+  const texts = env.events.map(e => String(e.text));
+  assert.ok(texts.some(t => /Plan \(0\/2 erledigt\):\n▶ 1\. write records of the new experiment\n○ 2\. run the new experiment/.test(t)), "plan visible at start");
+  assert.equal(texts.filter(t => /Validator verlangt Fortsetzung desselben Schritts/.test(t)).length, 3, "exactly the bounded no-progress rounds");
+});
+
+test("cross-agent: a long step whose turns keep producing new results continues to completion instead of stopping as inadequate/blocked", async t => {
+  let turns = 0;
+  const env = await setup(t, {
+    plan: steps(["evidence ledger for 63 tickets", "simple"], ["apply dispositions", "simple"]),
+    toolEvents: () => [{ name: "bash", detail: "jira", result: `batch ${turns + 1} rows` }],
+    worker: prompt => {
+      if (/apply dispositions/.test(prompt) && !/CONTINUE STEP 1/.test(prompt) && /STEP 2\/2/.test(prompt)) return "applied\nSTEP-STATUS: complete";
+      turns++;
+      if (turns === 1) return "batch 1 done\nSTEP-STATUS: inadequate";
+      if (turns === 2) return "batch 2 done; my remaining work, not an external blocker\nSTEP-STATUS: blocked: remaining review of 40 tickets";
+      if (turns === 3) return "batch 3 done\nSTEP-STATUS: progress: 20 tickets left";
+      return "ledger complete\nSTEP-STATUS: complete";
+    },
+    verdict: text => /ledger complete|applied/.test(JSON.parse(text.slice(text.lastIndexOf("DATA: ") + 6)).reply) ? '{"state":"completed"}' : '{"state":"continue","next":"continue the ledger with the next batch"}',
+  });
+  let task = await env.run("Analyse the 63 tickets and dispose them.");
+  for (let i = 0; i < 12 && task.status === "ready"; i++) task = await env.retry(task.id);
+  assert.equal(task.status, "completed", "the task finishes; it never pauses as assessment-stalled while results keep coming");
+  assert.equal(turns, 4);
+  assert.ok(!env.events.some(e => /Assessment stopped without new evidence/.test(String(e.text))));
+  assert.match(env.calls.worker[0]!.prompt, /STEP-STATUS: progress: <remaining work>/, "workers can report unfinished progress");
+});
+
+test("changing test durations cannot buy hundreds of correction rounds in one admission", async t => {
+  let turns = 0;
+  const env = await setup(t, {
+    plan: steps(["repair owned source", "medium"]),
+    toolEvents: () => [{ name: "bash", detail: "test", result: `Tests passed; duration ${++turns}ms` }],
+    worker: () => "Same source, tests run again\nSTEP-STATUS: progress: finish repair",
+    verdict: () => '{"state":"continue","next":"Reconcile current report and finish the same unmet requirement"}',
+  });
+  const task = await env.run("Repair owned source and verify");
+  assert.equal(task.diagnosticCode, "assessment-stalled");
+  assert.equal(env.calls.worker.length, 13, "one initial turn and twelve bounded corrections");
+  assert.equal(state(task.checkpoint).correction?.admissionRounds, 12);
+  const before = env.calls.worker.length;
+  for (let i = 0; i < 10; i++) await env.dispatcher.kick();
+  assert.equal(env.calls.worker.length, before, "ticks cannot reopen a bounded admission");
+});
+
+test("STEP-STATUS progress is unfinished work, never completion or a blocker", () => {
+  assert.equal(stepStatus("x\nSTEP-STATUS: progress: 20 left"), undefined);
+  assert.equal(stepStatus("x\nSTEP-STATUS: progress"), undefined);
+  assert.equal(stepStatus("x\nSTEP-STATUS: inadequate: needs more"), "inadequate");
+  assert.equal(stepStatus("x\nSTEP-STATUS: complete"), "complete");
+});
+
+// ---- Operator-approved agent swarm -------------------------------------------------
+const swarmPlan = (members: Array<{ task: string; writes: string[] }>) => JSON.stringify({
+  steps: [{ task: "do all parts sequentially", role: "medium", reason: "fallback", evidence: "all parts done" }],
+  swarm: { reason: "independent parts", synthesis: "merge reports", members: members.map(m => ({ task: m.task, role: "simple", evidence: `evidence ${m.task}`, writes: m.writes })) },
+});
+function enableSwarm(f: { bridge: DispatcherRuntime }, maxSize = 4) {
+  f.bridge.swarmPolicy = () => ({ enabled: true, maxSize });
+  f.bridge.swarmEligible = () => true;
+  f.bridge.swarmWorkspace = () => swarmRoot;
+}
+const swarmRoot = mkdtempSync(path.join(tmpdir(), "swarm-ws-"));
+
+test("swarm: disabled policy keeps the planner prompt byte-identical and never proposes", async t => {
+  assert.equal(planPrompt("x"), planPrompt("x", "", undefined));
+  assert.doesNotMatch(planPrompt("x"), /SWARM/);
+  assert.match(planPrompt("x", "", 3), /OPTIONAL SWARM PROPOSAL: Only if the task contains 2-3/);
+  const f = await setup(t, { plan: steps(["read", "simple"]) });
+  const task = await f.run("read");
+  assert.equal(task.status, "completed");
+  assert.equal(task.question, undefined);
+});
+
+test("swarm: proposal waits for the operator; Main/model answers are refused; ja runs members in parallel in ONE slot", async t => {
+  let entered = 0; let release!: () => void; const barrier = new Promise<void>(r => { release = r; });
+  let maxActive = 0;
+  const f = await setup(t, {
+    plan: swarmPlan([{ task: "part A", writes: ["a.txt"] }, { task: "part B", writes: ["b.txt"] }]),
+    worker: async prompt => {
+      if (++entered === 2) release();
+      await barrier; // both members must be running at the same time
+      return `${/YOUR PART \(m1\)/.test(prompt) ? "A done" : "B done"}\nSTEP-STATUS: complete`;
+    },
+    verdict: () => '{"state":"completed"}',
+  });
+  enableSwarm(f);
+  const task = await f.run("do A and B");
+  assert.equal(task.status, "paused");
+  assert.equal(task.question?.swarm, true);
+  assert.match(task.question!.text, /Schwarm-Vorschlag: 2 Agenten parallel/);
+  assert.match(task.question!.text, /\/swarm \S+ v1 ja \| nein/);
+  assert.equal(f.calls.worker.length, 0, "nothing runs before the operator decides");
+  await assert.rejects(f.dispatcher.answer("parent", task.id, task.question!.id, "ja"), /only by the operator/);
+  const probe = setInterval(() => { maxActive = Math.max(maxActive, f.dispatcher.workers.active); }, 1);
+  t.after(() => clearInterval(probe));
+  await f.dispatcher.answerSwarm("parent", task.id, "v1", "ja");
+  await f.dispatcher.waitForExecution(task.id);
+  while (f.store.list()[0]!.status !== "completed") { await f.dispatcher.kick(); await new Promise(r => setTimeout(r, 5)); }
+  clearInterval(probe);
+  const done = f.store.list()[0]!;
+  assert.equal(f.calls.worker.length, 2, "each member ran exactly once");
+  assert.ok(maxActive <= 1, "a swarm occupies exactly one dispatcher slot");
+  assert.match(done.result!, /Schwarm abgeschlossen \(2 parallele Mitglieder/);
+  assert.match(done.result!, /m1: unabhängig bestätigt[\s\S]*A done/);
+  assert.match(done.result!, /m2: unabhängig bestätigt[\s\S]*B done/);
+  assert.ok(f.calls.worker.every(c => c.model === "p/cheap"), "member role routes are exact");
+});
+
+test("swarm: nein runs the sequential fallback plan and never starts members", async t => {
+  const f = await setup(t, {
+    plan: swarmPlan([{ task: "part A", writes: [] }, { task: "part B", writes: [] }]),
+    worker: () => "all done\nSTEP-STATUS: complete",
+  });
+  enableSwarm(f);
+  const task = await f.run("do A and B");
+  await f.dispatcher.answerSwarm("parent", task.id, "v1", "nein");
+  await f.dispatcher.waitForExecution(task.id);
+  while (f.store.list()[0]!.status !== "completed") { await f.dispatcher.kick(); await new Promise(r => setTimeout(r, 5)); }
+  assert.equal(f.calls.worker.length, 1);
+  assert.match(f.calls.worker[0]!.prompt, /STEP 1\/1:\ndo all parts sequentially/);
+  const saved = state(f.store.list()[0]!.checkpoint);
+  assert.equal(saved.swarm, undefined);
+  assert.equal(saved.swarmRejected?.answer, "nein");
+});
+
+test("swarm: an operator correction re-plans (bounded) and asks again; nothing runs meanwhile", async t => {
+  let plans = 0;
+  const f = await setup(t, {
+    plan: () => (++plans === 1 ? swarmPlan([{ task: "part A", writes: [] }, { task: "part B", writes: [] }])
+      : swarmPlan([{ task: "part A", writes: [] }, { task: "part B", writes: [] }, { task: "part C", writes: [] }])),
+  });
+  enableSwarm(f);
+  const task = await f.run("do A, B and C");
+  await f.dispatcher.answerSwarm("parent", task.id, "v1", "Bitte C als eigenen Agenten");
+  await f.dispatcher.waitForExecution(task.id);
+  const asked = f.store.list()[0]!;
+  assert.equal(asked.status, "paused");
+  assert.match(asked.question!.text, /überarbeitet, Version 2\): 3 Agenten/);
+  assert.equal(f.calls.worker.length, 0);
+  assert.equal(plans, 2);
+  const saved = state(asked.checkpoint);
+  assert.equal(saved.swarm?.corrections, 1);
+  assert.equal(saved.swarm?.consumed.length, 1);
+  // A delayed answer to the superseded v1 must never accept the current v2 proposal.
+  await assert.rejects(f.dispatcher.answerSwarm("parent", task.id, "v1", "ja"), /refers to proposal v1; the current proposal is v2/);
+  assert.equal(f.store.list()[0]!.question?.answer, undefined);
+  assert.match(f.store.list()[0]!.question!.text, /\/swarm \S+ v2 ja/);
+});
+
+test("swarm: held, revoked or expired proposals are neither delivered nor answerable", async t => {
+  const f = await setup(t, { plan: swarmPlan([{ task: "part A", writes: [] }, { task: "part B", writes: [] }]) });
+  enableSwarm(f);
+  const task = await f.run("do A and B");
+  const row = f.store.list()[0]!;
+  const event = { id: row.question!.eventId! };
+  assert.equal(swarmDeliverable(row, event), true);
+  assert.equal(swarmDeliverable({ ...row, ownershipHold: { reason: "x" } as never }, event), false, "held");
+  assert.equal(swarmDeliverable({ ...row, dependency: { ...row.dependency, expiresAt: 1 } as never }, event, 2), false, "expired");
+  (f.store as unknown as { data: { executions: Array<{ dependency?: { expiresAt?: number } }> } }).data.executions[0]!.dependency = { ...(row.dependency ?? {}), expiresAt: Date.now() - 1 } as never;
+  await assert.rejects(f.dispatcher.answerSwarm("parent", task.id, "v1", "ja"), /no longer valid/);
+});
+
+test("swarm: restart after one settled member reconciles only the unfinished member, never reruns the settled one", async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "swarm-restart-"));
+  retainFixture(t, { home, stop: async () => {} });
+  const file = path.join(home, "executions.json");
+  const store = new ExecutionStore(file); await store.load();
+  const task = await store.submit("parent", "req", "do A and B", "sequential");
+  const running = await store.claim(task.id);
+  const proposal = JSON.parse(swarmPlan([{ task: "part A", writes: [] }, { task: "part B", writes: [] }]));
+  const persisted: SequentialState = { v: 1, planner: { requested: { model: "p/disp" } }, plan: proposal.steps, outcomes: [],
+    swarm: { v: 1, phase: "running", revision: 0, corrections: 0, consumed: ["q1"], decision: { answer: "ja", questionId: "q1", at: 1 },
+      reason: proposal.swarm.reason, synthesis: proposal.swarm.synthesis, token: running.token!, started: ["m1", "m2"],
+      members: proposal.swarm.members.map((m: object, i: number) => ({ id: `m${i + 1}`, ...m })),
+      results: { m1: { reply: "A settled\nSTEP-STATUS: complete", route: { model: "p/cheap" }, tools: 1, verdict: "completed" } } } };
+  await store.checkpoint(task.id, running.token!, JSON.stringify(persisted));
+  await store.intent(task.id, running.token!, `swarm:${task.id}:0`, "unsafe", { model: "p/disp" });
+  const env = await setup(t, { worker: prompt => `${prompt.includes("RECOVERY") ? "B reconciled" : "B fresh"}\nSTEP-STATUS: complete` }, { home, file, retainedTranscript: "m2 partial work" });
+  enableSwarm(env);
+  await env.dispatcher.start();
+  while (!["completed", "blocked"].includes(env.store.list()[0]!.status)) { await env.dispatcher.kick(); await new Promise(r => setTimeout(r, 10)); }
+  const done = env.store.list()[0]!;
+  assert.equal(done.status, "completed", JSON.stringify(done));
+  assert.equal(env.calls.worker.length, 1, "settled member m1 is never rerun");
+  assert.match(env.calls.worker[0]!.prompt, /YOUR PART \(m2\)/);
+  assert.match(env.calls.worker[0]!.prompt, /^RECOVERY/);
+  assert.match(done.result!, /A settled/);
+});
+
+test("swarm: restart without a retained member transcript reports a gap instead of blind replay", async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "swarm-noevidence-"));
+  retainFixture(t, { home, stop: async () => {} });
+  const file = path.join(home, "executions.json");
+  const store = new ExecutionStore(file); await store.load();
+  const task = await store.submit("parent", "req", "do A and B", "sequential");
+  const running = await store.claim(task.id);
+  const proposal = JSON.parse(swarmPlan([{ task: "part A", writes: [] }, { task: "part B", writes: [] }]));
+  await store.checkpoint(task.id, running.token!, JSON.stringify({ v: 1, planner: { requested: { model: "p/disp" } }, plan: proposal.steps, outcomes: [],
+    swarm: { v: 1, phase: "running", revision: 0, corrections: 0, consumed: ["q1"], decision: { answer: "ja", questionId: "q1", at: 1 },
+      reason: proposal.swarm.reason, synthesis: proposal.swarm.synthesis, token: running.token!, started: ["m1", "m2"],
+      members: proposal.swarm.members.map((m: object, i: number) => ({ id: `m${i + 1}`, ...m })) } }));
+  await store.intent(task.id, running.token!, `swarm:${task.id}:0`, "unsafe", { model: "p/disp" });
+  const env = await setup(t, {}, { home, file });
+  enableSwarm(env);
+  await env.dispatcher.start();
+  while (!["completed", "blocked"].includes(env.store.list()[0]!.status)) { await env.dispatcher.kick(); await new Promise(r => setTimeout(r, 10)); }
+  const done = env.store.list()[0]!;
+  assert.equal(env.calls.worker.length, 0, "started members without evidence are never blindly rerun");
+  assert.match(done.result!, /2 Lücke\(n\): m1, m2/);
+  assert.match(done.result!, /Effekte unbekannt, nicht wiederholt/);
+});
+
+test("swarm: a failed member is reported as a gap, never as completed", async t => {
+  const f = await setup(t, {
+    plan: swarmPlan([{ task: "part A", writes: [] }, { task: "part B", writes: [] }]),
+    worker: prompt => /YOUR PART \(m2\)/.test(prompt) ? "could not\nSTEP-STATUS: blocked: missing access" : "A done\nSTEP-STATUS: complete",
+    verdict: text => /part B/.test(text) && /could not/.test(text) ? '{"state":"blocked","next":"missing access"}' : '{"state":"completed"}',
+  });
+  enableSwarm(f);
+  const task = await f.run("do A and B");
+  await f.dispatcher.answerSwarm("parent", task.id, "v1", "ja");
+  await f.dispatcher.waitForExecution(task.id);
+  while (f.store.list()[0]!.status !== "completed") { await f.dispatcher.kick(); await new Promise(r => setTimeout(r, 5)); }
+  const result = f.store.list()[0]!.result!;
+  assert.match(result, /1 Lücke\(n\): m2/);
+  assert.match(result, /m2: LÜCKE \(blocked/);
+  assert.doesNotMatch(result, /m2: unabhängig bestätigt/);
+});
+
+test("swarm: strict schema rejects shared write targets, oversize swarms and unknown keys", () => {
+  assert.equal(parseSwarm({ reason: "r", synthesis: "s", members: [{ task: "a", role: "simple", evidence: "e", writes: ["x"] }, { task: "b", role: "simple", evidence: "e", writes: ["x"] }] }, 4), undefined);
+  const three = { reason: "r", synthesis: "s", members: ["a", "b", "c"].map(task => ({ task, role: "simple", evidence: "e", writes: [] })) };
+  assert.equal(parseSwarm(three, 2), undefined);
+  assert.equal(parseSwarm(three, 3)?.members.length, 3);
+  assert.equal(parseSwarm({ ...three, extra: 1 }, 3), undefined);
+  assert.equal(parseSwarm({ ...three, members: three.members.slice(0, 1) }, 3), undefined, "one member is not a swarm");
+  // An invalid swarm drops only the proposal, never the valid sequential plan.
+  const planned = parsePlanned(JSON.stringify({ steps: JSON.parse(steps(["x", "simple"])).steps, swarm: { bogus: true } }), 4);
+  assert.equal(planned?.steps.length, 1); assert.equal(planned?.swarm, undefined);
+  assert.equal(parsePlanned(JSON.stringify({ steps: JSON.parse(steps(["x", "simple"])).steps, swarm: three })), undefined, "disabled policy keeps the strict legacy schema");
+});
+
+test("swarm config: bounded by the subagent ceiling and requires the sequential planner", async () => {
+  const { dispatcherConfig } = await import("../src/dispatcher-config.js");
+  const base = { enabled: true, concurrentRequests: true, strategy: "sequential" };
+  assert.deepEqual(dispatcherConfig({ ...base, swarm: { enabled: true } as never }).swarm, { enabled: true, maxSize: 4 });
+  assert.throws(() => dispatcherConfig({ ...base, swarm: { enabled: true, maxSize: 5 } }), /maxSize/);
+  assert.throws(() => dispatcherConfig({ ...base, swarm: { enabled: true, maxSize: 1 } }), /maxSize/);
+  assert.throws(() => dispatcherConfig({ ...base, swarm: { enabled: true, mode: "auto" } as never }), /swarm/);
+  assert.throws(() => dispatcherConfig({ ...base, strategy: "direct", swarm: { enabled: true, maxSize: 2 } }), /sequential/);
+  assert.equal(dispatcherConfig({ ...base }).swarm, undefined);
+});
+
+test("swarm: the operator sees every member task, evidence and write target verbatim; undisplayable proposals are never offered", async t => {
+  const longTask = `part A ${"with a precise long instruction ".repeat(20)}END-OF-A`;
+  const writes = Array.from({ length: 12 }, (_, i) => `src/module-${i}/very/long/path/file-${i}.ts`);
+  const f = await setup(t, { plan: JSON.stringify({ steps: JSON.parse(steps(["all", "medium"])).steps,
+    swarm: { reason: "independent", synthesis: "merge", members: [
+      { task: longTask, role: "simple", evidence: "evidence A", writes },
+      { task: "part B", role: "simple", evidence: "evidence B", writes: [] }] } }) });
+  enableSwarm(f);
+  const task = await f.run("do A and B");
+  assert.equal(task.question?.swarm, true);
+  assert.ok(task.question!.text.includes(longTask), "full member task shown");
+  for (const target of writes) assert.ok(task.question!.text.includes(target), `write target ${target} shown`);
+  assert.match(task.question!.text, /Nachweis: evidence A/);
+  // A proposal that cannot be displayed in full is dropped; sequential plan runs, nothing asked.
+  const huge = Array.from({ length: 4 }, (_, i) => ({ task: `${i} ${"x".repeat(3500)}`, role: "simple", evidence: "e", writes: [] }));
+  const g = await setup(t, { plan: JSON.stringify({ steps: JSON.parse(steps(["all", "simple"])).steps, swarm: { reason: "r", synthesis: "s", members: huge } }) });
+  enableSwarm(g);
+  const plain = await g.run("huge");
+  assert.equal(plain.question, undefined);
+  assert.equal(plain.status, "completed");
+  assert.equal(state(plain.checkpoint).swarm, undefined);
+});
+
+test("swarm: write targets must be disjoint across aliases and parent/child paths", () => {
+  const member = (writes: string[]) => ({ task: "t", role: "simple", evidence: "e", writes });
+  const parse = (a: string[], b: string[]) => parseSwarm({ reason: "r", synthesis: "s", members: [member(a), member(b)] }, 4);
+  assert.ok(parse(["src/a.ts"], ["src/b.ts"]), "really disjoint targets pass");
+  assert.ok(parse(["src/ab.ts"], ["src/a"]), "segment boundary, not string prefix");
+  for (const [a, b] of [[["src/"], ["src/file.ts"]], [["src/a.ts"], ["./src/a.ts"]], [["src//a.ts"], ["src/a.ts"]], [["SRC/A.ts"], ["src/a.ts"]], [["docs/x/../a.md"], ["docs/a.md"]], [["src\\a.ts"], ["src/a.ts"]]])
+    assert.equal(parse(a, b), undefined, `${a} vs ${b} overlap`);
+  for (const bad of [["src/*.ts"], ["."], ["../outside"], ["/"]]) assert.equal(parse(bad, ["x"]), undefined, `${bad} is not a decidable target`);
+});
+
+test("swarm: only the current proposal event is delivered to the operator", () => {
+  const task = { status: "paused", question: { swarm: true as const, eventId: "e2" } };
+  assert.equal(swarmDeliverable(task, { id: "e2" }), true);
+  assert.equal(swarmDeliverable(task, { id: "e1" }), false, "superseded revision event never shown");
+  assert.equal(swarmDeliverable({ ...task, question: { ...task.question, answer: "ja" } }, { id: "e2" }), false);
+  assert.equal(swarmDeliverable({ ...task, parentStopped: true }, { id: "e2" }), false);
+  assert.equal(swarmDeliverable({ ...task, status: "running" }, { id: "e2" }), false);
+});
+
+test("swarm: real write targets are resolved on the filesystem (absolute/relative, symlink aliases, outside)", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "swarm-real-"));
+  mkdirSync(path.join(root, "src"));
+  symlinkSync(path.join(root, "src"), path.join(root, "alias"));
+  const m = (writes: string[]) => ({ writes });
+  const ok = (a: string[], b: string[], ws: string | undefined = root) => swarmWritesDisjoint(ws, { members: [m(a), m(b)] as never });
+  assert.equal(ok(["src/a.ts"], ["src/b.ts"]), true);
+  assert.equal(ok(["src/a.ts"], [path.join(realpathSync(root), "src/a.ts")]), false, "absolute and relative spelling");
+  assert.equal(ok(["src/a.ts"], ["alias/a.ts"]), false, "symlinked directory alias");
+  assert.equal(ok(["src"], ["alias/new/deep.ts"]), false, "parent vs not-yet-existing child through symlink");
+  assert.equal(ok(["/etc/passwd"], ["src/a.ts"]), false, "outside the workspace is undecidable");
+  assert.equal(ok(["."], ["src/a.ts"]), false, "workspace root is undecidable");
+  assert.equal(ok(["src/a.ts"], ["src/b.ts"], ""), false, "no workspace fails closed");
+  assert.equal(ok([], []), true, "read-only members");
+  assert.equal(ok(["alias/../src/a.ts"], ["src/b.ts"]), false, "parent segment after a symlink is undecidable");
+  assert.equal(ok([`${root}/alias/../x.ts`], ["src/b.ts"]), false, "absolute parent segment is undecidable");
+  symlinkSync(path.join(tmpdir(), `swarm-nowhere-${process.pid}-${Date.now()}`, "x"), path.join(root, "dangling"));
+  assert.equal(ok(["dangling"], ["src/a.ts"]), false, "dangling symlink to outside is undecidable");
+  assert.equal(ok(["dangling/child.ts"], ["src/a.ts"]), false, "path below a dangling symlink is undecidable");
+  symlinkSync(path.join(root, "loop"), path.join(root, "loop"));
+  assert.equal(ok(["loop/x"], ["src/a.ts"]), false, "symlink loop is undecidable");
+});
+
+test("swarm: a proposal whose members alias the same real file is never offered; the sequential plan runs", async t => {
+  const f = await setup(t, { plan: JSON.stringify({ steps: JSON.parse(steps(["all", "simple"])).steps,
+    swarm: { reason: "r", synthesis: "s", members: [
+      { task: "A", role: "simple", evidence: "e", writes: ["a.ts"] },
+      { task: "B", role: "simple", evidence: "e", writes: [path.join(realpathSync(swarmRoot), "a.ts")] }] } }) });
+  enableSwarm(f);
+  const task = await f.run("alias");
+  assert.equal(task.question, undefined, "no approval asked for overlapping writers");
+  assert.equal(state(task.checkpoint).swarm, undefined);
+  assert.equal(task.status, "completed");
+});
+
+test("swarm: write targets are re-resolved at acceptance; a symlink swapped in meanwhile blocks before any member starts", async t => {
+  const ws = mkdtempSync(path.join(tmpdir(), "swarm-swap-"));
+  mkdirSync(path.join(ws, "a")); mkdirSync(path.join(ws, "b"));
+  const f = await setup(t, { plan: swarmPlan([{ task: "part A", writes: ["a/x.ts"] }, { task: "part B", writes: ["b/x.ts"] }]),
+    worker: () => "done\nSTEP-STATUS: complete", verdict: () => '{"state":"completed"}' });
+  enableSwarm(f);
+  f.bridge.swarmWorkspace = () => ws;
+  const task = await f.run("do A and B");
+  assert.equal(task.question?.swarm, true, "disjoint at proposal time");
+  rmSync(path.join(ws, "b"), { recursive: true });
+  symlinkSync(path.join(ws, "a"), path.join(ws, "b")); // b now aliases a
+  await f.dispatcher.answerSwarm("parent", task.id, "v1", "ja");
+  await f.dispatcher.waitForExecution(task.id);
+  for (let i = 0; i < 50 && !["failed", "completed", "cancelled"].includes(f.store.list()[0]!.status); i++) { await f.dispatcher.kick(); await new Promise(r => setTimeout(r, 5)); }
+  const after = f.store.list()[0]!;
+  assert.equal(f.calls.worker.length, 0, "no member started on overlapping real targets");
+  assert.notEqual(after.status, "completed");
+  assert.equal(f.calls.worker.length, 0, "still no member after the dispatcher settled");
+});
+
+test("swarm: only an exact ja starts and only an exact nein rejects; everything else is a correction", () => {
+  for (const value of ["ja", "Ja", " JA "]) assert.equal(classifySwarmAnswer(value), "accept", value);
+  for (const value of ["nein", "Nein"]) assert.equal(classifySwarmAnswer(value), "reject", value);
+  for (const value of ["ja!", "ja.", "Nein.", "ok", "yes", "start", "los", "y", "j", "no", "n", "seriell", "ja, aber ohne Teil 2"]) assert.equal(classifySwarmAnswer(value), "correct", value);
+});
+
+test("swarm: hard links to one file are the same write target, also inside directory targets", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "swarm-hard-"));
+  mkdirSync(path.join(root, "a")); mkdirSync(path.join(root, "b"));
+  writeFileSync(path.join(root, "a", "File.ts"), "x");
+  linkSync(path.join(root, "a", "File.ts"), path.join(root, "b", "copy.ts"));
+  writeFileSync(path.join(root, "b", "other.ts"), "y");
+  const pair = (a: string[], b: string[]) => swarmWritesDisjoint(root, { members: [{ writes: a }, { writes: b }] as never });
+  assert.equal(pair(["a/File.ts"], ["b/copy.ts"]), false, "two paths, one inode");
+  assert.equal(pair(["a"], ["b/copy.ts"]), false, "directory target containing the linked file");
+  assert.equal(pair(["a/File.ts"], ["b/other.ts"]), false, "a hard-linked target is reachable under an unapproved name");
+  writeFileSync(path.join(root, "a", "plain.ts"), "p");
+  assert.equal(pair(["a/plain.ts"], ["b/other.ts"]), true, "different unlinked files stay disjoint");
+  symlinkSync(path.join(root, "a"), path.join(root, "b", "inner"));
+  assert.equal(pair(["b"], ["a/File.ts"]), false, "a symlink inside a writable directory is undecidable");
+});
+
+test("swarm: a member that reports blocked/progress is a gap even if the validator says completed", async t => {
+  const f = await setup(t, {
+    plan: swarmPlan([{ task: "part A", writes: [] }, { task: "part B", writes: [] }]),
+    worker: prompt => /YOUR PART \(m2\)/.test(prompt) ? "half\nSTEP-STATUS: progress: rest open" : "A done\nSTEP-STATUS: complete",
+    verdict: () => '{"state":"completed"}',
+  });
+  enableSwarm(f);
+  const task = await f.run("do A and B");
+  await f.dispatcher.answerSwarm("parent", task.id, "v1", "ja");
+  await f.dispatcher.waitForExecution(task.id);
+  while (f.store.list()[0]!.status !== "completed") { await f.dispatcher.kick(); await new Promise(r => setTimeout(r, 5)); }
+  const result = f.store.list()[0]!.result!;
+  assert.match(result, /m1: unabhängig bestätigt/);
+  assert.match(result, /1 Lücke\(n\): m2/);
+  assert.doesNotMatch(result, /m2: unabhängig bestätigt/);
+});
+
+test("swarm: each member is confined to its approved targets at the tool boundary, not only by prompt", async t => {
+  const ws = mkdtempSync(path.join(tmpdir(), "swarm-scope-"));
+  mkdirSync(path.join(ws, "a")); mkdirSync(path.join(ws, "b"));
+  const denials: Record<string, string[]> = {};
+  let bridge!: DispatcherRuntime;
+  const attempt = (key: string, tool: string, input?: unknown) => { try { bridge.guardTool(key, tool, input); return "allowed"; } catch (error) { return String((error as Error).message); } };
+  const f = await setup(t, {
+    plan: swarmPlan([{ task: "part A", writes: ["a"] }, { task: "part B", writes: [] }]),
+    worker: async (prompt, _model, key) => {
+      const own = /YOUR PART \((m\d)\)/.exec(prompt)![1]!;
+      denials[own] = [
+        attempt(key!, "read", { path: "b/x.ts" }),
+        attempt(key!, "write", { path: "a/new.ts" }),
+        attempt(key!, "edit", { path: path.join(realpathSync(ws), "a", "deep", "y.ts") }),
+        attempt(key!, "write", { path: "b/x.ts" }),
+        attempt(key!, "write", { path: "../escape.ts" }),
+        attempt(key!, "bash", { command: "echo > b/x.ts" }),
+        attempt(key!, "plugin_dispatch", {}),
+      ];
+      return `${own} done\nSTEP-STATUS: complete`;
+    },
+    verdict: () => '{"state":"completed"}',
+  });
+  bridge = f.bridge;
+  enableSwarm(f);
+  f.bridge.swarmWorkspace = () => ws;
+  const task = await f.run("do A and B");
+  await f.dispatcher.answerSwarm("parent", task.id, "v1", "ja");
+  await f.dispatcher.waitForExecution(task.id);
+  while (f.store.list()[0]!.status !== "completed") { await f.dispatcher.kick(); await new Promise(r => setTimeout(r, 5)); }
+  const [readB, writeOwn, editOwnAbs, writeOther, escape, shell, orchestrate] = denials.m1!;
+  assert.equal(readB, "allowed", "reading is shared");
+  assert.equal(writeOwn, "allowed");
+  assert.equal(editOwnAbs, "allowed", "absolute spelling inside own target");
+  assert.match(writeOther!, /not among this member's approved targets/);
+  assert.match(escape!, /outside the workspace or undecidable/);
+  assert.match(shell!, /"bash" is not available in a parallel swarm/);
+  assert.notEqual(orchestrate, "allowed");
+  assert.equal(denials.m2![0], "allowed");
+  assert.match(denials.m2![1]!, /read-only/, "writes: [] means read-only, enforced");
+  assert.equal(swarmToolDenial(ws, ["a"], "read", {}), undefined);
+  // Granting is exact: a differently cased path is not the approved target.
+  assert.match(String(swarmToolDenial(ws, ["a"], "write", { path: "A/file.ts" })), /not among this member's approved targets|undecidable/);
+  assert.equal(swarmToolDenial(ws, ["a"], "write", { path: "a/file.ts" }), undefined);
+  // The authorized string is exactly the executed one; reinterpretable spellings are refused.
+  assert.equal(swarmToolDenial(ws, ["a/file"], "write", { path: "a/file" }), undefined);
+  // An approved file hard-linked to an unapproved one is refused at the tool and the proposal.
+  writeFileSync(path.join(ws, "b", "foreign.ts"), "s");
+  linkSync(path.join(ws, "b", "foreign.ts"), path.join(ws, "a", "linked.ts"));
+  assert.match(String(swarmToolDenial(ws, ["a"], "edit", { path: "a/linked.ts" })), /hard-linked/);
+  assert.equal(swarmWritesDisjoint(ws, { members: [{ writes: ["a/linked.ts"] }, { writes: ["c"] }] as never }), false);
+  mkdirSync(path.join(ws, "a", "dir"));
+  assert.match(String(swarmToolDenial(ws, ["a"], "write", { path: "a/dir" })), /not a plain file/);
+  for (const tricky of ["a/file ", " a/file", "a/file\t", "a\\file", "a/fi\u202fle", "a/fi\u00a0le", "@a/file", "~/a/file", "a/e\u0301.ts"])
+    assert.match(String(swarmToolDenial(ws, ["a"], "write", { path: tricky })), /plain, explicit workspace path/, JSON.stringify(tricky));
+  // An ordinary (non-member) dispatch worker keeps its normal tools.
+  const plain = `dispatch:${task.id}:${f.store.list()[0]!.token ?? "t"}`;
+  assert.doesNotMatch(attempt(plain, "bash", { command: "true" }), /swarm/);
+});
+
+test("swarm: an ancestor swapped for a symlink after approval is refused at the final guard", () => {
+  const ws = mkdtempSync(path.join(tmpdir(), "swarm-final-"));
+  const outside = mkdtempSync(path.join(tmpdir(), "swarm-outside-"));
+  mkdirSync(path.join(ws, "a"));
+  assert.equal(swarmToolDenial(ws, ["a"], "write", { path: "a/x.ts" }), undefined);
+  rmSync(path.join(ws, "a"), { recursive: true });
+  symlinkSync(outside, path.join(ws, "a"));
+  assert.match(String(swarmToolDenial(ws, ["a"], "write", { path: "a/x.ts" })), /outside the workspace or undecidable|not among/);
+});
+
+test("swarm: the final guard re-checks authority and deadline, not only write scope", async t => {
+  const ws = mkdtempSync(path.join(tmpdir(), "swarm-auth-"));
+  mkdirSync(path.join(ws, "a"));
+  const seen: string[] = [];
+  let bridge!: DispatcherRuntime; let store!: { list(): Array<{ dependency?: { expiresAt?: number } }> };
+  const final = (key: string) => { try { bridge.guardSwarmScope(key, "write", { path: "a/x.ts" }); return "allowed"; } catch (error) { return String((error as Error).message); } };
+  const f = await setup(t, {
+    plan: swarmPlan([{ task: "part A", writes: ["a"] }, { task: "part B", writes: [] }]),
+    worker: async (prompt, _m, key) => {
+      if (/YOUR PART \(m1\)/.test(prompt)) {
+        seen.push(final(key!));
+        const row = (store as unknown as { data: { executions: Array<{ dependency?: { expiresAt?: number } }> } }).data.executions[0]!;
+        const saved = row.dependency; row.dependency = { ...(saved ?? {}), expiresAt: Date.now() - 1 } as never; // mandate expired during a pending approval
+        seen.push(final(key!));
+        row.dependency = saved;
+      }
+      return "done\nSTEP-STATUS: complete";
+    },
+    verdict: () => '{"state":"completed"}',
+  });
+  bridge = f.bridge; store = f.store as never;
+  enableSwarm(f); f.bridge.swarmWorkspace = () => ws;
+  const task = await f.run("A and B");
+  await f.dispatcher.answerSwarm("parent", task.id, "v1", "ja");
+  await f.dispatcher.waitForExecution(task.id);
+  for (let i = 0; i < 200 && f.store.list()[0]!.status !== "completed"; i++) { await f.dispatcher.kick(); await new Promise(r => setTimeout(r, 5)); }
+  assert.equal(seen[0], "allowed");
+  assert.match(seen[1]!, /deadline elapsed/);
+  // A non-running (held/stopped) execution is refused by the final guard too.
+  assert.notEqual(final(`dispatch:${task.id}:stale:swarm:m1`), "allowed");
+});

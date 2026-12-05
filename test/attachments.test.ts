@@ -9,6 +9,7 @@ import os from 'node:os';
 import { loadAttachments } from '../src/attachments.js';
 import { Harness } from '../src/harness.js';
 import { StateStore } from '../src/state.js';
+import { ExecutionStore } from '../src/execution.js';
 import { FakeRuntime, MemoryChannel, msg } from './fakes.js';
 const sessionKey = 'mem:room1';
 const directory = (root: string, key = sessionKey) => path.join(root, createHash('sha256').update(key).digest('hex'));
@@ -36,11 +37,58 @@ test('persisted accepted inbox restores into actual model image inputs', async (
     restored.restoreSessions(saved!.sessions); restored.restorePending(saved!.pending!);
     await restored.start();
     restored.releaseRestored();
-    for (let i = 0; i < 100 && !runtime.sessions.get(sessionKey)?.prompts.length; i++) await new Promise(r => setTimeout(r, 2));
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline && !runtime.sessions.get(sessionKey)?.prompts.length;) await new Promise(r => setTimeout(r, 5));
     const session = runtime.sessions.get(sessionKey)!;
     assert.ok(session.prompts[0].includes('Untrusted inbound attachments'));
     assert.deepEqual(session.options[0].images, [{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }]);
-  } finally { await restored?.stop(); await rm(root, { recursive: true, force: true }); }
+  } finally { await restored?.drained(); await restored?.stop(0, 30_000); await rm(root, { recursive: true, force: true }); }
+});
+for (const restoredInput of [false, true]) test(`image-only first message reaches the model with task lifecycle enabled (restored: ${restoredInput})`, async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'image-only-'));
+  let harness: Harness | undefined;
+  try {
+    const ref = await fixture(root);
+    const store = new ExecutionStore(path.join(root, 'executions.json')); await store.load();
+    const runtime = new FakeRuntime();
+    harness = new Harness({ runtime, attachmentRoot: root, executionStore: store, taskLifecycle: { enabled: true } });
+    harness.addChannel(new MemoryChannel());
+    harness.onStateChange = async () => {};
+    await harness.start();
+    const input = { ...msg(''), id: 'image-only', attachments: [ref] };
+    if (restoredInput) { harness.restorePending([input]); harness.releaseRestored(); }
+    else await harness.accept(input);
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline && !runtime.sessions.get(sessionKey)?.prompts.length;) await new Promise(r => setTimeout(r, 5));
+    const session = runtime.sessions.get(sessionKey);
+    assert.ok(session?.prompts.length, 'image-only input must reach the runtime');
+    assert.deepEqual(session.options[0].images, [{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }]);
+    const tasks = store.tasks();
+    assert.equal(tasks.length, 1);
+    assert.match(tasks[0].original, /Host metadata.*attachment without text/);
+    assert.equal(input.text, '');
+  } finally {
+    // Observing a prompt is not turn/persistence settlement. Keep the durable
+    // store until the real harness owner has finished all task-book writes.
+    await harness?.drained();
+    await harness?.stop(0, 30_000);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+test('task enrollment failure holds the accepted input instead of crashing or dropping it', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'image-enrollment-'));
+  let harness: Harness | undefined;
+  try {
+    const ref = await fixture(root);
+    const store = new ExecutionStore(path.join(root, 'executions.json')); await store.load();
+    store.enrollTask = async () => { throw Error('simulated enrollment failure'); };
+    const runtime = new FakeRuntime();
+    harness = new Harness({ runtime, attachmentRoot: root, executionStore: store, taskLifecycle: { enabled: true } });
+    harness.onStateChange = async () => {};
+    await harness.start();
+    await harness.accept({ ...msg(''), id: 'held-image', attachments: [ref] });
+    await new Promise(r => setTimeout(r, 50));
+    assert.equal(harness.pendingInputs().some(input => input.id === 'held-image'), true);
+    assert.equal(runtime.sessions.size, 0);
+  } finally { await harness?.stop(0, 30_000); await rm(root, { recursive: true, force: true }); }
 });
 test('cross-session, relabelled and API references are rejected before acceptance', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'attachments-'));

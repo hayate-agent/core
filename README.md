@@ -2,9 +2,10 @@
 
 <img src="docs/assets/hayate-agent.jpg" alt="Hayate Agent" width="640">
 
-**An AI agent for your terminal, browser and Matrix.** Work on code interactively, pick up
-conversations later, or run Hayate as an always-on assistant for scheduled tasks
-and longer projects.
+**An AI agent for your terminal, browser, Matrix and Slack.** Work on code
+interactively, pick up conversations later, or run Hayate as an always-on
+assistant for scheduled tasks and longer projects. Matrix is bundled; Slack,
+the WebUI and browser automation are optional, separately installed integrations.
 
 Hayate manages conversations, task queues, scheduling and message delivery. It
 uses [Pi](https://github.com/badlogic/pi-mono) as its current model and tool
@@ -48,6 +49,19 @@ Ask Hayate to inspect a project, explain code, make a change or run tests. Use
   agent's backend API.
 - **Connect through Matrix:** DMs and rooms, encrypted conversations, user
   allowlists, mention rules and tool-approval handling.
+- **Connect through Slack:** the optional [Socket Mode gateway](https://github.com/hayate-agent/plugins/blob/main/docs/slack-gateway.md)
+  supports DMs, mention-engaged channel threads, inbound files/images and outbound
+  messages/files. Install it separately with a Slack app and compatible Core;
+  it needs no public webhook endpoint.
+- **Automate a paired browser:** the [browser-bridge plugin](https://github.com/hayate-agent/plugins/blob/main/browser-bridge/README.md)
+  and [Browser Extension](https://github.com/hayate-agent/browser-extension)
+  let the agent open pages, inspect the DOM and interact with task-owned tabs,
+  including on another machine. Manual-install prerelease ZIPs are available;
+  this is not a signed browser-store release.
+- **Connect agents and PI hosts:** optional [AgentLink](https://github.com/hayate-agent/plugins/blob/main/docs/agent-link.md)
+  connects Hayate agents; the WebUI's [PI adapter](https://github.com/hayate-agent/webui/blob/main/docs/CENTRAL-PI.md)
+  pairs PI hosts over authenticated outbound connections while retaining PI's
+  own runtime and history.
 - **Integrate with applications:** an HTTP run API with streamed progress,
   optional MCP tools and trusted plugins for commands, channels and policies.
 - **Make it your own:** `SOUL.md` for identity, `VOICE.md` for tone and skills for
@@ -73,13 +87,15 @@ Follow the **[terminal, WebUI, Matrix and dispatcher setup guide](docs/gateways.
 | --- | --- |
 | Terminal | Run `hayate-agent`; use `/login`, `/model` and `/help` |
 | Standalone WebUI | Follow the [WebUI setup](https://github.com/hayate-agent/webui#readme); install its compatible backend separately |
-| Browser dashboard | Separate WebUI project; Plugins supplies the API-only dashboard gateway. Core does not package the retired frontend |
 | Matrix | Bundled plugin; inject `MATRIX_HOMESERVER`, bot credentials and sender/room policy |
+| Slack | Install the [Socket Mode gateway](https://github.com/hayate-agent/plugins/blob/main/docs/slack-gateway.md); provide app/bot tokens, select the module and configure conversation/access policy |
+| Browser automation | Install Plugins' `browser-bridge`, its authenticated HTTPS/WSS backend and the separate [extension](https://github.com/hayate-agent/browser-extension#readme); pair and approve the device |
+| AgentLink / PI hosts | Install the compatible backend/adapter and explicitly pair peers; see [AgentLink](https://github.com/hayate-agent/plugins/blob/main/docs/agent-link.md) and [central PI](https://github.com/hayate-agent/webui/blob/main/docs/CENTRAL-PI.md) |
 | Dispatcher | Optional; verify backend concurrency, then enable `dispatcher` and restart |
 | HTTP run API | Separately enabled with `API_SERVER_KEY` or a private loopback key file |
 
-The packaged legacy WebUI remains local-only; do not expose that listener to a
-network. The current [standalone WebUI](https://github.com/hayate-agent/webui#readme)
+Core does not package the retired WebUI frontend. Do not expose an old legacy
+listener to a network. The current [standalone WebUI](https://github.com/hayate-agent/webui#readme)
 is a separate frontend with explicit TLS/backend configuration; install its
 compatible authenticated backend from [Plugins](https://github.com/hayate-agent/plugins).
 It does not replace Core's runtime, history or access-control policy. Matrix encryption requires persistent device
@@ -128,10 +144,14 @@ confirmation. Plugins run as trusted process code, not inside a sandbox. Queue
 persistence does not make external side effects exactly-once: after an interrupted
 operation, reconcile its actual result before repeating it.
 
-Slack and Telegram adapters are not bundled with Core. Optional integrations are
-installed separately from [Plugins](https://github.com/hayate-agent/plugins).
-The [standalone WebUI](https://github.com/hayate-agent/webui) is likewise a separate
-project, not a built-in Core web server.
+The Slack gateway is implemented in [Plugins](https://github.com/hayate-agent/plugins/blob/main/docs/slack-gateway.md),
+not bundled or automatically enabled by Core. Its setup guide covers compatible
+host capabilities, module selection, credentials and access policy; Slack workspace
+administration does not grant Hayate operator rights. The
+[standalone WebUI](https://github.com/hayate-agent/webui) and
+[Browser Extension](https://github.com/hayate-agent/browser-extension) are likewise
+separate projects. Published source or a prerelease download does not prove that
+an integration is enabled in your installation.
 
 ## Documentation and related projects
 
@@ -145,6 +165,8 @@ project, not a built-in Core web server.
 - [Operations](docs/operations.md) — recovery, delivery and shutdown
 - [hayate-agent/plugins](https://github.com/hayate-agent/plugins) — plugin adapters and backend services
 - [hayate-agent/webui](https://github.com/hayate-agent/webui) — independent browser dashboard and presentation gateway
+- [Slack setup](https://github.com/hayate-agent/plugins/blob/main/docs/slack-gateway.md) — app manifest, module installation, DMs, threads and files
+- [hayate-agent/browser-extension](https://github.com/hayate-agent/browser-extension) — paired browser automation and manual-install prereleases
 - [hayate-agent/deployments](https://github.com/hayate-agent/deployments) — deployment examples
 
 ## Contributing

@@ -2,7 +2,7 @@ import { startupQualificationProgram } from "./startup-qualification.js";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, realpath, rename, stat, symlink, unlink, rm } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, rename, stat, symlink, unlink, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { restoreVerifiedMatrixAddon } from "./native-addon-cache.js";
@@ -20,14 +20,19 @@ export interface SoftwareUpdateConfig {
   checkEverySeconds?: number;
   sources?: Partial<Record<SoftwareComponent, SoftwareUpdateSource>>;
   variant?: VariantPolicy | null;
+  /** Argv (no shell) that restarts the separately supervised, activated agent WebUI after a new selection. */
+  webuiRestart?: string[];
 }
 export interface SoftwareUpdatePolicy {
   enabled: boolean; autoInstall: boolean; checkEverySeconds: number;
   sources: Record<SoftwareComponent, Required<SoftwareUpdateSource>>;
   variant?: VariantPolicy | null;
+  webuiRestart?: string[];
 }
 export function softwareUpdatePolicy(value: SoftwareUpdateConfig = {}): SoftwareUpdatePolicy {
-  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some(k => !["enabled", "autoInstall", "checkEverySeconds", "sources", "variant"].includes(k))) throw Error("Invalid softwareUpdates");
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some(k => !["enabled", "autoInstall", "checkEverySeconds", "sources", "variant", "webuiRestart"].includes(k))) throw Error("Invalid softwareUpdates");
+  if (value.webuiRestart !== undefined && (!Array.isArray(value.webuiRestart) || !value.webuiRestart.length || value.webuiRestart.length > 32 ||
+      value.webuiRestart.some(a => typeof a !== "string" || !a.length || a.length > 1000 || a.includes("\0")))) throw Error("softwareUpdates.webuiRestart must be a non-empty argv string array");
   for (const key of ["enabled", "autoInstall"] as const) if (value[key] !== undefined && typeof value[key] !== "boolean") throw Error(`softwareUpdates.${key} must be boolean`);
   const checkEverySeconds = value.checkEverySeconds ?? 3600;
   if (!Number.isSafeInteger(checkEverySeconds) || checkEverySeconds < 60 || checkEverySeconds > 604800) throw Error("softwareUpdates.checkEverySeconds must be 60..604800");
@@ -43,7 +48,25 @@ export function softwareUpdatePolicy(value: SoftwareUpdateConfig = {}): Software
     sources[component] = { repository: source.repository, branch };
   }
   return { enabled: value.enabled ?? true, autoInstall: value.autoInstall ?? true, checkEverySeconds, sources,
+    ...(value.webuiRestart ? { webuiRestart: [...value.webuiRestart] } : {}),
     ...(value.variant !== undefined ? { variant: value.variant === null ? null : variantPolicy(value.variant) } : {}) };
+}
+
+/** Explicit activation only (fail closed): a configured webui gateway module that is not disabled. Baseline-only WebUI is not enough. */
+export function webuiActivated(gatewayPlugins: Record<string, { module?: string; disabled?: boolean }> | undefined): boolean {
+  const override = gatewayPlugins?.webui;
+  return !override?.disabled && typeof override?.module === "string" && override.module.length > 0;
+}
+
+/** Reads the same local overlay the runtime SettingsService uses. A missing, unreadable or malformed file means not activated:
+ * the runtime falls back to installation defaults for such an overlay, so launcher startup must never fail on it. */
+export async function webuiActivatedFromHome(home: string): Promise<boolean> {
+  const { readFile } = await import("node:fs/promises");
+  const { parse } = await import("yaml");
+  let raw: unknown;
+  try { raw = parse(await readFile(path.join(home, "settings.local.yaml"), "utf8")); }
+  catch { return false; }
+  return webuiActivated((raw as { gatewayPlugins?: Record<string, { module?: string; disabled?: boolean }> } | null)?.gatewayPlugins);
 }
 
 export function containerRuntime(): boolean {
@@ -108,7 +131,8 @@ export class NativeSoftwareUpdates {
   private readonly abort = new AbortController();
   constructor(readonly home: string, readonly policy: SoftwareUpdatePolicy,
     private readonly notify: (event: "available" | "prepared", detail: string) => void,
-    private readonly runCommand: UpdateCommand = updateCommand, private readonly external = containerRuntime(), readonly baseline?: string) {
+    private readonly runCommand: UpdateCommand = updateCommand, private readonly external = containerRuntime(), readonly baseline?: string,
+    readonly webuiEnabled = false) {
     this.directory = path.join(home, "software-updates");
   }
   private command(command: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv): Promise<string> {
@@ -145,6 +169,8 @@ export class NativeSoftwareUpdates {
         this.status = { ...this.status, phase: "failed", detail: "Previous preparation interrupted; active selection unchanged; next check can prepare afresh", updatedAt: Date.now() };
       }
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.status = { ...this.status, phase: "failed", detail: "Preparation journal unconfirmed; active selection unchanged", updatedAt: Date.now() }; }
+    // After the journal is read: the pending (prepared) release must be known before anything is removed.
+    await this.prune();
   }
   start(): void {
     if (this.timer || this.stopped || this.external || !this.policy.enabled) return;
@@ -204,7 +230,7 @@ export class NativeSoftwareUpdates {
     // never waits for installation and cannot become its own admission blocker.
     try { await this.save({}); } catch (error) { this.busy = false; throw error; }
     if (this.stopped) { this.busy = false; return this.snapshot(); }
-    this.pending = this.run(install).finally(() => { this.busy = false; });
+    this.pending = this.run(install).finally(() => { this.busy = false; }).then(() => this.prune());
     void this.pending.catch(() => {});
     return this.snapshot();
   }
@@ -230,7 +256,7 @@ export class NativeSoftwareUpdates {
         const checkout = path.join(this.directory, `variant-${randomUUID()}`); await mkdir(checkout, { mode: 0o700 });
         try { variant = await resolveVariant(this.policy.variant, checkout, (cmd, args, cwd, env) => this.command(cmd, args, cwd, env)); }
         finally { await rm(checkout, { recursive: true, force: true }); }
-        if (variant.patches.some(p => p.component === "webui")) {
+        if (variant.patches.some(p => p.component === "webui") && !this.webuiEnabled) {
           stage = "WebUI variant requires its explicit frontend deployment owner";
           throw Error("WebUI variant is not activated by the native Core owner");
         }
@@ -306,6 +332,26 @@ export class NativeSoftwareUpdates {
       } catch (error) { if (variant || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
       const buildEnv = { HAYATE_PLUGIN_SOURCE: bundledPlugins,
         PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ""}` };
+      // The agent-link plugin ships its WebSocket runtime as a build artifact
+      // (vendor/websocket.mjs is git-ignored). Without it the relay client and
+      // dashboard live socket cannot load from the installed plugins tree, so
+      // agents would need a hand-built overlay. Build it here, like Core/WebUI.
+      component = "plugins"; stage = "plugin runtime preparation";
+      const linkDirectory = path.join(root, "plugins", "agent-link");
+      if (existsSync(path.join(linkDirectory, "package.json")) && existsSync(path.join(linkDirectory, "package-lock.json"))) {
+        await this.command("npm", ["ci", "--include=dev", "--ignore-scripts", "--no-audit", "--no-fund"], linkDirectory, buildEnv);
+        await this.command("npm", ["run", "build"], linkDirectory, buildEnv);
+        if (!existsSync(path.join(linkDirectory, "vendor/websocket.mjs"))) throw Error("agent-link WebSocket runtime was not built");
+      }
+      // The workspace plugin decodes uploaded images with sharp. Without it the plugin silently reports no image
+      // support and every browser upload is refused ("This agent does not yet support image uploads"), so install the
+      // pinned production dependencies and require the module to load before this tree can be selected.
+      stage = "workspace plugin dependencies";
+      const workspaceDirectory = path.join(root, "plugins", "workspace");
+      if (existsSync(path.join(workspaceDirectory, "package.json")) && existsSync(path.join(workspaceDirectory, "package-lock.json"))) {
+        await this.command("npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], workspaceDirectory, buildEnv);
+        await this.command(process.execPath, ["--input-type=module", "-e", "await import('sharp')"], workspaceDirectory, buildEnv);
+      }
       for (component of ["core", "webui"] as const) {
         stage = "dependency installation";
         const cwd = path.join(root, component);
@@ -428,6 +474,50 @@ export class NativeSoftwareUpdates {
     await this.publishCurrent(this.prepared);
     this.selection = this.prepared; this.prepared = undefined;
     await this.save({ phase: "activated", detail: "Old runtime exited; replacement installation selected", selection: this.selection, pendingSelection: undefined });
+    await this.restartWebui();
+    await this.prune();
+  }
+  /** Every activation leaves a complete source installation behind (~300 MB); nothing removed them, so a machine that
+   * updates hourly ran out of disk (Severus: 196 releases, 59 GB, disk 100 %, the update itself then failed with ENOSPC).
+   * Kept: the active release, the prepared one, and the two most recently written others as a way back. Everything else
+   * - older activations and the half-downloaded leftovers of failed preparations - goes. Never throws, never runs while
+   * a preparation is in progress (its directory has no prepared.json yet and is young). */
+  private async prune(keepSpare = 2): Promise<void> {
+    if (this.external || this.stopped || this.busy) return;
+    try {
+      const root = path.join(this.directory, "releases");
+      const protectedReleases = new Set([this.selection?.release, this.prepared?.release, this.status.pendingSelection?.release].filter((x): x is string => !!x));
+      const others: Array<{ name: string; time: number; prepared: boolean }> = [];
+      for (const name of await readdir(root)) {
+        if (!/^[0-9a-f-]{36}$/.test(name) || protectedReleases.has(name)) continue;
+        const info = await stat(path.join(root, name)).catch(() => undefined);
+        if (!info?.isDirectory()) continue;
+        const prepared = await stat(path.join(root, name, "prepared.json")).then(file => file.isFile(), () => false);
+        others.push({ name, time: info.mtimeMs, prepared });
+      }
+      const spare = new Set(others.filter(item => item.prepared).sort((a, b) => b.time - a.time).slice(0, keepSpare).map(item => item.name));
+      for (const item of others) {
+        if (spare.has(item.name) || this.busy || this.stopped) continue;
+        // Without prepared.json it is a download in progress or its leftover: only leftovers older than a day are removed.
+        if (!item.prepared && Date.now() - item.time < 86_400_000) continue;
+        await rm(path.join(root, item.name), { recursive: true, force: true }).catch(() => {});
+      }
+    } catch { /* cleanup is best effort; an update never fails because of it */ }
+  }
+  /** The activated agent WebUI follows the new selection via its operator-configured
+   * service manager. Disabled/unconfigured WebUI is never touched; a failure keeps
+   * the committed Core selection and is reported in status. */
+  private async restartWebui(): Promise<void> {
+    const argv = this.policy.webuiRestart;
+    if (!this.webuiEnabled || !argv || this.stopped) return;
+    const session = Object.fromEntries(["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]
+      .flatMap(name => process.env[name] ? [[name, process.env[name]!]] : []));
+    try {
+      await this.runCommand(argv[0]!, argv.slice(1), this.directory, session, AbortSignal.any([this.abort.signal, AbortSignal.timeout(60000)]));
+      await this.save({ detail: "Old runtime exited; replacement installation selected; activated WebUI restarted" });
+    } catch {
+      await this.save({ detail: "Old runtime exited; replacement installation selected; activated WebUI restart failed" });
+    }
   }
   entrypoint(original: string): string {
     return this.selection ? path.join(this.directory, "releases", this.selection.release, "core/dist/cli.js") : original;

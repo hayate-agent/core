@@ -50,12 +50,16 @@ export class FilesystemSessionProvider implements SessionProvider {
     await writeFileDurable(this.binding(key), JSON.stringify({ id }));
   }
   async create(key: string, format: string, entries: unknown[]): Promise<SessionRecord> {
+    // Capture JSON-compatible checkpoint values before filesystem suspension.
+    entries = JSON.parse(JSON.stringify(entries)) as unknown[];
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     const record: SessionRecord = { id: randomUUID(), key, title: "New conversation", format, entries, updated: new Date().toISOString(), revision: 0 };
     await writeFileDurable(this.file(record.id), JSON.stringify(record));
     return record;
   }
   save(record: SessionRecord, expectedRevision: number): Promise<SessionRecord> {
+    // The checkpoint belongs to this call, not to later caller mutations while queued.
+    record = structuredClone(record);
     const task = this.writing.catch(() => {}).then(async () => {
       const current = await this.load(record.id);
       if (current.revision !== expectedRevision || current.key !== record.key) throw new Error("Session revision conflict");
@@ -71,7 +75,11 @@ export class FilesystemSessionProvider implements SessionProvider {
     try { files = await readdir(this.root); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return []; throw e; }
     const records: SessionSummary[] = [];
     for (const file of files.filter((f) => /^[a-f0-9-]{36}\.json$/.test(f))) {
-      const { entries: _, ...record } = await this.load(file.slice(0, -5));
+      let loaded: SessionRecord;
+      // One unreadable foreign/damaged file must not hide every other conversation's sessions.
+      try { loaded = await this.load(file.slice(0, -5)); }
+      catch (e) { if (e instanceof SyntaxError) continue; throw e; }
+      const { entries: _, ...record } = loaded;
       if (record.key === key) records.push(record);
     }
     return records.sort((a, b) => b.updated.localeCompare(a.updated)).slice(offset, offset + Math.min(100, Math.max(1, limit)));

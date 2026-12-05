@@ -1,8 +1,11 @@
 import { validateHashtagConfig, type HashtagConfig } from "./hashtag-config.js";
+import { RETIRED_SESSION_SCOPE } from "./task-lifecycle.js";
 import { validateLanguagePolicy } from "./language.js";
 import { validateLocalModelScheduling, type LocalModelScheduling } from "./local-model-admission.js";
 import { readFile } from "node:fs/promises";
 import { agentHome, configurationFile } from "./product-paths.js";
+import { validateConfigOverlayPolicy } from "./config-overlays.js";
+import { validateComponentPolicy } from "./components.js";
 import path from "node:path";
 import { parse } from "yaml";
 import { validateGatewayConfig, type GatewayConfig } from "./gateway-settings.js";
@@ -50,6 +53,11 @@ export interface HarnessConfig {
   tools?: string[];
   /** Trusted local ESM plugin paths, relative to Harness home or absolute. */
   plugins?: string[];
+  /** Installation-owned: top-level keys of plugin configuration files (in home) that a superadmin may
+   * release for agent overlays (/config-overlay). Absent: nothing is overlayable. Read at startup. */
+  configOverlays?: import("./config-overlays.js").ConfigOverlayPolicy;
+  /** Operator-installed plugin components (`/component`, superadmin). Default enabled, official sources. */
+  components?: import("./components.js").ComponentPolicy;
   /** Models that accept reasoning_effort "none" for thinking "off" turns; merged with HAYATE_AGENT_REASONING_EFFORT_NONE_MODELS at the runtime call site. */
   reasoningEffortNoneModels?: string[];
   /** Trusted tool-only ESM modules with explicit generation replacement. */
@@ -63,11 +71,11 @@ export interface HarnessConfig {
   protectedContent?: import("./protected-content.js").ProtectedContentConfig;
   skillUpdateSource?: import("./skill-updates.js").SkillUpdateSource;
   /** Trusted plugin binding; reference only, never inline credentials. */
-  typeSafeDecisions?: import("./builtin-plugins/typesafe-api-plugin.js").TypeSafeAPIConfig;
+  typeSafeDecisions?: import("./builtin-plugins/typesafe-api-plugin.js").TypeSafeAPIConfig & { minConfidence?: number };
   /** Infrastructure-owned semantic continuation grants, keyed by exact conversation. */
   completionCheck?: { provider?: string | false; authorizations?: Record<string, import("./completion-check.js").CompletionAuthorization>; timeoutMs?: number };
   /** No invented default inactivity period; explicit operator policy only. */
-  taskLifecycle?: { inactivityMs?: number };
+  taskLifecycle?: { inactivityMs?: number; retiredSessions?: string[] };
   /** Explicit installation review selections, before normalization adds defaults. */
   reviewOverrides?: { model?: string; thinking?: string };
   modelRoles?: ModelRoles;
@@ -112,6 +120,8 @@ export interface HarnessConfig {
     busyMode: "queue" | "steer" | "interrupt";
     /** On SIGTERM / restart: wait this long for in-flight turns, then abort (Hermes restart_drain_timeout). */
     drainSeconds: number;
+    /** Release the live runtime of a conversation idle this long (ms, 0 = never; default 30 min). */
+    idleSessionReleaseMs?: number;
   };
   /** Total checkpoint/stop deadline shared by all owners, including cleanup. */
   lifecycle?: { restartTimeoutSeconds: number; agentRestart?: boolean };
@@ -119,12 +129,20 @@ export interface HarnessConfig {
   softwareUpdates?: SoftwareUpdateConfig;
   /** Container memory guard: kill the largest child above this % of the cgroup limit; 0 = off. */
   memoryGuard: { percent: number };
+  /** Rule precedence over SOUL.md/VOICE.md: "off" (persona wins, default), "operator" (operator rules win),
+   * "superadmin" (only superadmin-level rules win; without configured superadmin authentication every operator holds it). */
+  rules?: { soulPrecedence: import("./operator-rules.js").SoulPrecedence };
   /** Senders allowed to run privileged commands (/approve, /pause, /restart, /yolo ...). Empty = everyone. */
   admins: string[];
   /** Who may /approve, /deny (and react on Matrix). Empty: MATRIX_APPROVAL_APPROVERS, else admins. */
   approvers: string[];
   /** Home address for cron output and notices (/sethome). */
   home_address?: { channel: string; target: string };
+}
+
+function systemTimezone(): string {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return zone && zone !== "Etc/Unknown" ? zone : "UTC";
 }
 
 export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessConfig {
@@ -147,12 +165,19 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
   if (overrides.reportProcessing !== undefined && (typeof overrides.reportProcessing !== "string" || !/^[a-z][a-z0-9_-]*$/.test(overrides.reportProcessing))) throw Error("Invalid reportProcessing");
   if (overrides.autoReloadToolPlugins !== undefined && typeof overrides.autoReloadToolPlugins !== "boolean") throw Error("autoReloadToolPlugins must be a boolean");
   if (overrides.taskLifecycle?.inactivityMs !== undefined && (!Number.isSafeInteger(overrides.taskLifecycle.inactivityMs) || overrides.taskLifecycle.inactivityMs < 60000)) throw Error("taskLifecycle.inactivityMs must be an integer >= 60000");
+  if (overrides.taskLifecycle?.retiredSessions !== undefined && (!Array.isArray(overrides.taskLifecycle.retiredSessions) || overrides.taskLifecycle.retiredSessions.length > 64 ||
+      overrides.taskLifecycle.retiredSessions.some(scope => typeof scope !== "string" || !RETIRED_SESSION_SCOPE.test(scope))))
+    throw Error("taskLifecycle.retiredSessions must be up to 64 exact conversation scopes like 'api:paperclip' (channel:name)");
   if (overrides.completionCheck?.provider !== undefined && overrides.completionCheck.provider !== false &&
       (typeof overrides.completionCheck.provider !== "string" || !/^[a-z][a-z0-9-]{0,79}$/.test(overrides.completionCheck.provider))) throw Error("Invalid completionCheck.provider");
   if (overrides.completionCheck?.timeoutMs !== undefined && (!Number.isSafeInteger(overrides.completionCheck.timeoutMs) ||
       overrides.completionCheck.timeoutMs < 1000 || overrides.completionCheck.timeoutMs > 120000)) throw Error("completionCheck.timeoutMs must be between 1000 and 120000 milliseconds");
+  if (overrides.typeSafeDecisions?.minConfidence !== undefined && (typeof overrides.typeSafeDecisions.minConfidence !== "number" ||
+      !Number.isFinite(overrides.typeSafeDecisions.minConfidence) || overrides.typeSafeDecisions.minConfidence < 0.5 || overrides.typeSafeDecisions.minConfidence > 0.9)) throw Error("typeSafeDecisions.minConfidence must be between 0.5 and 0.9");
   if (overrides.modelRoles !== undefined) validateModelRoles(overrides.modelRoles);
   validateHashtagConfig(overrides.hashtag);
+  validateConfigOverlayPolicy(overrides.configOverlays);
+  validateComponentPolicy(overrides.components);
   dispatcherConfig(overrides.dispatcher);
   validateWasmTools(overrides.wasmTools ?? []);
   if (overrides.mcp !== undefined && (overrides.mcp === null || typeof overrides.mcp !== "object" || typeof overrides.mcp.enabled !== "boolean")) {
@@ -165,12 +190,17 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
     throw new Error("loop.tickMs must be an integer between 1 and 2147483647 milliseconds");
   }
   if (!Number.isFinite(loop.drainSeconds) || loop.drainSeconds < 0 || loop.drainSeconds > 3600) throw Error("loop.drainSeconds must be between 0 and 3600");
+  if (loop.idleSessionReleaseMs !== undefined && (!Number.isSafeInteger(loop.idleSessionReleaseMs) || loop.idleSessionReleaseMs !== 0 && loop.idleSessionReleaseMs < 60_000))
+    throw Error("loop.idleSessionReleaseMs must be 0 (never) or an integer >= 60000");
   softwareUpdatePolicy(overrides.softwareUpdates);
   if (overrides.lifecycle !== undefined && (!overrides.lifecycle || typeof overrides.lifecycle !== "object" || Array.isArray(overrides.lifecycle) ||
       Object.keys(overrides.lifecycle).some(key => !["restartTimeoutSeconds", "agentRestart"].includes(key)) ||
       (overrides.lifecycle.agentRestart !== undefined && typeof overrides.lifecycle.agentRestart !== "boolean"))) throw Error("Invalid lifecycle configuration");
   const lifecycle = { restartTimeoutSeconds: 60, agentRestart: false, ...overrides.lifecycle };
   if (!Number.isInteger(lifecycle.restartTimeoutSeconds) || lifecycle.restartTimeoutSeconds < 1 || lifecycle.restartTimeoutSeconds > 3600) throw Error("lifecycle.restartTimeoutSeconds must be an integer between 1 and 3600");
+  if (overrides.rules !== undefined && (!overrides.rules || typeof overrides.rules !== "object" || Array.isArray(overrides.rules) ||
+      Object.keys(overrides.rules).some(key => key !== "soulPrecedence") || !["off", "operator", "superadmin"].includes(overrides.rules.soulPrecedence)))
+    throw Error('rules.soulPrecedence must be "off", "operator" or "superadmin"');
   reviewConfig(overrides.review); // validate before startup
   if (overrides.reviewEngine !== undefined && (typeof overrides.reviewEngine !== "string" || !overrides.reviewEngine.trim() || overrides.reviewEngine.length > 2000)) throw Error("Invalid reviewEngine");
   if (overrides.contextStrategy !== undefined && (typeof overrides.contextStrategy !== "string" || !overrides.contextStrategy.trim() || overrides.contextStrategy.length > 2000)) throw Error("Invalid contextStrategy");
@@ -189,10 +219,10 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
   const home = agentHome(overrides.home);
   return {
     activity: overrides.activity,
-    agent: overrides.agent ?? process.env.HAYATE_AGENT_AGENT ?? "agent",
+    agent: overrides.agent ?? (process.env.HAYATE_AGENT_AGENT?.trim() ? process.env.HAYATE_AGENT_AGENT : "agent"),
     home,
     cwd: overrides.cwd ?? process.cwd(),
-    timezone: overrides.timezone ?? process.env.TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+    timezone: overrides.timezone ?? (process.env.TZ?.trim() ? process.env.TZ : systemTimezone()),
     model: overrides.model,
     thinking: overrides.thinking,
     localModelScheduling: overrides.localModelScheduling,
@@ -203,6 +233,7 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
     completionStrategy: overrides.completionStrategy,
     nightlyStrategy: overrides.nightlyStrategy,
     plugins: overrides.plugins ?? [],
+    configOverlays: overrides.configOverlays ?? {},
     reasoningEffortNoneModels: overrides.reasoningEffortNoneModels ?? [],
     reloadableToolPlugins: overrides.reloadableToolPlugins ?? [],
     autoReloadToolPlugins: overrides.autoReloadToolPlugins ?? false,
@@ -240,6 +271,7 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
     cron: { jobsFile: path.join(home, "cron", "jobs.yaml"), ...overrides.cron },
     loop,
     lifecycle,
+    rules: { soulPrecedence: overrides.rules?.soulPrecedence ?? "off" },
     softwareUpdates: softwareUpdatePolicy(overrides.softwareUpdates),
     memoryGuard: { percent: 90, ...overrides.memoryGuard },
     memory: memoryConfig(overrides.memory),
