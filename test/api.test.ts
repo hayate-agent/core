@@ -53,7 +53,7 @@ test("API model lookup reserves admission before a run record exists", async () 
   } finally { release(); await submitting; await close(); }
 });
 
-async function setup(answer?: (t: string, k: string) => string, extra: { maxSseBufferBytes?: number } = {}) {
+async function setup(answer?: (t: string, k: string) => string, extra: { maxSseBufferBytes?: number; retiredSession?: (key: string) => string | undefined } = {}) {
   const runtime = new FakeRuntime(answer);
   const harness = new Harness({ runtime, tickMs: 60_000, busyMode: "queue", log: () => {} });
   const dir = await mkdtemp(path.join(tmpdir(), "api-"));
@@ -512,4 +512,22 @@ test("models: a bare id resolves to its unique provider/model; provider must mat
   } finally {
     await close();
   }
+});
+
+test("runs for an operator-retired conversation scope are refused at ingress (410), others are accepted", async () => {
+  const { retiredSessionMatch } = await import("../src/task-lifecycle.js");
+  const { runtime, runs, call, close } = await setup(undefined, { retiredSession: key => retiredSessionMatch(key, ["api:paperclip"]) });
+  let created = 0; const create = runs.create.bind(runs); runs.create = (f) => { created++; return create(f); };
+  try {
+    const refused = await call("POST", "/v1/runs", { input: "issue work", session_id: "paperclip:company:c1:agent:a1:issue:i1" });
+    assert.equal(refused.status, 410);
+    assert.equal((await refused.json() as { error: { code: string } }).error.code, "conversation_retired");
+    const viaHeader = await call("POST", "/v1/runs", { input: "issue work" }, { "X-Hermes-Session-Key": "paperclip" });
+    assert.equal(viaHeader.status, 410);
+    assert.equal(created, 0, "no run record for a refused run");
+    const accepted = await call("POST", "/v1/runs", { input: "hello", session_id: "paperclipper" });
+    assert.equal(accepted.status, 202);
+    assert.equal(created, 1);
+    void runtime;
+  } finally { await close(); }
 });

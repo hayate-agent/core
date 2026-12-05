@@ -84,7 +84,9 @@ export function main(args, cwd = root) {
   // Keep every selected test and its process isolation, but execute files serially
   // with small Node/libuv/esbuild pools (not larger host resource limits).
   const run = spawnSync(process.execPath, ['--v8-pool-size=1', '--import', 'tsx', '--test', '--test-concurrency=1', ...result.tests], {
-    cwd, stdio: 'inherit', env: { ...process.env, UV_THREADPOOL_SIZE: '1', GOMAXPROCS: '1' },
+    // Targeted validation is part of the default class: heavy() tests stay skipped
+    // even if the caller's environment carries HAYATE_TEST_CLASS (npm run test:heavy).
+    cwd, stdio: 'inherit', env: { ...process.env, HAYATE_TEST_CLASS: '', UV_THREADPOOL_SIZE: '1', GOMAXPROCS: '1' },
   });
   if (run.error) throw run.error;
   return run.status ?? 1;

@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {test} from 'node:test';
+import { heavy } from './heavy.js';
 import {mkdirSync,writeFileSync,mkdtempSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 // The builtin forwarding wrapper stays in an ordinary, isolated Node process.
-test('scheduler timeout terminates a direct script that ignores SIGTERM', async()=>{
+test('scheduler timeout terminates a direct script that ignores SIGTERM', heavy(), async()=>{
  let stdout='',stderr='';const dir=mkdtempSync(path.join(os.tmpdir(),'scheduler-timeout-'));const t0=Date.now();
  try{
   ({stdout,stderr}=await promisify(execFile)(process.execPath,['--import','tsx','test/fixtures/scheduler-deadline-probe.ts'],{
@@ -36,7 +37,7 @@ test('scheduler timeout terminates a direct script that ignores SIGTERM', async(
  assert.equal(result.signal,'SIGKILL');
 });
 
-test('SIGTERM after readiness is received and ignored, then the deadline escalates to SIGKILL', async()=>{
+test('SIGTERM after readiness is received and ignored, then the deadline escalates to SIGKILL', heavy(), async()=>{
  const dir=mkdtempSync(path.join(os.tmpdir(),'scheduler-timeout-'));
  let stdout='',stderr='';
  try{

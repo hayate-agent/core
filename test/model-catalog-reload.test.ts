@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -7,7 +8,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 // Real SDK sessions and model catalog; only auth/generation are replaced.
-test("explicit model reload refreshes same-ID protocol in existing sessions without losing selection/history", async () => {
+test("explicit model reload refreshes same-ID protocol in existing sessions without losing selection/history", heavy(), async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "catalog-reload-"));
   try {
     const code = `

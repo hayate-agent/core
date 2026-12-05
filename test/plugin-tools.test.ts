@@ -5,9 +5,10 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 
 const exec = promisify(execFile);
-test("real PI adapter exposes plugin tools, executes them and respects empty tool selection", async () => {
+test("real PI adapter exposes plugin tools, executes them and respects empty tool selection", heavy(), async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "harness-tools-"));
   try {
     const code = `

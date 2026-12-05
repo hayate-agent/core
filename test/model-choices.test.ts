@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -7,7 +8,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 // A model picker (WebUI chat header) needs the usable models with the reasoning levels EACH supports. Real SDK catalog; only auth is replaced.
-test("modelChoices lists every usable model with exactly the reasoning levels it supports", async () => {
+test("modelChoices lists every usable model with exactly the reasoning levels it supports", heavy(), async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "model-choices-"));
   try {
     const code = `

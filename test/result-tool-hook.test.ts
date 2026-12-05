@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-for (const explicit of [false, true]) test(`real PI hook: result -> derived dispatcher task -> ${explicit ? "explicit" : "automatic"} continuation and completion`, async () => {
+for (const explicit of [false, true]) test(`real PI hook: result -> derived dispatcher task -> ${explicit ? "explicit" : "automatic"} continuation and completion`, heavy(), async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "result-hook-"));
   try {
     const code = `

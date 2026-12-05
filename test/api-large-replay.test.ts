@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { ApiChannel } from "../src/api/server.js";
 import { RunRegistry, type RunEvent } from "../src/api/runs.js";
 
 for (const count of [0, 1, 2000, 150000]) {
-  test(`authenticated SSE preserves ${count} retained replay events`, { timeout: 60000 }, async () => {
+  test(`authenticated SSE preserves ${count} retained replay events`, count > 2000 ? heavy({ timeout: 60000 }) : { timeout: 60000 }, async () => {
     const runs = new RunRegistry("/unused/synthetic-replay.json");
     const run = runs.create({ session_key: "synthetic-replay" });
     const replay = Array.from({ length: count }, (_, i) => ({ seq: i, data: { event: "probe" } }) as RunEvent);

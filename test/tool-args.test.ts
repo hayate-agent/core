@@ -5,6 +5,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { prepareStructuredToolArgs } from "../src/tool-args.js";
 
 const exec = promisify(execFile);
@@ -54,7 +55,7 @@ test("prepareStructuredToolArgs parses whole-arguments strings and passes throug
   assert.strictEqual(prepareStructuredToolArgs({ type: "object" }, real), real);
 });
 
-test("real PI adapter attaches the prepare hook to plugin tools and prepared args reach execute", async () => {
+test("real PI adapter attaches the prepare hook to plugin tools and prepared args reach execute", heavy(), async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "harness-tool-args-"));
   try {
     const code = `
