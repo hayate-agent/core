@@ -74,6 +74,7 @@ export async function compactTaskReport(directory: string, text: string): Promis
 export function sliceKeepingReceipts(text: string, limit: number): string {
   if (text.length <= limit) return text;
   let head = text.slice(0, limit);
+  if (!text.includes("```improvement-experiment")) return head;
   const fences = [...text.matchAll(RECEIPT_FENCE)];
   const lost = fences.filter(m => m.index! + m[0].length > limit);
   if (!lost.length) return head;
