@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { mkdtemp, mkdir, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { test, mock } from "node:test";
+import { mkdtemp, mkdir, readdir, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { NativeSoftwareUpdates, softwareUpdatePolicy, updateCommand, type UpdateCommand } from "../src/software-updates.js";
 import { defaultConfig } from "../src/config.js";
 
 const revisions = { core: "a".repeat(40), plugins: "b".repeat(40), webui: "c".repeat(40) };
-async function fixture(options: { vendored?: boolean; tags?: string; history?: string; metadataFailure?: boolean; webuiRestart?: string[]; webuiEnabled?: boolean; noAgentLink?: boolean; linkBuildFails?: boolean; noLock?: boolean; noWorkspace?: boolean; sharpMissing?: boolean; noWorkspaceLock?: boolean } = {}) {
+async function fixture(options: { vendored?: boolean; tags?: string; history?: string; metadataFailure?: boolean; webuiRestart?: string[]; webuiEnabled?: boolean; mismatchedPairLock?: boolean; noAgentLink?: boolean; linkBuildFails?: boolean; noLock?: boolean; noWorkspace?: boolean; sharpMissing?: boolean; noWorkspaceLock?: boolean } = {}) {
   const home = await mkdtemp(path.join(os.tmpdir(), "hy-update-"));
   const events: string[] = [], commands: Array<{ command: string; args: string[]; cwd: string; env?: NodeJS.ProcessEnv }> = [];
   let fail = "";
@@ -37,6 +37,8 @@ async function fixture(options: { vendored?: boolean; tags?: string; history?: s
         await writeFile(path.join(cwd, "workspace/package.json"), '{"dependencies":{"sharp":"0.35.5"}}');
         if (!options.noWorkspaceLock) await writeFile(path.join(cwd, "workspace/package-lock.json"), "{}");
       }
+      if (component === "core" && options.webuiEnabled)
+        await writeFile(path.join(cwd, "plugins.lock.json"), JSON.stringify({ revision: options.mismatchedPairLock ? "d".repeat(40) : revisions.plugins, files: {} }));
       if (component === "core" && options.vendored) {
         await mkdir(path.join(cwd, "vendor/plugins"), { recursive: true });
         await mkdir(path.join(cwd, "vendor/plugin-assets", "f".repeat(40)), { recursive: true });
@@ -56,7 +58,15 @@ async function fixture(options: { vendored?: boolean; tags?: string; history?: s
     }
     return "";
   };
-  const policy = softwareUpdatePolicy(options.webuiRestart ? { webuiRestart: options.webuiRestart } : {});
+  const pairPolicy = options.webuiEnabled ? {
+    pairQualification: { api: "https://forge.example/api/v1/repos/harness/webui", publisher: "harness-promotion" },
+    sources: Object.fromEntries(["core", "plugins", "webui"].map(repo => [repo, { repository: `https://forge.example/harness/${repo}.git` }])),
+  } : {};
+  const proof = options.webuiEnabled ? mock.method(globalThis, "fetch", async () => Response.json([{
+    context: "hayate-pair-v1/plugins-" + revisions.plugins, status: "success", creator: { login: "harness-promotion" },
+    target_url: "https://forge.example/harness/overlays/actions/runs/123",
+  }])) : undefined;
+  const policy = softwareUpdatePolicy({ ...pairPolicy, ...(options.webuiRestart ? { webuiRestart: options.webuiRestart } : {}) });
   const owner = new NativeSoftwareUpdates(home, policy, (event, detail) => events.push(event + ":" + detail), command, false, undefined, options.webuiEnabled ?? false);
   await owner.open();
   const settled = async (expected: string = "prepared") => {
@@ -67,8 +77,159 @@ async function fixture(options: { vendored?: boolean; tags?: string; history?: s
     }
     throw Error("preparation did not settle");
   };
-  return { home, owner, events, commands, command, settled, fail: (value: string) => { fail = value; }, advanceCore: () => { heads.core = "d".repeat(40); }, cleanup: async () => { await owner.close(); await rm(home, { recursive: true, force: true }); } };
+  return { home, owner, events, commands, command, settled, fail: (value: string) => { fail = value; }, advanceCore: () => { heads.core = "d".repeat(40); }, cleanup: async () => { await owner.close(); proof?.mock.restore(); await rm(home, { recursive: true, force: true }); } };
 }
+
+test("activated WebUI refuses an unqualified pair before build and rechecks before activation", async () => {
+  const f = await fixture({ webuiEnabled: true });
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => Response.json([]);
+    await f.owner.request("update");
+    const failed = await f.settled();
+    assert.equal(failed.phase, "failed");
+    assert.match(failed.detail, /exact pair CI qualification/);
+    assert.ok(!f.events.some(event => event.startsWith("prepared:")));
+    assert.ok(!f.commands.some(c => c.command === "npm"));
+    globalThis.fetch = originalFetch;
+    await f.owner.request("update");
+    assert.equal((await f.settled()).phase, "prepared");
+    globalThis.fetch = async () => Response.json([]);
+    await f.owner.afterExit();
+    assert.equal(f.owner.snapshot().phase, "failed");
+    assert.match(f.owner.snapshot().detail, /last-good installation retained/);
+    await assert.rejects(readFile(path.join(f.home, "software-updates/selected.json")), /ENOENT/);
+  } finally { globalThis.fetch = originalFetch; await f.cleanup(); }
+});
+
+test("pair approval cannot qualify a different locked or vendored Plugins payload", async () => {
+  for (const options of [{ mismatchedPairLock: true }, { vendored: true }]) {
+    const f = await fixture({ webuiEnabled: true, ...options });
+    try {
+      await f.owner.request("update");
+      assert.equal((await f.settled()).phase, "failed");
+      assert.match(f.owner.snapshot().detail, /exact pair CI qualification/);
+      assert.ok(!f.commands.some(c => c.command === "npm"));
+      await assert.rejects(readFile(path.join(f.home, "software-updates/selected.json")), /ENOENT/);
+    } finally { await f.cleanup(); }
+  }
+});
+
+test("unenrolled authority blocks WebUI updates with an explicit, non-secret reason", async () => {
+  const f = await fixture({ webuiEnabled: true });
+  try {
+    const bare = new NativeSoftwareUpdates(f.home, softwareUpdatePolicy({ sources: f.owner.policy.sources }), () => {}, f.command, false, undefined, true);
+    await bare.open();
+    await bare.request("update");
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline && bare.snapshot().phase !== "failed";) await new Promise(r => setTimeout(r, 5));
+    assert.equal(bare.snapshot().phase, "failed");
+    assert.match(bare.snapshot().detail, /authority is not enrolled \(pairQualification\)/);
+    assert.ok(!f.commands.some(c => c.command === "npm"));
+    await bare.close();
+  } finally { await f.cleanup(); }
+});
+
+test("disabling WebUI next to an invalid unrelated setting is unknown, because the runtime keeps its last active settings", async () => {
+  const { webuiActivation } = await import("../src/software-updates.js");
+  const home = await mkdtemp(path.join(os.tmpdir(), "webui-invalid-neighbour-"));
+  try {
+    const local = path.join(home, "settings.local.yaml");
+    await writeFile(local, "gatewayPlugins:\n  webui:\n    module: file:///x/webui.js\n");
+    assert.equal(await webuiActivation(home), "active");
+    await writeFile(local, "gatewayPlugins:\n  webui:\n    module: file:///x/webui.js\n    disabled: true\nmcp:\n  enabled: not-a-boolean\n");
+    assert.equal(await webuiActivation(home), "unknown", "valid disable + invalid unrelated key is not trusted");
+    await writeFile(local, "gatewayPlugins:\n  webui:\n    module: file:///x/webui.js\n    disabled: true\n");
+    assert.equal(await webuiActivation(home), "inactive", "a fully valid disable is honoured");
+    await writeFile(path.join(home, "hayate-agent.yaml"), "loop: [broken\n");
+    assert.equal(await webuiActivation(home), "unknown", "unreadable installation configuration is unknown");
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+test("qualification is re-evaluated against a fresh WebUI observation at every check", async () => {
+  const f = await fixture({ webuiEnabled: false });
+  try {
+    let disk: "active" | "inactive" | "unknown" = "inactive";
+    const owner = new NativeSoftwareUpdates(f.home, softwareUpdatePolicy({ sources: f.owner.policy.sources }), () => {}, f.command, false, undefined, false, "inactive", async () => disk);
+    const required = () => (owner as unknown as { pairQualificationRequired(): Promise<boolean> }).pairQualificationRequired();
+    assert.equal(await required(), false, "held inactive and fresh inactive: not required");
+    disk = "active"; assert.equal(await required(), true, "WebUI enabled after the owner was created (race): required");
+    disk = "unknown"; assert.equal(await required(), true, "unreadable now: required");
+    disk = "inactive"; assert.equal(await required(), false, "certainly inactive again");
+  } finally { await f.cleanup(); }
+});
+
+test("an owner created while WebUI was inactive still requires qualification after a live enable and a pending on-disk disable", async () => {
+  const { RunningWebui } = await import("../src/launcher.js");
+  const f = await fixture({ webuiEnabled: false });
+  try {
+    let disk: "active" | "inactive" | "unknown" = "inactive";
+    const running = new RunningWebui(async () => disk);
+    running.begin(); running.report(false);
+    const owner = new NativeSoftwareUpdates(f.home, softwareUpdatePolicy({ sources: f.owner.policy.sources }), () => {}, f.command, false, undefined, false, await running.current(), () => running.current());
+    const required = () => (owner as unknown as { pairQualificationRequired(): Promise<boolean> }).pairQualificationRequired();
+    assert.equal(await required(), false, "WebUI certainly inactive");
+    running.report(true); disk = "active";                 // enabled live; the owner object itself is NOT recreated
+    assert.equal(await required(), true);
+    disk = "inactive";                                     // disabled on disk, live deactivation still pending
+    assert.equal(await required(), true, "stale owner snapshot cannot skip qualification before the child reports deactivation");
+    running.report(false);                                 // deactivation completed
+    assert.equal(await required(), false);
+  } finally { await f.cleanup(); }
+});
+
+test("an unreadable overlay never turns a running WebUI into 'no qualification needed'", async () => {
+  const f = await fixture({ webuiEnabled: false });
+  try {
+    await mkdir(path.join(f.home, "settings.d"));
+    await writeFile(path.join(f.home, "settings.d/10-webui.yaml"), "gatewayPlugins:\n  webui:\n    module: file:///x/webui.js\n");
+    // WebUI was active; the overlay then becomes invalid, which the runtime survives by keeping its last active settings.
+    await writeFile(path.join(f.home, "settings.d/20-broken.yaml"), "gatewayPlugins: [unterminated\n  : :\n");
+    const bare = new NativeSoftwareUpdates(f.home, softwareUpdatePolicy({ sources: f.owner.policy.sources }), () => {}, f.command, false, undefined, false);
+    await bare.open();
+    await bare.request("update");
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline && bare.snapshot().phase !== "failed";) await new Promise(r => setTimeout(r, 5));
+    assert.equal(bare.snapshot().phase, "failed", "uncertain WebUI state fails closed");
+    assert.match(bare.snapshot().detail, /authority is not enrolled|exact pair/);
+    assert.ok(!f.commands.some(c => c.command === "npm"), "nothing was built");
+    await bare.close();
+  } finally { await f.cleanup(); }
+});
+
+test("qualified last-good boots offline and survives revocation at replacement activation", async () => {
+  const f = await fixture({ webuiEnabled: true });
+  const qualifiedFetch = globalThis.fetch;
+  try {
+    await f.owner.request("update");
+    assert.equal((await f.settled()).phase, "prepared");
+    await f.owner.afterExit();
+    const entry = f.owner.entrypoint("bootstrap");
+    const selected = await readFile(path.join(f.home, "software-updates/selected.json"), "utf8");
+    f.advanceCore();
+    await f.owner.request("update");
+    assert.equal((await f.settled()).phase, "prepared");
+    globalThis.fetch = async () => { throw Error("authority offline"); };
+    await f.owner.afterExit();
+    assert.equal(f.owner.entrypoint("bootstrap"), entry);
+    assert.equal(await readFile(path.join(f.home, "software-updates/selected.json"), "utf8"), selected);
+    const restarted = new NativeSoftwareUpdates(f.home, f.owner.policy, () => {}, f.command, false, undefined, true);
+    try { await restarted.open(); assert.equal(restarted.entrypoint("bootstrap"), entry); }
+    finally { await restarted.close(); }
+  } finally { globalThis.fetch = qualifiedFetch; await f.cleanup(); }
+});
+
+test("explicit install revalidates staged WebUI evidence before requesting restart", async () => {
+  const f = await fixture({ webuiEnabled: true });
+  const qualifiedFetch = globalThis.fetch;
+  try {
+    await f.owner.request("check");
+    assert.equal((await f.settled()).phase, "prepared");
+    globalThis.fetch = async () => Response.json([]);
+    await assert.rejects(f.owner.request("install"), /not qualified/);
+    assert.ok(!f.events.some(event => event.startsWith("prepared:")));
+    await f.owner.afterExit();
+    await assert.rejects(readFile(path.join(f.home, "software-updates/selected.json")), /ENOENT/);
+  } finally { globalThis.fetch = qualifiedFetch; await f.cleanup(); }
+});
 
 test("update command preserves large tag listings and fails rather than silently truncating", async () => {
   const result = await updateCommand(process.execPath, ["-e", "process.stdout.write('x'.repeat(30000))"], process.cwd());
@@ -304,6 +465,38 @@ test("WebUI activation is explicit and fail-closed: enabled module activates, di
     await rm(path.join(home, "settings.local.yaml"));
     await mkdir(path.join(home, "settings.local.yaml"));
     assert.equal(await webuiActivatedFromHome(home), false, "unreadable overlay is not activation and does not throw");
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+test("WebUI activation sees the same layers as the runtime: settings.d enables, merges per field, and invalid layers do not", async () => {
+  const { webuiActivatedFromHome, webuiActivation } = await import("../src/software-updates.js");
+  const home = await mkdtemp(path.join(os.tmpdir(), "webui-layers-"));
+  try {
+    const local = path.join(home, "settings.local.yaml"), dir = path.join(home, "settings.d");
+    await mkdir(dir);
+    assert.equal(await webuiActivatedFromHome(home), false, "empty layers");
+    await writeFile(path.join(dir, "10-webui.yaml"), "gatewayPlugins:\n  webui:\n    module: file:///x/webui.js\n");
+    assert.equal(await webuiActivatedFromHome(home), true, "WebUI enabled only through a drop-in");
+    await writeFile(path.join(dir, "20-off.yml"), "gatewayPlugins:\n  webui:\n    disabled: true\n");
+    assert.equal(await webuiActivatedFromHome(home), false, "a later drop-in disables a field set earlier");
+    await writeFile(path.join(dir, "30-on.yaml"), "gatewayPlugins:\n  webui:\n    disabled: false\n");
+    assert.equal(await webuiActivatedFromHome(home), true, "name order decides, like the runtime");
+    await writeFile(local, "gatewayPlugins:\n  webui:\n    module: file:///x/webui.js\n    disabled: true\n");
+    await rm(path.join(dir, "20-off.yml")); await rm(path.join(dir, "30-on.yaml")); await rm(path.join(dir, "10-webui.yaml"));
+    assert.equal(await webuiActivatedFromHome(home), false, "local layer alone, disabled");
+    await writeFile(path.join(dir, "50-enable.yaml"), "gatewayPlugins:\n  webui:\n    disabled: false\n");
+    assert.equal(await webuiActivatedFromHome(home), true, "drop-in re-enables a module configured in the local file");
+    await writeFile(path.join(dir, "60-bad.yaml"), "gatewayPlugins: [unterminated\n  : :\n");
+    assert.equal(await webuiActivatedFromHome(home), false, "an invalid layer invalidates the overlay, as in the runtime");
+    await rm(dir, { recursive: true });
+    await symlink(home, dir);
+    assert.equal(await webuiActivatedFromHome(home), false, "symlinked settings.d is refused like the runtime");
+    assert.equal(await webuiActivation(home), "unknown", "uncertain layers are unknown, never inactive");
+    await rm(dir, { force: true }); await mkdir(dir);
+    await writeFile(path.join(dir, "10.yaml"), "gatewayPlugins: [unterminated\n  : :\n");
+    assert.equal(await webuiActivation(home), "unknown");
+    await rm(dir, { recursive: true }); await rm(local, { force: true });
+    assert.equal(await webuiActivation(home), "inactive", "certainly absent");
   } finally { await rm(home, { recursive: true, force: true }); }
 });
 

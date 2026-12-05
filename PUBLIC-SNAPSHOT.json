@@ -1,5 +1,5 @@
 {
-  "contentDigest": "3de5ebc7087b9c4edc03d32699550d46c13926069f077b944bf0219e9c719392",
+  "contentDigest": "fca8f7ea765b0902d879f2275f7915f817bf49d0f99027506cf63e24fbdf901e",
   "files": [
     {
       "mode": "100644",
@@ -99,7 +99,7 @@
     {
       "mode": "100644",
       "path": "docs/configuration.md",
-      "sha256": "4fc7cab5b634f4437e7622a7a48e417ef6bb94e51006697a6b53cd96c68f0525"
+      "sha256": "f475aa736dc34fb545e39b32093a397812231a73c7364723b86a85d937c2d0ec"
     },
     {
       "mode": "100644",
@@ -334,7 +334,7 @@
     {
       "mode": "100644",
       "path": "docs/native-lifecycle.md",
-      "sha256": "e465047f20641ba07b4d46e476408ea7da2abf9717b3e45a687111e0766f0e17"
+      "sha256": "f582352a93f88fb82e14f0261025e28a47bf08202ebf090077eaf3b8e80aa2c1"
     },
     {
       "mode": "100644",
@@ -769,7 +769,7 @@
     {
       "mode": "100644",
       "path": "src/cli.ts",
-      "sha256": "52fff0c6de4d366d089d7430dec19e06615801ad1f9b030bdfbc23ded796cb8d"
+      "sha256": "4fcbc3b5febbd19df8f53af96411be95b67f289f6c8c4127003a57f1a0bb36ce"
     },
     {
       "mode": "100644",
@@ -829,7 +829,7 @@
     {
       "mode": "100644",
       "path": "src/config.ts",
-      "sha256": "5e9b3f2a0079c60a24a75fd5c1b8830d6d69108cfd3423426c646ac2bacc27ea"
+      "sha256": "22302a0ba22a96a46d4615178f30f66e57ac5a686496f3f38984e9ee2147ebe1"
     },
     {
       "mode": "100644",
@@ -989,7 +989,7 @@
     {
       "mode": "100644",
       "path": "src/gateway-manager.ts",
-      "sha256": "4c37d553441f3447e8b49ca3475683f0f6a7a060a3195454ff835fe8a6f50c6f"
+      "sha256": "a78ec0a9e8638a660d3dfeb1480ce27fccf0e5b7eb02c4e9e11e648d0c5a7cdb"
     },
     {
       "mode": "100644",
@@ -1069,7 +1069,7 @@
     {
       "mode": "100644",
       "path": "src/launcher.ts",
-      "sha256": "54abe0dfc4f70a80957aa27833780f26053da339506c0afade26d712cade04aa"
+      "sha256": "e37171d5ff183d1f9a20f0cd5bf55604bc91cc270f446756e8e98d15b4c940d7"
     },
     {
       "mode": "100644",
@@ -1168,6 +1168,11 @@
     },
     {
       "mode": "100644",
+      "path": "src/model-retry.ts",
+      "sha256": "7c1a4f92a38cc656732365af2fe4dfa4e3106dbcb2a92b06c32f6c93b137d0e1"
+    },
+    {
+      "mode": "100644",
       "path": "src/model-roles.ts",
       "sha256": "6cae42505f71b8e65f70770f0d1197860a7768cd7567b9b48a8b2df793f5e7c0"
     },
@@ -1255,6 +1260,11 @@
       "mode": "100644",
       "path": "src/outbound-files.ts",
       "sha256": "5a1e7cc0ce04f3ee390abd4695c87efd6fa9d374a6eac9108d46753b286d3d26"
+    },
+    {
+      "mode": "100644",
+      "path": "src/pair-qualification.ts",
+      "sha256": "ba9b31b069d4c24c103212cc4f3688c0d883eb68380632507d863e313c0ea874"
     },
     {
       "mode": "100644",
@@ -1414,7 +1424,7 @@
     {
       "mode": "100644",
       "path": "src/runtime/pi.ts",
-      "sha256": "a021100876e416db5669b9b85a70b45a4e4318445b363acb99933321e598d3a7"
+      "sha256": "b804faeae661483f1b51df37cb6048ec424439ff8dd0909224f4be6a8b95e885"
     },
     {
       "mode": "100644",
@@ -1474,7 +1484,7 @@
     {
       "mode": "100644",
       "path": "src/settings.ts",
-      "sha256": "89a47368a78e8b3607934c9110a0e832b9b94de2bf16f2b66c91162e653da5b2"
+      "sha256": "75050f7491a34bbda3b71b26797c1e9b568de10c39139fafdb180b4f4215acf7"
     },
     {
       "mode": "100644",
@@ -1514,7 +1524,7 @@
     {
       "mode": "100644",
       "path": "src/software-updates.ts",
-      "sha256": "1060f96e47d0caed90a44e9b66802b99ea549e6531bc3502012326a37fa247cc"
+      "sha256": "e3689589f9658a138a54a8ba6848f9a060d27c7426f64154dbacdd1952fe9d6e"
     },
     {
       "mode": "100644",
@@ -2794,7 +2804,7 @@
     {
       "mode": "100644",
       "path": "test/gateway-manager.test.ts",
-      "sha256": "4df85a19d2a3bd7211e30714b806a79ce4f434f6e8216f7817123489f11b8389"
+      "sha256": "b7ef9e17b93a851485d93c92c34a04dd3ef0fed2149fc560a64a13c5068b204b"
     },
     {
       "mode": "100644",
@@ -2854,7 +2864,7 @@
     {
       "mode": "100644",
       "path": "test/hashtag-consolidation.test.ts",
-      "sha256": "d620616de263707f79d5a2f6fed0d52b068d09c17801adcd2758f485978b99d1"
+      "sha256": "e8e01ebd878b740a5ba9a22858ec354ee784cd1be4cd4f0ae5d443c3d4f3eed5"
     },
     {
       "mode": "100644",
@@ -3433,6 +3443,11 @@
     },
     {
       "mode": "100644",
+      "path": "test/model-retry.test.ts",
+      "sha256": "665e2c9905fd5ffbf03da6a7ee8c71675b93fe1d7ef1aefb60f4962ec2f27c14"
+    },
+    {
+      "mode": "100644",
       "path": "test/model-roles.test.ts",
       "sha256": "4115422fde10692ce309aafc6fe1bc02276ae35579577fda15762846d0bad0a6"
     },
@@ -3715,6 +3730,11 @@
       "mode": "100644",
       "path": "test/owner-cron-control.test.ts",
       "sha256": "b7cc7d4d45e7818264143d3f7a6985272e0a5e9fcf333899c137282b9b10b07c"
+    },
+    {
+      "mode": "100644",
+      "path": "test/pair-qualification.test.ts",
+      "sha256": "c9c86e3d8e5df31d772442cdf2bc04694e8bfa62361199d08520d73b97189bd9"
     },
     {
       "mode": "100644",
@@ -4419,7 +4439,7 @@
     {
       "mode": "100644",
       "path": "test/software-updates.test.ts",
-      "sha256": "a79083909784977f1b256c17e09f88a2e54c6af4743d55f863209df75dcbc980"
+      "sha256": "e954008e392caa417a397afe2ba368c8999d3da554711050b1785a620e1dcc7b"
     },
     {
       "mode": "100644",
@@ -5210,5 +5230,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "c219b958de7608aa3209677ee56d6281b933f487",
   "schema": 1,
-  "sourceSHA": "7c9f1ea73647d3ff0b0b64785ecbaf10245abbb1"
+  "sourceSHA": "3d5b0afcbfe6ff0cdf02b1d5665e7460b2719ecc"
 }

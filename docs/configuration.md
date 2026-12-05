@@ -140,6 +140,28 @@ memoryGuard:
   percent: 90  # 0 disables; use a meaningful threshold below 100
 ```
 
+### Upstream model errors (`modelRetry`)
+
+Transient provider failures (HTTP 503/502/504/429-style overload, connection resets,
+timeouts) are retried by the agent with exponential backoff before a turn is reported as
+failed. Quota, billing and credential errors are never retried. Defaults:
+
+```yaml
+modelRetry:
+  maxRetries: 6        # 0 disables; at most 20
+  baseDelayMs: 3000    # first retry after 3s, then 6s, 12s, 24s, 48s
+  maxDelayMs: 60000    # cap per wait (so about 2.5 minutes in total by default)
+```
+
+The policy is applied in memory to every Hayate session and never written to PI's settings
+files. Retries are abortable (`/stop`, shutdown). A standalone Pi agent uses the same
+schedule through `retry.maxRetries`, `retry.baseDelayMs` and `retry.maxAgentDelayMs` in
+`~/.pi/agent/settings.json`; Pi's own default is only 3 tries at 2s/4s/8s. This schedule is
+fixed exponential backoff without jitter; a provider's `Retry-After` header is honored only
+by Pi's separate provider-level retry (`retry.provider.maxRetries`, default 0), which this
+setting does not enable. After the budget is exhausted the failure surfaces as before and
+the Hayate inbox keeps the turn for the normal tick-based retry.
+
 SOUL.md, VOICE.md and optional personalities belong in the harness home. These
 files describe identity and tone, not secrets. Every session also receives a generic
 Harness foundation: product identity, runtime distinction, task context and truthful
