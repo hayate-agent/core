@@ -1,4 +1,5 @@
 import test from "node:test";
+import { heavy } from "./heavy.js";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
@@ -6,7 +7,7 @@ import os from "node:os";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-test("real PI concurrent bash/plugin tools and persona use the bound context, not process cwd", async () => {
+test("real PI concurrent bash/plugin tools and persona use the bound context, not process cwd", heavy(), async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "hy-workspace-sdk-"));
   try {
     const code = `

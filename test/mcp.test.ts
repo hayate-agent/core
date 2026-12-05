@@ -5,10 +5,11 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 
 const exec = promisify(execFile);
 
-test("MCP stdio discovery is opt-in and closes its server on session shutdown", async () => {
+test("MCP stdio discovery is opt-in and closes its server on session shutdown", heavy(), async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "harness-mcp-"));
   try {
     const server = path.join(dir, "server.mjs");

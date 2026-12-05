@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { ExecutionStore } from "../src/execution.js";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { spawn } from "node:child_process";
 import { mkdtemp, writeFile, access, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-for (const entry of ["dist/cli.js", "dist/launcher.js"]) test(`${entry}: real startup readiness does not wait for external retained-task judgments`, { timeout: 45000 }, async () => {
+for (const entry of ["dist/cli.js", "dist/launcher.js"]) test(`${entry}: real startup readiness does not wait for external retained-task judgments`, heavy({ timeout: 45000 }), async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "hy-startup-judge-"));
   const marker = path.join(home, "assessment-entered");
   await writeFile(path.join(home, "slow-provider.mjs"), `import{writeFile}from'node:fs/promises';export default{apiVersion:1,activate(api){api.registerValidatorProvider({apiVersion:1,name:'slow-fixture',version:1,requiresModel:false,async assess(request){await writeFile(${JSON.stringify(marker)},'entered');return new Promise(resolve=>request.signal.addEventListener('abort',()=>resolve(undefined),{once:true}));}});}};`);

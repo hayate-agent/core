@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
@@ -541,7 +542,7 @@ test("an unverifiable record is never treated as absent by state changes", async
   await writeFile(record, good);
 });
 
-test("an unsupported directory fsync refuses the install instead of reporting durability", async t => {
+test("an unsupported directory fsync refuses the install instead of reporting durability", heavy(), async t => {
   const body = await archive(t);
   const home = await mkdtemp(path.join(os.tmpdir(), "components-")); t.after(() => rm(home, { recursive: true, force: true }));
   const file = path.join(home, "..", `${path.basename(home)}.tgz`); await writeFile(file, body); t.after(() => rm(file, { force: true }));
@@ -666,7 +667,7 @@ test("an uncertain removal is made durable before a retry withdraws; a failed st
   assert.equal((overlays as unknown as { forcedSuspended: boolean }).forcedSuspended, true);
 });
 
-test("real CLI: a component that breaks a later startup stage is never confirmed", { timeout: 60000 }, async t => {
+test("real CLI: a component that breaks a later startup stage is never confirmed", heavy({ timeout: 60000 }), async t => {
   // The outbound plugin activates fine but registers a channel whose start fails (a later stage).
   const body = await archive(t, { "agent-link/outbound.mjs": `export default { apiVersion: 1, async activate(api) {
     api.registerChannel({ name: 'broken-link', async start() { throw Error('component channel start failed'); }, async send() {}, async stop() {} });

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -64,7 +65,7 @@ test("classification never reads arbitrary error properties or exposes messages"
   assert.doesNotMatch(toolGuardDenialReason(known), /secret|review/i);
 });
 
-test("PI tool-call guard denials stop approval and actual tool execution with sanitized reasons", async () => {
+test("PI tool-call guard denials stop approval and actual tool execution with sanitized reasons", heavy(), async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "tool-guard-runtime-"));
   try {
     const code = `

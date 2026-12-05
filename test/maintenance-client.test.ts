@@ -1,4 +1,5 @@
 import test from "node:test";
+import { heavy } from "./heavy.js";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -53,7 +54,7 @@ test("admit loads bounded file payload and sends exactly one explicit mutation",
 });
 
 
-test("fragmented cancel receipt and real CLI bypass invalid agent home", async () => {
+test("fragmented cancel receipt and real CLI bypass invalid agent home", heavy(), async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "maintenance-cli-")), endpoint = path.join(root, "socket");
   let rejected = false;
   const server = createServer(socket => { socket.on("error", () => {}); socket.once("data", () => {

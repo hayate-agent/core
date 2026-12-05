@@ -32,6 +32,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node scripts/test.mjs",
     "test:targeted": "node scripts/test-targeted.mjs",
+    "test:heavy": "npm run build && node scripts/test.mjs --heavy",
     "start": "node --import tsx src/cli.ts run"
   },
   "dependencies": {

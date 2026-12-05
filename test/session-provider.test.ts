@@ -3,6 +3,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { FilesystemSessionProvider } from "../src/sessions.js";
@@ -51,7 +52,7 @@ test("filesystem provider rejects a binding to another conversation without losi
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test("real PI runtime stores history externally, resumes exact sessions and imports legacy history", async () => {
+test("real PI runtime stores history externally, resumes exact sessions and imports legacy history", heavy(), async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "session-runtime-"));
   try {
     const code = `
