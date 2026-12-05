@@ -47,6 +47,19 @@ The lock is acquired on an inherited descriptor before the worker is executed.
 For each local vertical slice, run the relevant tests and `npm run typecheck`;
 a full suite is not required after every edit.
 
+### Heavy test class
+
+Tests that start a separate Hayate/SDK runtime process (`tsx` or the built
+`dist/cli.js`/`dist/launcher.js`), restart real CLIs across process boundaries, or
+push bulk volumes (for example 150000 SSE events or 16 MiB task requests) are
+marked with `heavy()` from `test/heavy.ts`. They are skipped by `npm test`,
+`test:targeted`, the operator validation and PR CI, because they saturate CPUs and
+make unrelated changes fail under load. Run them explicitly and serially with
+`npm run test:heavy`; the `heavy-tests` workflow runs them on demand and nightly.
+`test/heavy-class.test.ts` rejects a new test file that starts a runtime process
+without the heavy marker. Run the heavy class when changing startup, restart,
+session-lock, process or large-volume storage code.
+
 ```sh
 npm run test:targeted -- --list                  # explain selection, no execution/network
 npm run test:targeted                           # staged + unstaged + untracked vs HEAD

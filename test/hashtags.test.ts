@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -21,7 +22,7 @@ test("word-internal apostrophes do not hide later hashtags; real single quotes s
   assert.deepEqual(parseHashtags("say 'don't #x' #real\n'it's #y'\nopen 'quote #hidden\n'#single'"), ["real"]);
 });
 
-for (const external of [false, true]) test(`SDK Harness commands persist references and reopen (${external ? "external" : "native"})`, async () => {
+for (const external of [false, true]) test(`SDK Harness commands persist references and reopen (${external ? "external" : "native"})`, heavy(), async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "hashtags-sdk-"));
   try {
     const code = `

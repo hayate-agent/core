@@ -3,12 +3,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 // Real SDK session creation, transcript replay, resource reload and provider snapshots;
 // only generation/auth are replaced, so this never calls a model or reads personal PI state.
-for (const external of [false, true]) test(`model precedence survives real PI resume (${external ? "provider" : "native"})`, async () => {
+for (const external of [false, true]) test(`model precedence survives real PI resume (${external ? "provider" : "native"})`, heavy(), async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "model-precedence-"));
   try {
     const code = `

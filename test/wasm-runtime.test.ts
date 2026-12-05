@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-test("Wasm tools use SDK approval hooks and explicit tool selection", async () => {
+test("Wasm tools use SDK approval hooks and explicit tool selection", heavy(), async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(),"wasm-runtime-"));
   try {
     const code = `

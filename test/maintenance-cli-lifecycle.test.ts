@@ -1,4 +1,5 @@
 import test from "node:test";
+import { heavy } from "./heavy.js";
 import assert from "node:assert/strict";
 import { execFile, fork, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
@@ -30,7 +31,7 @@ async function stop(child: ChildProcess): Promise<void> {
   });
 }
 
-test("real CLI reconciles pending intent across owner restart, applies once and retains applied status", { timeout: 90000 }, async () => {
+test("real CLI reconciles pending intent across owner restart, applies once and retains applied status", heavy({ timeout: 90000 }), async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "maintenance-cli-owner-"));
   const endpoint = path.join(home, "control", "maintenance.sock");
   const request = path.join(home, "request.json");

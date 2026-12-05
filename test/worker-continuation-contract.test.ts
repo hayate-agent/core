@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -35,7 +36,7 @@ test("child contract: workers lose parent-owned orchestration tools, main keeps 
   assert.equal(data(capabilityContext({ ...facts, sessionKey: "subagent:c" })).subagent.exposed, false);
 });
 
-test("real PI adapter hides denied tools from workers for default and explicit tool selections, across reload", async () => {
+test("real PI adapter hides denied tools from workers for default and explicit tool selections, across reload", heavy(), async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "worker-tools-"));
   try {
     const code = `

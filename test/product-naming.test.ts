@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { agentHome, configurationFile, reasoningEffortNoneModels } from "../src/product-paths.js";
 import { initialize, diagnose } from "../src/setup.js";
 import { loadConfig } from "../src/config.js";
@@ -40,7 +41,7 @@ test("reasoning environment canonical precedence includes explicit empty opt-out
   assert.deepEqual(reasoningEffortNoneModels({ HARNESS_REASONING_EFFORT_NONE_MODELS: "old/model" }), []);
 });
 
-test("built npm executable uses Hayate help, init, doctor and restart configuration", async () => {
+test("built npm executable uses Hayate help, init, doctor and restart configuration", heavy(), async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "hayate-cli-"));
   try {
     const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));

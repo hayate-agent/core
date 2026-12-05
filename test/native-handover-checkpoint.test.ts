@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { mkdtemp, rm, readFile, writeFile, readdir, symlink } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
@@ -52,7 +53,7 @@ test("real SDK handover-only session survives TWO restart boundaries before firs
   assert.match(await readFile(reopened.getSessionFile()!, "utf8"), /Continue remaining work only/);
 });
 
-test("three separate OS processes automatically reconstruct the same Dispatcher writer across two restarts, with no parent resolve or effect replay", { timeout: 45000 }, async t => {
+test("three separate OS processes automatically reconstruct the same Dispatcher writer across two restarts, with no parent resolve or effect replay", heavy({ timeout: 45000 }), async t => {
   const dir = await home(t), ids: string[] = [], pids: number[] = [];
   for (const phase of ["original", "handover-crash", "finish"]) {
     const child = spawnSync(process.execPath, ["--import", "tsx", fileURLToPath(new URL("./fixtures/dispatcher-restart-process.ts", import.meta.url)), dir, phase], { encoding: "utf8", timeout: 12000 });
@@ -67,7 +68,7 @@ test("three separate OS processes automatically reconstruct the same Dispatcher 
   assert.equal(await readFile(path.join(dir, "remaining"), "utf8"), "remaining-work-complete\n");
 });
 
-test("real Dispatcher restart after first intent but before first model prompt automatically continues the same prepared worker", { timeout: 30000 }, async t => {
+test("real Dispatcher restart after first intent but before first model prompt automatically continues the same prepared worker", heavy({ timeout: 30000 }), async t => {
   const dir = await home(t), receipts = [];
   for (const phase of ["admission-crash", "admission-finish"]) {
     const child = spawnSync(process.execPath, ["--import", "tsx", fileURLToPath(new URL("./fixtures/dispatcher-restart-process.ts", import.meta.url)), dir, phase], { encoding: "utf8", timeout: 12000 });

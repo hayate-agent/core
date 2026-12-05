@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { heavy } from './heavy.js';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm, symlink, mkdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
@@ -147,7 +148,7 @@ test('restored forged inputs cannot deliver any image or text to runtime', async
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test('FIFO attachment admission rejects promptly without a writer or a blocked worker thread', { timeout: 5000 }, async () => {
+test('FIFO attachment admission rejects promptly without a writer or a blocked worker thread', heavy({ timeout: 5000 }), async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'attachments-fifo-'));
   try {
     const ref = await fixture(root);
