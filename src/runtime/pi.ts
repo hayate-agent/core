@@ -118,6 +118,8 @@ export interface PiRuntimeOptions {
   model?: string;
   thinking?: string;
   modelDefaults?: () => { revision: number; model?: string; thinking?: string };
+  /** Agent-wide explicit operator choice, independent of temporary turn models. */
+  operatorSelection?: { get(): { model?: string; thinking?: string; revision?: string } };
   pruning?: () => PruningPolicy;
   projectToolResults?: ToolResultProjector;
   /** Explicit active tool names, including extension tools; [] disables all tools. */
@@ -815,6 +817,14 @@ export class PiRuntime implements AgentRuntime {
       (model, signal) => this.admitModel(model, false, signal));
   }
 
+  async validateOperatorModel(ref: string): Promise<void> {
+    const { provider, id } = parseModelRef(ref);
+    const models = await this.modelRuntime();
+    const model = models.getModel(provider, id);
+    if (!model) throw Error(`unknown model: ${ref}`);
+    if (!await models.checkAuth(model.provider)) throw Error(`No API key for ${ref}`);
+  }
+
   async modelPreflight(ref: string, thinking?: string): Promise<{ available: boolean; thinkingSupported: boolean }> {
     const runtime = await this.modelRuntime();
     const model = (await runtime.getAvailable()).find(m => `${m.provider}/${m.id}` === ref);
@@ -832,8 +842,9 @@ export class PiRuntime implements AgentRuntime {
       const fallbackModel = session.model && `${session.model.provider}/${session.model.id}`;
       const fallbackThinking = session.thinkingLevel;
       const defaults = this.opts.modelDefaults?.();
-      const model = defaults?.model ?? this.opts.model ?? fallbackModel;
-      const thinking = defaults?.thinking ?? this.opts.thinking ?? fallbackThinking;
+      const preferred = this.opts.operatorSelection?.get();
+      const model = preferred?.model ?? defaults?.model ?? this.opts.model ?? fallbackModel;
+      const thinking = preferred?.thinking ?? defaults?.thinking ?? this.opts.thinking ?? fallbackThinking;
       if (model && model !== fallbackModel) {
         const ref = parseModelRef(model);
         const resolved = (await this.modelRuntime()).getModel(ref.provider, ref.id);
@@ -1432,13 +1443,14 @@ export class PiRuntime implements AgentRuntime {
     // SDK model/thinking entries also record inherited defaults and temporary
     // overrides. Only Harness selection entries establish explicit local intent.
     const selectionType = "harness-session-selection-v1";
-    let selection: { model?: string; thinking?: string } = {};
+    let selection: { model?: string; thinking?: string; operatorRevision?: string } = {};
     for (const entry of sessionManager.getBranch()) {
       if (entry.type !== "custom" || entry.customType !== selectionType) continue;
-      const data = entry.data as { model?: unknown; thinking?: unknown } | undefined;
+      const data = entry.data as { model?: unknown; thinking?: unknown; operatorRevision?: unknown } | undefined;
       selection = {
         ...(typeof data?.model === "string" ? { model: data.model } : {}),
         ...(typeof data?.thinking === "string" ? { thinking: data.thinking } : {}),
+        ...(typeof data?.operatorRevision === "string" ? { operatorRevision: data.operatorRevision } : {}),
       };
     }
     // Keep the SDK installation fallback even after a removable global overlay
@@ -1448,8 +1460,12 @@ export class PiRuntime implements AgentRuntime {
     let appliedModelRevision = openedModelRevision;
     const applySelection = async () => {
       const defaults = this.opts.modelDefaults?.();
-      const model = selection.model ?? defaults?.model ?? this.opts.model ?? fallbackModel;
-      const thinking = selection.thinking ?? defaults?.thinking ?? this.opts.thinking ?? fallbackThinking;
+      const preferred = !options.ephemeral && !/^(dispatch|subagent|cron):/.test(sessionKey) ? this.opts.operatorSelection?.get() : undefined;
+      // A newer operator choice replaces old session pins. A scoped selection made
+      // after that choice remains local until the next explicit operator change.
+      const scoped = preferred?.revision !== undefined && selection.operatorRevision === preferred.revision;
+      const model = (scoped ? selection.model : undefined) ?? preferred?.model ?? selection.model ?? defaults?.model ?? this.opts.model ?? fallbackModel;
+      const thinking = (scoped ? selection.thinking : undefined) ?? preferred?.thinking ?? selection.thinking ?? defaults?.thinking ?? this.opts.thinking ?? fallbackThinking;
       if (model && (appliedModelRevision !== this.modelRevision || `${session.model?.provider}/${session.model?.id}` !== model)) {
         const ref = parseModelRef(model);
         const resolved = models.getModel(ref.provider, ref.id);
@@ -1520,7 +1536,8 @@ export class PiRuntime implements AgentRuntime {
       // a working or advisory prompt can enter the SDK's intra-tool loop.
       settingsManager.applyOverrides({ compaction: { enabled: this.opts.compactionOwner?.() === "agent" } });
     }, async (update) => {
-      selection = { ...selection, ...update };
+      const operatorRevision = this.opts.operatorSelection?.get().revision;
+      selection = { ...(selection.operatorRevision === operatorRevision ? selection : {}), ...update, operatorRevision };
       sessionManager.appendCustomEntry(selectionType, selection);
       await checkpoint?.();
     }, this.opts.reasoningEffortNoneModels, () => { trimDiscoveredTools(); prepareWorkerCompaction(); },
