@@ -3901,7 +3901,10 @@ export class Harness {
                 ? { taskId: input.taskId, ref: input.taskRef } : undefined,
               (input.source !== "host" || !!this.resultMandate(input)) && !input.waitCheck && input.taskId && this.tasks(s).some(task => task.id === input.taskId && !task.recoveryAdmission?.independent) &&
                 ledger.list(s.key).some(child => child.dependency?.taskId === input.taskId && !["completed", "cancelled"].includes(child.status))
-                ? input.taskId : undefined);
+                ? input.taskId : undefined,
+              // Result/question reconciliation coexists with already-running children,
+              // but still fences inactive siblings from starting overlapping work.
+              input.source === "host");
             if (this.backgroundMustYield(s, input)) throw FOREGROUND_YIELD;
             await this.runTurn(s, input, selectedHistory);
             const task = this.tasks(s).find(t => t.id === (input.continuation?.taskId ?? input.taskId));

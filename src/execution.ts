@@ -537,7 +537,7 @@ export class ExecutionStore {
         draft.executions.some(task => task.token && task.intent && ownsWorkerSession(task, turn.sessionKey)));
     });
   }
-  beginTurn(id: string, sessionKey: string, scheduledOccurrence?: { taskId: string; ref: TaskRef }, takeoverTaskId?: string): Promise<void> {
+  beginTurn(id: string, sessionKey: string, scheduledOccurrence?: { taskId: string; ref: TaskRef }, takeoverTaskId?: string, reconcileRunningChildren = false): Promise<void> {
     return this.mutate(draft => {
       if (typeof id !== "string" || !id || typeof sessionKey !== "string" || !sessionKey) throw Error("Invalid turn identity");
       const turns = draft.turns ??= [];
@@ -545,10 +545,12 @@ export class ExecutionStore {
       // A pre-upgrade running turn has no occurrence binding. Keep it runnable,
       // but never retroactively assert provenance for its eventual result.
       if (old && (old.sessionKey !== sessionKey || old.scheduledOccurrence && scheduledOccurrence && JSON.stringify(old.scheduledOccurrence) !== JSON.stringify(scheduledOccurrence))) throw Error("Turn identity conflict");
-      if (takeoverTaskId && draft.executions.some(task => task.parent === sessionKey && task.dependency?.taskId === takeoverTaskId && task.status === "running" &&
+      if (takeoverTaskId && !reconcileRunningChildren && draft.executions.some(task => task.parent === sessionKey && task.dependency?.taskId === takeoverTaskId && task.status === "running" &&
           (!old?.takeoverExecutionIds || old.takeoverExecutionIds.includes(task.id))))
         throw new ExecutionClaimConflict("Worker currently executing this task");
       if (takeoverTaskId && old?.takeoverTaskId && old.takeoverTaskId !== takeoverTaskId) throw Error("Turn takeover identity conflict");
+      // Include running children too: their current token remains valid, but a
+      // yield must not make their NEXT claim race this reconciliation turn.
       const takeoverExecutionIds = takeoverTaskId ? draft.executions.filter(task => task.parent === sessionKey && task.dependency?.taskId === takeoverTaskId && !["completed", "cancelled"].includes(task.status)).map(task => task.id) : undefined;
       if (!old) {
         if (turns.length >= 10000) throw Error("Retained turn limit reached; reconcile before executing more work");
@@ -569,7 +571,7 @@ export class ExecutionStore {
       const old = data.turns?.find(item => item.id === id);
       if (old && (old.sessionKey !== sessionKey || old.scheduledOccurrence && scheduledOccurrence &&
           JSON.stringify(old.scheduledOccurrence) !== JSON.stringify(scheduledOccurrence))) return false;
-      if (data.executions.some(task => task.parent === sessionKey && task.dependency?.taskId === takeoverTaskId && task.status === "running" &&
+      if (!reconcileRunningChildren && data.executions.some(task => task.parent === sessionKey && task.dependency?.taskId === takeoverTaskId && task.status === "running" &&
           (!old?.takeoverExecutionIds || old.takeoverExecutionIds.includes(task.id))))
         throw new ExecutionClaimConflict("Worker currently executing this task");
       return false;
