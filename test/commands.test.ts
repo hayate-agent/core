@@ -354,6 +354,24 @@ test("/busy switches mode", async () => {
   assert.equal(harness.busyMode, "steer");
 });
 
+test("only authenticated operator model choices become agent-wide preferences", async () => {
+  const { ctx, harness } = setup({ admins: ["@owner:x"] });
+  const send = async (text: string, sender: string) => { await harness.accept(msg(text, sender)); await harness.drained(); };
+  const saved: Array<{ model?: string; thinking?: string }> = [];
+  ctx.operatorModelSelection = { set: async update => { saved.push(update); } };
+  try {
+    await send("/model example/opus", "@owner:x");
+    await send("/reasoning high", "@owner:x");
+    assert.deepEqual(saved, [{ model: "example/opus" }, { thinking: "high" }]);
+    await send("/model example/other", "peer:other");
+    assert.equal(saved.length, 2, "scoped peer commands never change agent preference");
+    const session = await harness.sessionFor("mem:room1");
+    session.setModel = async () => { throw Error("No API key"); };
+    await send("/model example/unavailable", "@owner:x");
+    assert.equal(saved.length, 2, "failed model validation is not persisted");
+  } finally { await harness.stop(1000); }
+});
+
 test("/model and /reasoning act on the session", async () => {
   const { send, runtime } = setup();
   await send("/model example-provider/claude-opus-5-5");

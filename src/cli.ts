@@ -5,6 +5,8 @@ import { hashtagModel } from "./hashtag-config.js";
 import { reasoningEffortNoneModels } from "./product-paths.js";
 import { BUILD_INFO } from "./build-info.js";
 import { readSoftwareVersions } from "./component-versions.js";
+import { AgentLifecycle } from "./agent-lifecycle.js";
+import { OperatorModelPreferences } from "./operator-model-selection.js";
 import { StartupNotice, startupNoticeTarget } from "./startup-notice.js";
 import { McpManagement } from "./mcp-management.js";
 import { workingTreeEvidence } from "./repetition-budget.js";
@@ -313,6 +315,11 @@ async function main(argv: string[]): Promise<void> {
   const reviewModule = reviewSettings.enabled ? await loadPolicyEngine(config.home, config.reviewEngine, {
     apiVersion: 1, executionContexts: (createReviewEngine as typeof createReviewEngine & { executionContexts?: 1 }).executionContexts, modelTools: ["plugin_review"], create: context => createReviewEngine({ ...context, config: reviewSettings }),
   }) : undefined;
+  const operatorSelection = new OperatorModelPreferences(path.join(config.home, "operator-model-selection.json"));
+  await operatorSelection.load();
+  const agentLifecycle = new AgentLifecycle(config.home, BUILD_INFO, Date.now(), log);
+  await agentLifecycle.open();
+  await agentLifecycle.refreshUpdate();
   const settings = new SettingsService(path.join(config.home, "settings.local.yaml"), {
     language: config.language,
     model: config.model, thinking: config.thinking,
@@ -432,6 +439,7 @@ async function main(argv: string[]): Promise<void> {
     model: config.model,
     thinking: config.thinking,
     beforeRequest: reloadRuntimeSettings,
+    operatorSelection,
     reasoningEffortNoneModels: () => [...settings.effective().reasoningEffortNoneModels ?? [],
       ...reasoningEffortNoneModels()],
     pruning: () => pruningPolicy(settings.effective().toolResultPruning),
@@ -678,6 +686,7 @@ async function main(argv: string[]): Promise<void> {
   let nextLedgerCompact = 0;
   let ledgerRecoveryReady = false;
   const gatewayTimer = setInterval(() => {
+    void agentLifecycle.refreshUpdate();
     if (ledgerRecoveryReady && Date.now() >= nextLedgerCompact) {
       nextLedgerCompact = Date.now() + 60 * 60 * 1000;
       void executions.compact(undefined, dispatchPolicy.retentionDays * 86400000).catch(() => log("[execution] ledger archive failed; records retained"));
@@ -855,7 +864,7 @@ async function main(argv: string[]): Promise<void> {
   const componentPlugins = await components.startupPlugins(config.plugins ?? []).catch(error => {
     log(`components unavailable: ${error instanceof Error ? error.message : error}`); return [] as string[];
   });
-  await plugins.load([...(config.plugins ?? []), ...componentPlugins], { agent: config.agent, home: config.home, cwd: config.cwd, executionContexts: executionContextCapability, foregroundWork: work => harness.withForegroundWork(work), mcpTools: mcp.dashboardHost(config.cwd), orders: orderViews(executions, id => harness.orderRuntime(id)), cron: { list: key => scheduler.view(key) }, models: { list: async () => (await runtime.modelChoices?.()) ?? [], defaults: async (cwd) => runtime.newChatDefaults?.(cwd) ?? effectiveModels() }, config: hostConfig(configOverlays) }, [...builtinCommandNames, "sessions", "resume", ...skills.map((s) => s.name)], ["console", "api", "dispatch", ...Object.keys(bundledGatewayModules()), ...harness.channels.keys()], [...(config.typeSafeDecisions ? [typeSafeDecisionPlugin, createTypeSafeAPIPlugin(config.typeSafeDecisions)] : []), languageService(() => settings.effective().language ?? {}), configOverlayPlugin(configOverlays), hashtag.plugin, cronCheckpointPlugin(harness), operatorRulesPlugin(harness, operatorRules, key => {
+  await plugins.load([...(config.plugins ?? []), ...componentPlugins], { agent: config.agent, home: config.home, cwd: config.cwd, executionContexts: executionContextCapability, foregroundWork: work => harness.withForegroundWork(work), mcpTools: mcp.dashboardHost(config.cwd), orders: orderViews(executions, id => harness.orderRuntime(id)), cron: { list: key => scheduler.view(key) }, models: { list: async () => (await runtime.modelChoices?.()) ?? [], selection: () => operatorSelection.get(), defaults: async (cwd) => runtime.newChatDefaults?.(cwd) ?? effectiveModels() }, config: hostConfig(configOverlays) }, [...builtinCommandNames, "sessions", "resume", ...skills.map((s) => s.name)], ["console", "api", "dispatch", ...Object.keys(bundledGatewayModules()), ...harness.channels.keys()], [agentLifecycle.plugin(), ...(config.typeSafeDecisions ? [typeSafeDecisionPlugin, createTypeSafeAPIPlugin(config.typeSafeDecisions)] : []), languageService(() => settings.effective().language ?? {}), configOverlayPlugin(configOverlays), hashtag.plugin, cronCheckpointPlugin(harness), operatorRulesPlugin(harness, operatorRules, key => {
     const input = harness.sessions.get(key)?.current;
     return !!input && (input.source === "api" && input.operatorIngress === true || input.source === "channel" &&
       isOperatorInput(input, admins));
@@ -1046,6 +1055,7 @@ async function main(argv: string[]): Promise<void> {
   const shutdown = async (code = 0, interrupt = false) => {
     if (stopping) return;
     stopping = true;
+    agentLifecycle.state(code === 75 ? "restarting" : "stopping");
     harness.stopping = true; // fence synchronously, before any ordered cleanup awaits
     let persisted = false;
     const deadline = new ShutdownDeadline((config.lifecycle?.restartTimeoutSeconds ?? 60) * 1000, () => {
@@ -1149,6 +1159,7 @@ async function main(argv: string[]): Promise<void> {
   process.on("message", softwareEvent);
   installCommands({
     harness,
+    operatorModelSelection: operatorSelection,
     softwareUpdates: requestSoftwareUpdate,
     gatewaySettings: () => settings.effective().gateways,
     benchmark: benchmarkService,
@@ -1307,6 +1318,7 @@ async function main(argv: string[]): Promise<void> {
     } else startupNotice.ready(startupNoticeTarget(harness.home ?? config.home_address,
       harness.snapshotSessions(), new Set(harness.channels.keys())));
   };
+  agentLifecycle.state("running");
   announceStartup();
   if (process.send && process.connected) process.send({ type: "hayate-runtime-ready" }, () => {});
   // Structural recovery, revocations and durable inbox publication above are
