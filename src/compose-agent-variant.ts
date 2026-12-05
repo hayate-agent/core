@@ -34,7 +34,7 @@ export async function composeAgentVariant(config: unknown, output: string): Prom
   if (lock.revision !== variant.recipe.bases.plugins.revision) throw Error("Variant Plugins base must match Core lock");
   const vendor = path.join(roots.core, "vendor/plugins/src"); await mkdir(vendor, { recursive: true });
   for (const [file, digest] of Object.entries(lock.files)) {
-    if (!/^[a-z][a-z0-9-]*\.ts$/.test(file)) throw Error("Invalid plugin lock file");
+    if (!/^[a-z][a-z0-9-]*\.(?:ts|py)$/.test(file)) throw Error("Invalid plugin lock file");
     const source = path.join(roots.plugins, "src", file), bytes = await readFile(source);
     if (hashVariant(bytes) !== digest) throw Error("Variant plugin bytes do not match lock");
     await copyFile(source, path.join(vendor, file));

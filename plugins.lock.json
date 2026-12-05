@@ -53,9 +53,11 @@
     "typesafe-decision-plugin.ts": "48ee419d6b5501bf3ed943c9679629c7bb107a1fbe5c9b1af7a060ec2c73c1fc",
     "typesafe-question-banks.ts": "40bfe4fa9d58c19eb80b92bd1fa15b00d58edd5b81ecfe9691f384fcc12324e6",
     "typesafe-validator-provider.ts": "5526e153f22af9055122780f1f5c9e8b08b4635869818f07e8525afc825304d5",
-    "wasm-tools-plugin.ts": "438c6ac8899e283e4268f51ef451275bf16a37b584db84ee8302a26200cc70de"
+    "wasm-tools-plugin.ts": "438c6ac8899e283e4268f51ef451275bf16a37b584db84ee8302a26200cc70de",
+    "session-query-plugin.ts": "dce91d90b0e75f015e19460419febfe71a43058a8dcc2fa9e16024576f8f2586",
+    "session-query-worker.py": "c5b363256e089d7f3fd476a937c38b95ca04215c043693f89dc239fa54bd4e22"
   },
   "repository": "https://git.vanillacore.net/harness/plugins",
-  "revision": "bec19c990eee9c731be801bf9ef6d4e9b575989a",
+  "revision": "f2e8cb8382686d31226061116897c0ff3d8e092e",
   "schema": 1
 }
