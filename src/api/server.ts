@@ -258,7 +258,9 @@ export class ApiChannel implements Channel {
   private async createRunWithBody(req: IncomingMessage, res: ServerResponse, body: Record<string, unknown>): Promise<void> {
     const input = typeof body.input === "string" ? body.input : Array.isArray(body.input) ? lastUserText(body.input) : "";
     if (!input.trim()) throw new HttpError(400, "Missing 'input' field", "invalid_request");
-    const instructions = typeof body.instructions === "string" ? body.instructions : undefined;
+    if (body.instructions !== undefined && typeof body.instructions !== "string")
+      throw new HttpError(400, "instructions must be a string", "invalid_request");
+    const instructions = body.instructions as string | undefined;
     const requested = typeof body.model === "string" && body.model.trim() ? body.model.trim() : undefined;
     const provider = typeof body.provider === "string" && body.provider.trim() ? body.provider.trim().replace(/^custom:/, "") : undefined;
     const thinking = reasoning(body);
