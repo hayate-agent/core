@@ -46,6 +46,7 @@ export function parseHashtags(text: string): string[] {
 export function labelOutput(text: string, tags?: readonly string[]): string {
   if (!text || !tags?.length) return text;
   const prefix = [...new Set(tags)].sort().map(tag => `#${tag}`).join(" ") + " · ";
+  if (!text.startsWith("#")) return prefix + text;
   // Replace model/worker-generated envelope labels rather than accumulating them.
   const label = /#[a-zA-Z][a-zA-Z0-9]*(?:-[a-zA-Z0-9]+)*\s+/y;
   let end = 0;
