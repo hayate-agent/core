@@ -71,9 +71,9 @@ export function planView(state: Pick<SequentialState, "plan" | "outcomes" | "pla
 export const MAX_STEPS = 6;
 const STEP_RESULT_LIMIT = 8000;
 export const MAX_STALLED_CORRECTIONS = 3;
-/** Tool output novelty (timestamps, test durations, tmp paths) is not unbounded
- * productive authority. Reconcile with Main after a bounded working admission. */
-export const MAX_CORRECTIONS_PER_ADMISSION = 12;
+/** Consecutive corrections without independently verified advancement. This
+ * is NOT a lifetime admission/step cap: a novel assessed milestone resets it. */
+export const MAX_UNVERIFIED_CORRECTIONS = 12;
 /** Retry only tool-free inference, never the worker. Persist before each attempt. */
 const STEP_EVIDENCE_LIMIT = 36;
 /** Step validation judges a full worker report; observed reviewer latency for
@@ -877,17 +877,25 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
           // timer or a reworded validator request. Keep the settled assessment
           // and original intent intact when the same step stops making progress.
           if (state.progress && decisionRevision > (priorAssessment?.decisionRevision ?? 0)) state.progress.stalls = 0;
-          if (!reportOnly && (state.progress?.stalls ?? 0) >= MAX_STALLED_CORRECTIONS) {
-            throw new ExecutionAssessmentStalled();
-          }
           const note = reportOnly
             ? "Fresh parent facts or a reviewer have raised a consistency question; your previous report is missing a final status or says blocked. This proposal is NOT proof of success or permission. Using EXISTING facts ONLY, no tools, reconcile the contradiction: return STEP-STATUS complete only if every required outcome is actually satisfied. Reporting a failed required test is not passing it. If required outcomes still fail or approval is absent, state that explicitly and keep STEP-STATUS blocked. Never manufacture success, weaken the requirement or repeat effects."
             : (verdict?.next ?? "").slice(0, 1500);
           const priorCorrection = state.correction;
-          const admissionRounds = priorCorrection?.decisionRevision !== undefined && priorCorrection.decisionRevision !== decisionRevision
+          // Only the independent assessor can credit semantic advancement.
+          // Different timings, tmp paths or a rephrased worker report are not
+          // milestones. Keep the bounded replay window durable across restart.
+          const milestone = verdict?.progress?.advanced
+            ? createHash("sha256").update(`milestone:${verdict.progress.fingerprint}`).digest("hex") : undefined;
+          const milestoneAdvanced = !!milestone && !state.progress!.receipts.includes(milestone);
+          if (milestoneAdvanced) {
+            state.progress!.receipts = [...state.progress!.receipts, milestone!].slice(-64);
+            state.progress!.stalls = 0;
+          }
+          if (!reportOnly && state.progress!.stalls >= MAX_STALLED_CORRECTIONS) throw new ExecutionAssessmentStalled();
+          const admissionRounds = milestoneAdvanced || priorCorrection?.decisionRevision !== undefined && priorCorrection.decisionRevision !== decisionRevision
             ? 0 : priorCorrection?.admissionRounds ?? priorCorrection?.rounds ?? 0;
-          if (admissionRounds >= MAX_CORRECTIONS_PER_ADMISSION) throw new ExecutionAssessmentStalled(
-            "Working admission exhausted after 12 corrections of the same step. Retained results require bounded parent reconciliation; changing tool output alone cannot authorize another loop.");
+          if (admissionRounds >= MAX_UNVERIFIED_CORRECTIONS) throw new ExecutionAssessmentStalled(
+            "No independently verified advancement in 12 consecutive corrections. Retained results require parent reconciliation; this is a stagnation hold, not a lifetime step limit.");
           const correction: SequentialState = structuredClone(state!);
           const settledReport = state.assessment?.reply ?? reply;
           const previousReport = settledReport.length <= STEP_RESULT_LIMIT ? settledReport : `${settledReport.slice(0, 3900)}\n[earlier report shortened; original source transcript retained]\n${settledReport.slice(-3900)}`;

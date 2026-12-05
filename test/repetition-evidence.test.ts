@@ -14,7 +14,7 @@ test('two unseen snapshots cannot overflow the durable evidence cap', () => {
     repetition: { version: 1, repetitions: 0, attempts: 300, evidence: Array.from({ length: 255 }, (_, i) => String(i)) } };
   accountRepetition(task, 'new-before', 'new-after');
   assert.equal(task.repetition!.evidence.length, 256);
-  assert.equal(repetitions(task), 1);
+  assert.equal(repetitions(task), 0, 'bounded storage must not become a lifetime progress limit');
 });
 
 test('host Git evidence ignores arguments, untracked files and metadata, detects tracked bytes and cycles', async () => {
