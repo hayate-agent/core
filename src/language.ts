@@ -44,7 +44,10 @@ const catalogs: Record<string, Record<MessageKey, string>> = { en, de, es, ru };
 export function catalogLanguage(locale: string): string {
   if (typeof locale === "string" && Object.hasOwn(catalogs, locale)) return locale;
   const tag = languageTag(locale);
-  return Object.hasOwn(catalogs, tag) ? tag : Object.hasOwn(catalogs, tag.split("-")[0]) ? tag.split("-")[0] : "en";
+  if (Object.hasOwn(catalogs, tag)) return tag;
+  const separator = tag.indexOf("-");
+  const base = separator === -1 ? tag : tag.slice(0, separator);
+  return Object.hasOwn(catalogs, base) ? base : "en";
 }
 /** Exact tag -> base language -> English. Never ask a model to translate a lifecycle notice. */
 export function message(locale: string, key: MessageKey, values: Record<string, string | number> = {}): string {
