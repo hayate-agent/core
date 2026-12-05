@@ -64,9 +64,8 @@ jobs:
             npm run build
             node --test scripts/decision-interface-shards.test.mjs
             if test -n "$CHECK_BASE"; then
-              # Pull request: causally selected tests only (shard 1); full fallback is explicit.
-              test "$SHARD" = 1 || exit 0
-              node scripts/test-targeted.mjs --base "$CHECK_BASE" --concurrency 4
+              # Pull request: causally selected tests only, split across both shards (full fallback too).
+              node scripts/test-targeted.mjs --base "$CHECK_BASE" --concurrency 4 --shard $SHARD/2
             else
               # Nightly/on demand: every regular test file, bounded concurrency, two shards.
               node --import tsx --test --test-concurrency=4 --test-shard=$SHARD/2 test/*.test.ts
