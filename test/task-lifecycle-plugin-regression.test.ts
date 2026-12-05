@@ -21,6 +21,16 @@ test("current open order remains visible during a generated continuation without
   await assert.rejects(tool.execute({ action: "propose-plan", id: "order", plan }, { sessionKey: "session" }), /Exact stored task required/);
 });
 
+test("legacy boolean denial is not attributed to the supervisor", async () => {
+  const task = { id: "order", generation: 1, revision: 1, operatorStatus: "open" };
+  const input = { source: "cron", text: "continue", taskRef: { id: "order", generation: 1 } };
+  const store = { tasks: () => [task], taskIsOpen: () => true, coreTask: () => task };
+  const harness: any = { opts: { executionStore: store }, sessions: new Map([["session", { current: input }]]), taskPlanEvidence: () => ({}) };
+  let tool: any;
+  await taskLifecyclePlugin(harness, async () => false).activate({ registerCommand() {}, registerTool(value: unknown) { tool = value; } } as any);
+  await assert.rejects(tool.execute({ action: "propose-plan", id: "order", plan: [] }, { sessionKey: "session" }), /authorization denied without a diagnostic \(local or legacy authorizer\)/);
+});
+
 test("a delayed verdict cannot stage or misclassify a plan after task revision or input changes", async () => {
   for (const change of ["revision", "input"] as const) for (const allowed of [true, false]) {
     const task = { id: "order", generation: 1, revision: 1, operatorStatus: "open", original: "Fix it", sources: [{ id: "source" }], technical: { state: "open" } };
@@ -99,9 +109,11 @@ test("plan proposal passes through supervisor and distinguishes rejection from r
   await tool.execute(args, { sessionKey: "session" });
   assert.deepEqual(staged, [plan, plan]);
   response = '```json\n{"allowed":false}\n```';
-  await assert.rejects(tool.execute(args, { sessionKey: "session" }), /Proposal not supported/);
+  await assert.rejects(tool.execute(args, { sessionKey: "session" }), /supervisor provided no reason/);
   response = '{"allowed":false}';
-  await assert.rejects(tool.execute(args, { sessionKey: "session" }), /Proposal not supported/);
+  await assert.rejects(tool.execute(args, { sessionKey: "session" }), /supervisor provided no reason/);
+  response = JSON.stringify({ allowed: false, reason: " \n\u200b " });
+  await assert.rejects(tool.execute(args, { sessionKey: "session" }), /supervisor provided no reason/);
   response = JSON.stringify({ allowed: false, reason: "Outcome for diagnose lacks evidence" });
   await assert.rejects(tool.execute(args, { sessionKey: "session" }), /supervisor reason \(untrusted\): Outcome for diagnose lacks evidence/);
   response = "unavailable";
