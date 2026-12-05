@@ -42,7 +42,9 @@ export function taskLifecycleAuthorizer<T extends { source: string; text: string
     const originalText = input.text;
     const payload = JSON.stringify({ proposal, input: { source: input.source, text: originalText }, currentTask: input.taskRef });
     const allowed = await reviewTaskLifecycleProposal(payload, review, signal);
-    return currentTaskLifecycleVerdict(allowed, input, current(key), originalText, input.text);
+    // A boolean denial from the reviewer is distinct from a local/legacy authorizer denial.
+    const verdict = allowed === false ? { allowed: false as const, reason: "" } : allowed;
+    return currentTaskLifecycleVerdict(verdict, input, current(key), originalText, input.text);
   };
 }
 
