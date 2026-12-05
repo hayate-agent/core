@@ -130,6 +130,8 @@ export interface HarnessConfig {
   lifecycle?: { restartTimeoutSeconds: number; agentRestart?: boolean };
   /** Startup-trusted native source update policy; not a model-writable setting. */
   softwareUpdates?: SoftwareUpdateConfig;
+  /** Exact-pair CI authority for native updates. A TOP-LEVEL key on purpose: older launchers reject unknown keys inside softwareUpdates before delegating, but ignore unknown top-level keys. */
+  pairQualification?: import("./pair-qualification.js").PairQualificationPolicy;
   /** Container memory guard: kill the largest child above this % of the cgroup limit; 0 = off. */
   memoryGuard: { percent: number };
   /** Rule precedence over SOUL.md/VOICE.md: "off" (persona wins, default), "operator" (operator rules win),
@@ -146,6 +148,11 @@ export interface HarnessConfig {
 function systemTimezone(): string {
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   return zone && zone !== "Etc/Unknown" ? zone : "UTC";
+}
+
+function withPairQualification(overrides: Partial<HarnessConfig>) {
+  return overrides.pairQualification === undefined ? overrides.softwareUpdates
+    : { ...overrides.softwareUpdates, pairQualification: overrides.pairQualification };
 }
 
 export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessConfig {
@@ -195,7 +202,7 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
   if (!Number.isFinite(loop.drainSeconds) || loop.drainSeconds < 0 || loop.drainSeconds > 3600) throw Error("loop.drainSeconds must be between 0 and 3600");
   if (loop.idleSessionReleaseMs !== undefined && (!Number.isSafeInteger(loop.idleSessionReleaseMs) || loop.idleSessionReleaseMs !== 0 && loop.idleSessionReleaseMs < 60_000))
     throw Error("loop.idleSessionReleaseMs must be 0 (never) or an integer >= 60000");
-  softwareUpdatePolicy(overrides.softwareUpdates);
+  softwareUpdatePolicy(withPairQualification(overrides));
   if (overrides.lifecycle !== undefined && (!overrides.lifecycle || typeof overrides.lifecycle !== "object" || Array.isArray(overrides.lifecycle) ||
       Object.keys(overrides.lifecycle).some(key => !["restartTimeoutSeconds", "agentRestart"].includes(key)) ||
       (overrides.lifecycle.agentRestart !== undefined && typeof overrides.lifecycle.agentRestart !== "boolean"))) throw Error("Invalid lifecycle configuration");
@@ -277,7 +284,7 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
     loop,
     lifecycle,
     rules: { soulPrecedence: overrides.rules?.soulPrecedence ?? "off" },
-    softwareUpdates: softwareUpdatePolicy(overrides.softwareUpdates),
+    softwareUpdates: softwareUpdatePolicy(withPairQualification(overrides)),
     memoryGuard: { percent: 90, ...overrides.memoryGuard },
     memory: memoryConfig(overrides.memory),
     admins: overrides.admins ?? [],
