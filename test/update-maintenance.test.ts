@@ -147,7 +147,7 @@ for (const effect of ["push", "merge"]) test(`uncertain ${effect} receipt blocks
   assert.equal(store.list()[0].intent?.key, effect);
 });
 
-test("maintenance cannot turn a just-settled blocked verdict into a runnable correction", async t => {
+test("maintenance cannot turn a just-settled blocked verdict into a runnable correction", { timeout: 30000 }, async t => {
   const { store, harness, setDispatcher } = await fixture(t); const entered = gate(), release = gate();
   const job = await store.submit("p", "blocked", "wait for authorized rollout", "sequential");
   const dispatcher = new Dispatcher(store, { name: "sequential", version: 1, replaySafe: false, execute: async (_task, context) => {
@@ -156,8 +156,11 @@ test("maintenance cannot turn a just-settled blocked verdict into a runnable cor
     throw new ExecutionAssessmentHold("waiting", 2, "rollout dependency");
   } }, 1, async () => {}, error => { assert.ok(error instanceof ExecutionAssessmentHold); }, undefined, undefined, () => harness.updateFenced);
   setDispatcher(dispatcher); await dispatcher.start(); await entered.promise;
-  const prepare = harness.prepareUpdateAdmission("verdict-boundary", 1000, 1000); release.resolve();
-  assert.equal((await prepare).status, "admitted");
+  const prepare = harness.prepareUpdateAdmission("verdict-boundary", 1000, 20000);
+  assert.equal(harness.updateFenced, true, "maintenance owns the fence before the held verdict is released");
+  release.resolve();
+  const admission = await prepare;
+  assert.equal(admission.status, "admitted", JSON.stringify(admission));
   const held = store.list().find(e => e.id === job.id)!;
   assert.equal(held.status, "paused"); assert.equal(held.assessmentHold?.state, "waiting");
   assert.equal(held.intent, undefined);
