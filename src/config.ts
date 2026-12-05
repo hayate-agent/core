@@ -16,6 +16,7 @@ import { reviewConfig } from "./review-config.js";
 import { validateWasmTools } from "./wasm-tools.js";
 import { validateModelRoles, type ModelRoles } from "./model-roles.js";
 import { dispatcherConfig } from "./dispatcher-config.js";
+import { modelRetryPolicy } from "./model-retry.js";
 import { softwareUpdatePolicy, type SoftwareUpdateConfig } from "./software-updates.js";
 
 export interface ReviewConfig {
@@ -76,6 +77,8 @@ export interface HarnessConfig {
   completionCheck?: { provider?: string | false; authorizations?: Record<string, import("./completion-check.js").CompletionAuthorization>; timeoutMs?: number };
   /** No invented default inactivity period; explicit operator policy only. */
   taskLifecycle?: { inactivityMs?: number; retiredSessions?: string[] };
+  /** Exponential backoff for transient upstream model errors; see src/model-retry.ts. */
+  modelRetry?: Partial<import("./model-retry.js").ModelRetryPolicy>;
   /** Explicit installation review selections, before normalization adds defaults. */
   reviewOverrides?: { model?: string; thinking?: string };
   modelRoles?: ModelRoles;
@@ -127,6 +130,8 @@ export interface HarnessConfig {
   lifecycle?: { restartTimeoutSeconds: number; agentRestart?: boolean };
   /** Startup-trusted native source update policy; not a model-writable setting. */
   softwareUpdates?: SoftwareUpdateConfig;
+  /** Exact-pair CI authority for native updates. A TOP-LEVEL key on purpose: older launchers reject unknown keys inside softwareUpdates before delegating, but ignore unknown top-level keys. */
+  pairQualification?: import("./pair-qualification.js").PairQualificationPolicy;
   /** Container memory guard: kill the largest child above this % of the cgroup limit; 0 = off. */
   memoryGuard: { percent: number };
   /** Rule precedence over SOUL.md/VOICE.md: "off" (persona wins, default), "operator" (operator rules win),
@@ -143,6 +148,11 @@ export interface HarnessConfig {
 function systemTimezone(): string {
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   return zone && zone !== "Etc/Unknown" ? zone : "UTC";
+}
+
+function withPairQualification(overrides: Partial<HarnessConfig>) {
+  return overrides.pairQualification === undefined ? overrides.softwareUpdates
+    : { ...overrides.softwareUpdates, pairQualification: overrides.pairQualification };
 }
 
 export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessConfig {
@@ -192,7 +202,7 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
   if (!Number.isFinite(loop.drainSeconds) || loop.drainSeconds < 0 || loop.drainSeconds > 3600) throw Error("loop.drainSeconds must be between 0 and 3600");
   if (loop.idleSessionReleaseMs !== undefined && (!Number.isSafeInteger(loop.idleSessionReleaseMs) || loop.idleSessionReleaseMs !== 0 && loop.idleSessionReleaseMs < 60_000))
     throw Error("loop.idleSessionReleaseMs must be 0 (never) or an integer >= 60000");
-  softwareUpdatePolicy(overrides.softwareUpdates);
+  softwareUpdatePolicy(withPairQualification(overrides));
   if (overrides.lifecycle !== undefined && (!overrides.lifecycle || typeof overrides.lifecycle !== "object" || Array.isArray(overrides.lifecycle) ||
       Object.keys(overrides.lifecycle).some(key => !["restartTimeoutSeconds", "agentRestart"].includes(key)) ||
       (overrides.lifecycle.agentRestart !== undefined && typeof overrides.lifecycle.agentRestart !== "boolean"))) throw Error("Invalid lifecycle configuration");
@@ -206,6 +216,7 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
   if (overrides.contextStrategy !== undefined && (typeof overrides.contextStrategy !== "string" || !overrides.contextStrategy.trim() || overrides.contextStrategy.length > 2000)) throw Error("Invalid contextStrategy");
   if (overrides.completionStrategy !== undefined && (typeof overrides.completionStrategy !== "string" || !overrides.completionStrategy.trim() || overrides.completionStrategy.length > 2000)) throw Error("Invalid completionStrategy");
   if (overrides.nightlyStrategy !== undefined && (typeof overrides.nightlyStrategy !== "string" || !overrides.nightlyStrategy.trim() || overrides.nightlyStrategy.length > 2000)) throw Error("Invalid nightlyStrategy");
+  modelRetryPolicy(overrides.modelRetry);
   contextPolicy(overrides.contextMaintenance);
   pruningPolicy(overrides.toolResultPruning);
   validateGatewayConfig(overrides.gateways);
@@ -243,6 +254,7 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
     skillUpdateSource: overrides.skillUpdateSource,
     completionCheck: overrides.completionCheck,
     taskLifecycle: overrides.taskLifecycle,
+    modelRetry: overrides.modelRetry,
     typeSafeDecisions: overrides.typeSafeDecisions,
     modelRoles: overrides.modelRoles,
     hashtag: overrides.hashtag,
@@ -272,7 +284,7 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
     loop,
     lifecycle,
     rules: { soulPrecedence: overrides.rules?.soulPrecedence ?? "off" },
-    softwareUpdates: softwareUpdatePolicy(overrides.softwareUpdates),
+    softwareUpdates: softwareUpdatePolicy(withPairQualification(overrides)),
     memoryGuard: { percent: 90, ...overrides.memoryGuard },
     memory: memoryConfig(overrides.memory),
     admins: overrides.admins ?? [],
