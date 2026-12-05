@@ -145,6 +145,38 @@ test("disabling WebUI next to an invalid unrelated setting is unknown, because t
   } finally { await rm(home, { recursive: true, force: true }); }
 });
 
+test("qualification is re-evaluated against a fresh WebUI observation at every check", async () => {
+  const f = await fixture({ webuiEnabled: false });
+  try {
+    let disk: "active" | "inactive" | "unknown" = "inactive";
+    const owner = new NativeSoftwareUpdates(f.home, softwareUpdatePolicy({ sources: f.owner.policy.sources }), () => {}, f.command, false, undefined, false, "inactive", async () => disk);
+    const required = () => (owner as unknown as { pairQualificationRequired(): Promise<boolean> }).pairQualificationRequired();
+    assert.equal(await required(), false, "held inactive and fresh inactive: not required");
+    disk = "active"; assert.equal(await required(), true, "WebUI enabled after the owner was created (race): required");
+    disk = "unknown"; assert.equal(await required(), true, "unreadable now: required");
+    disk = "inactive"; assert.equal(await required(), false, "certainly inactive again");
+  } finally { await f.cleanup(); }
+});
+
+test("an owner created while WebUI was inactive still requires qualification after a live enable and a pending on-disk disable", async () => {
+  const { RunningWebui } = await import("../src/launcher.js");
+  const f = await fixture({ webuiEnabled: false });
+  try {
+    let disk: "active" | "inactive" | "unknown" = "inactive";
+    const running = new RunningWebui(async () => disk);
+    running.begin(); running.report(false);
+    const owner = new NativeSoftwareUpdates(f.home, softwareUpdatePolicy({ sources: f.owner.policy.sources }), () => {}, f.command, false, undefined, false, await running.current(), () => running.current());
+    const required = () => (owner as unknown as { pairQualificationRequired(): Promise<boolean> }).pairQualificationRequired();
+    assert.equal(await required(), false, "WebUI certainly inactive");
+    running.report(true); disk = "active";                 // enabled live; the owner object itself is NOT recreated
+    assert.equal(await required(), true);
+    disk = "inactive";                                     // disabled on disk, live deactivation still pending
+    assert.equal(await required(), true, "stale owner snapshot cannot skip qualification before the child reports deactivation");
+    running.report(false);                                 // deactivation completed
+    assert.equal(await required(), false);
+  } finally { await f.cleanup(); }
+});
+
 test("an unreadable overlay never turns a running WebUI into 'no qualification needed'", async () => {
   const f = await fixture({ webuiEnabled: false });
   try {

@@ -649,6 +649,10 @@ async function main(argv: string[]): Promise<void> {
     home: config.home, agent: config.agent, approvers: config.approvers, admins: config.admins,
   }, bundledGatewayModules());
   await gatewayManager.load();
+  // The update owner learns the loaded WebUI state from this process, at start and on every later change,
+  // so a lifecycle activation/deactivation can never leave it with a stale view.
+  const reportWebui = () => { if (process.send && process.connected) process.send({ type: "hayate-webui-state", webui: gatewayManager!.webuiLoaded() }, () => {}); };
+  reportWebui(); gatewayManager.onWebuiChange = reportWebui;
   const gatewayApprovers = gatewayManager.approvers;
   const admins = config.admins.length ? config.admins : gatewayApprovers;
   const approvers = config.approvers.length ? config.approvers : gatewayApprovers.length ? gatewayApprovers : admins;
@@ -1309,7 +1313,7 @@ async function main(argv: string[]): Promise<void> {
   };
   agentLifecycle.state("running");
   announceStartup();
-  if (process.send && process.connected) process.send({ type: "hayate-runtime-ready" }, () => {});
+  if (process.send && process.connected) process.send({ type: "hayate-runtime-ready", webui: gatewayManager.webuiLoaded() }, () => {});
   // Structural recovery, revocations and durable inbox publication above are
   // readiness fences. External semantic judgments are NOT: a large backlog of
   // slow/unavailable reviewers must not withhold launcher readiness for minutes

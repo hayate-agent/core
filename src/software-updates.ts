@@ -68,7 +68,12 @@ export function webuiActivated(gatewayPlugins: Record<string, { module?: string;
  * (invalid/unreadable layer, invalid combination, symlinked settings.d, unreadable configuration). The runtime may
  * then still be running a previously active WebUI, so callers that GATE on qualification must treat unknown like
  * active; launcher startup itself must never fail on it. */
-export async function webuiActivation(home: string): Promise<"active" | "inactive" | "unknown"> {
+export type WebuiActivation = "active" | "inactive" | "unknown";
+/** Fail-closed combination of two observations of the same installation (e.g. at child start and now). */
+export function combineWebuiActivation(a: WebuiActivation, b: WebuiActivation): WebuiActivation {
+  return a === "active" || b === "active" ? "active" : a === "unknown" || b === "unknown" ? "unknown" : "inactive";
+}
+export async function webuiActivation(home: string): Promise<WebuiActivation> {
   try {
     const { loadConfig } = await import("./config.js");
     const { SettingsService, runtimeSettingsDefaults } = await import("./settings.js");
@@ -146,7 +151,8 @@ export class NativeSoftwareUpdates {
   constructor(readonly home: string, readonly policy: SoftwareUpdatePolicy,
     private readonly notify: (event: "available" | "prepared", detail: string) => void,
     private readonly runCommand: UpdateCommand = updateCommand, private readonly external = containerRuntime(), readonly baseline?: string,
-    readonly webuiEnabled = false) {
+    readonly webuiEnabled = false, readonly webuiState?: WebuiActivation,
+    private readonly observeWebui: (home: string) => Promise<WebuiActivation> = webuiActivation) {
     this.directory = path.join(home, "software-updates");
   }
   private command(command: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv): Promise<string> {
@@ -468,7 +474,10 @@ export class NativeSoftwareUpdates {
   }
   /** Fail closed: qualification is required unless WebUI is certainly inactive. */
   private async pairQualificationRequired(): Promise<boolean> {
-    return this.webuiEnabled || await webuiActivation(this.home) !== "inactive";
+    if (this.webuiEnabled) return true;
+    // Held observation (from the running child) AND a fresh read at every check: a later enable can only add the requirement.
+    const now = await this.observeWebui(this.home);
+    return (this.webuiState === undefined ? now : combineWebuiActivation(this.webuiState, now)) !== "inactive";
   }
   private async verifyPairPayload(root: string, plan: Plan): Promise<void> {
     // Core may materialize a different locked/vendored Plugins tree than the

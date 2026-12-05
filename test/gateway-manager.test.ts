@@ -53,6 +53,32 @@ test("gateway plugin override activation, disable, baseline and failed-start rol
   assert.deepEqual(restored.effective().gatewayPlugins, {});
 });
 
+test("WebUI state is reported at load and on every live activation/deactivation, pending changes never lower it", async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "gateway-webui-state-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await writeFile(path.join(home, "webui.mjs"), `export default {apiVersion:1,async create(){return {channel:{name:'webui',async start(){},async stop(){},async send(){}}}}}`);
+  const settings = new SettingsService(path.join(home, "settings.local.yaml"), {}); await settings.load();
+  const harness = new Harness({ runtime: new FakeRuntime(), tickMs: 60000 });
+  const manager = new GatewayManager(harness, settings, { home, agent: "test", approvers: [] }, {});
+  await manager.load();
+  const reports: boolean[] = []; manager.onWebuiChange = () => reports.push(manager.webuiLoaded());
+  assert.equal(manager.webuiLoaded(), false, "no WebUI at start");
+  // Enabled after start: prepared (pending) already counts, then it activates.
+  await settings.setGatewayPlugin("webui", { module: "webui.mjs" });
+  await manager.request("webui");
+  assert.equal(manager.webuiLoaded(), true, "a prepared activation is never reported lower than reality");
+  await manager.tick();
+  assert.equal(manager.webuiLoaded(), true);
+  // Disable on disk: the live gateway keeps running until the deactivation boundary.
+  await settings.setGatewayPlugin("webui", { module: "webui.mjs", disabled: true });
+  assert.equal(manager.webuiLoaded(), true, "disable on disk alone does not lower the loaded state");
+  await manager.request("webui");
+  assert.equal(manager.webuiLoaded(), true, "pending deactivation still counts as loaded");
+  await manager.tick();
+  assert.equal(manager.webuiLoaded(), false, "only the completed deactivation lowers it");
+  assert.deepEqual(reports, [true, true, true, false], "prepare, activate, prepare-disable (still loaded), deactivate");
+});
+
 test("adopted home follows replacement and removal across multiple gateways; explicit home wins", async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "gateway-route-"));
   t.after(() => rm(home, { recursive: true, force: true }));

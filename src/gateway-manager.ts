@@ -29,6 +29,10 @@ export class GatewayManager {
     }
     return blockers;
   }
+  /** True while WebUI is loaded or prepared to be: pending activations count, so the answer is never lower than reality. */
+  webuiLoaded(): boolean { return this.active.has("webui") || !!this.pending.get("webui")?.instance; }
+  /** Called after every change that can alter webuiLoaded() (preparation, activation, deactivation). */
+  onWebuiChange?: () => void;
   private adoptedHome?: import("./types.js").Address;
   /** Only replace a default we adopted ourselves; explicit operator routes win. */
   private reconcileHome(): void {
@@ -115,6 +119,7 @@ export class GatewayManager {
     } finally { this.preparing--; }
     if (this.generations.get(name) !== generation) return;
     this.pending.set(name, { instance, label: spec?.module ?? "baseline", spec });
+    if (name === "webui") this.onWebuiChange?.();
   }
   async tick(): Promise<void> {
     if (this.changing) return;
@@ -132,6 +137,7 @@ export class GatewayManager {
           } else this.active.delete(name);
           this.reconcileHome();
           if (this.pending.get(name) === change) this.pending.delete(name);
+          if (name === "webui") this.onWebuiChange?.();
           if (this.generations.get(name) === generation) {
             this.errors.delete(name);
             this.settings.appliedPlugin("gatewayPlugins", name, change.spec);

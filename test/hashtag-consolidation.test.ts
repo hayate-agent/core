@@ -156,7 +156,10 @@ test("CLI wiring and PI purpose isolation stay connected to the tested dispatche
   assert.match(cli, /createHashtagStartup\(runtime, settings, plugins\)/);
   assert.match(cli, /topicLabeler: hashtag\.topicLabeler/);
   assert.match(cli, /languageService\([^\n]+hashtag\.plugin/);
-  assert.match(cli, /hashtag: config\.hashtag/);
+  // The installation defaults for the settings service are built in one shared place, used by cli.ts.
+  assert.match(cli, /new SettingsService\([^\n]+runtimeSettingsDefaults\(config\)/);
+  const settingsSource = await readFile(new URL("../src/settings.ts", import.meta.url), "utf8");
+  assert.match(settingsSource, /hashtag: config\.hashtag/);
   assert.match(cli, /hashtagModel: "hashtag.model"/);
   const runtime = await readFile(new URL("../src/runtime/pi.ts", import.meta.url), "utf8");
   assert.match(runtime, /options.assessmentPurpose === "hashtag"/);

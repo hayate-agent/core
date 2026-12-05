@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { SessionLock } from "./session-lock.js";
-import { NativeSoftwareUpdates, containerRuntime, softwareUpdatePolicy, webuiActivatedFromHome, type SoftwareUpdatePolicy } from "./software-updates.js";
+import { NativeSoftwareUpdates, containerRuntime, softwareUpdatePolicy, webuiActivation, combineWebuiActivation, type WebuiActivation, type SoftwareUpdatePolicy } from "./software-updates.js";
 
 export interface ForegroundOptions { updates?: { home: string; policy: SoftwareUpdatePolicy; external?: boolean }; delegateOwner?: boolean }
 export async function foregroundOptions(args: string[]): Promise<ForegroundOptions> {
@@ -19,6 +19,32 @@ export async function foregroundOptions(args: string[]): Promise<ForegroundOptio
 /** A launcher that predates a policy key hands its own, older view of the configuration to the
  * installation it delegates to. The production entry (delegateOwner) therefore always re-reads its
  * own current configuration; explicit options remain authoritative for embedded callers and tests. */
+/** WebUI activation the update owner must assume. The authority is the running child's own loaded settings,
+ * which it reports with "hayate-runtime-ready"; until then (and for a child that does not report) the state is
+ * "unknown", never a pre-start sample, so a settings change racing the child's startup cannot be missed. The child's
+ * state is combined, fail-closed, with the current on-disk state: a later disable only takes effect at the next
+ * start, and a later enable already applies to the next start. The observation is held from child start until the
+ * exit has been fully processed (owner refresh AND activation decision), and only then released. */
+export class RunningWebui {
+  private started: WebuiActivation | undefined;
+  constructor(private readonly observe: () => Promise<WebuiActivation>) {}
+  begin(): void { this.started = "unknown"; }
+  report(webui: unknown): void { if (this.started !== undefined && typeof webui === "boolean") this.started = webui ? "active" : "inactive"; }
+  async current(): Promise<WebuiActivation> {
+    const now = await this.observe();
+    return this.started === undefined ? now : combineWebuiActivation(this.started, now);
+  }
+  release(): void { this.started = undefined; }
+}
+
+/** A replacement owner (policy, baseline or WebUI-state change) takes over exactly like the original: stopped when
+ * shutting down, started (periodic checks, retained prepared notice) when the runtime is already ready, and left for
+ * the pending "hayate-runtime-ready" otherwise. Without this, a live state change would silently end update checks. */
+export function adoptReplacementOwner(owner: { start(): void; stop(): void }, state: { stopping: boolean; runtimeReady: boolean }, flush: () => void): void {
+  if (state.stopping) owner.stop();
+  else if (state.runtimeReady) { owner.start(); flush(); }
+}
+
 export async function startupPolicy(options: ForegroundOptions): Promise<SoftwareUpdatePolicy> {
   if (!options.updates) throw Error("No software update options");
   if (!options.delegateOwner) return options.updates.policy;
@@ -54,13 +80,16 @@ export async function runForeground(entrypoint: string, args: string[], nodeArgs
   };
   const ack = (id: string) => { clearTimeout(receipts.get(id)); receipts.delete(id); flush(); };
   const clearReceipts = () => { for (const timer of receipts.values()) clearTimeout(timer); receipts.clear(); };
+  // A running child keeps the WebUI it started with until it exits: a valid on-disk disable only takes effect
+  // at lifecycle activation/restart, so the owner must not stop requiring pair qualification before then.
+  const runningWebui = new RunningWebui(() => webuiActivation(options.updates!.home));
   const makeOwner = async (policy: SoftwareUpdatePolicy) => {
-    const webui = await webuiActivatedFromHome(options.updates!.home);
+    const webui = await runningWebui.current();
     const owner = new NativeSoftwareUpdates(options.updates!.home, policy, (event, detail) => {
       if (owner !== updates) return;
       if (event === "prepared") { preparedNotice = detail; flush(); }
       else send({ type: "hayate-software-event", event, detail });
-    }, undefined, options.updates!.external, baseline(entrypoint), webui);
+    }, undefined, options.updates!.external, baseline(entrypoint), webui === "active", webui, () => runningWebui.current());
     return owner;
   };
   const delegate = async (selected: string) => {
@@ -78,6 +107,7 @@ export async function runForeground(entrypoint: string, args: string[], nodeArgs
     const selected = updates?.entrypoint(entrypoint) ?? entrypoint;
     if (options.delegateOwner && realpathSync(selected) !== realpathSync(ownEntrypoint)) return await delegate(selected);
   } catch (error) { await updates?.close(); await lock?.release(); throw error; }
+  let runtimeReady = false;  // set by hayate-runtime-ready; a replacement owner must start whenever the runtime is already ready
   let refreshing = Promise.resolve();
   const refresh = () => {
     const next = refreshing.then(async () => {
@@ -85,12 +115,12 @@ export async function runForeground(entrypoint: string, args: string[], nodeArgs
       const { loadConfig } = await import("./config.js");
       const policy = softwareUpdatePolicy((await loadConfig(options.updates.home)).softwareUpdates);
       if (stopping) return;
-      const webui = await webuiActivatedFromHome(options.updates.home);
-      if (JSON.stringify(policy) !== JSON.stringify(updates?.policy) || updates?.baseline !== baseline(entrypoint) || updates?.webuiEnabled !== webui) {
+      const webui = await runningWebui.current();
+      if (JSON.stringify(policy) !== JSON.stringify(updates?.policy) || updates?.baseline !== baseline(entrypoint) || updates?.webuiState !== webui) {
         await updates?.close();
         if (stopping) return;
         preparedNotice = undefined; updates = await makeOwner(policy); await updates.open();
-        if (stopping) updates.stop();
+        adoptReplacementOwner(updates, { stopping, runtimeReady }, flush);
       }
     });
     refreshing = next.catch(() => {}); return next;
@@ -103,11 +133,14 @@ export async function runForeground(entrypoint: string, args: string[], nodeArgs
     while (!stopping) {
       const env = { ...process.env }; delete env.HAYATE_RESTART_SESSION;
       if (resumeSession) env.HAYATE_RESTART_SESSION = resumeSession;
+      if (options.updates) runningWebui.begin();
+      runtimeReady = false;
       child = spawn(process.execPath, [...nodeArgs, updates?.entrypoint(entrypoint) ?? entrypoint, ...args], { stdio: ["inherit", "inherit", "inherit", "ipc"], env });
       child.on("message", message => {
-        const value = message as { type?: string; id?: string; action?: string; session?: string };
+        const value = message as { type?: string; id?: string; action?: string; session?: string; webui?: unknown };
         if (value?.type === "hayate-restart" && /^[a-f0-9-]{36}$/.test(value.session ?? "")) resumeSession = value.session;
-        if (value?.type === "hayate-runtime-ready") void refresh().then(() => { if (!stopping) { updates?.start(); flush(); } }).catch(() => {});
+        if (value?.type === "hayate-webui-state") { runningWebui.report(value.webui); void refresh().catch(() => {}); }
+        if (value?.type === "hayate-runtime-ready") { runtimeReady = true; runningWebui.report(value.webui); void refresh().then(() => { if (!stopping) { updates?.start(); flush(); } }).catch(() => {}); }
         if (value?.type === "hayate-software-ack" && receipts.has(value.id!)) ack(value.id!);
         if (value?.type !== "hayate-software-request" || !/^[a-f0-9-]{36}$/.test(value.id ?? "") || !["status", "check", "install", "update"].includes(value.action ?? "")) return;
         const id = value.id!; receipts.set(id, undefined);
@@ -119,11 +152,11 @@ export async function runForeground(entrypoint: string, args: string[], nodeArgs
       const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
         child!.once("error", reject); child!.once("close", (code, signal) => resolve({ code, signal }));
       });
-      child = undefined; clearReceipts();
+      child = undefined; runtimeReady = false; clearReceipts();
       if (stopping) return result.code === 1 ? 1 : stopCode;
       if (result.code !== 75) return result.code ?? (result.signal === "SIGINT" ? 130 : 1);
       await refresh(); if (stopping) return stopCode;
-      await updates?.afterExit(); if (stopping) return stopCode;
+      await updates?.afterExit(); runningWebui.release(); if (stopping) return stopCode;
       preparedNotice = undefined;
       const selected = updates?.entrypoint(entrypoint) ?? entrypoint;
       if (options.delegateOwner && realpathSync(selected) !== realpathSync(ownEntrypoint)) {

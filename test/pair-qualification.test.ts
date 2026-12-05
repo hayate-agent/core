@@ -52,3 +52,61 @@ test("delegated launcher loads its own configuration, so an older launcher's pol
   await writeFile(path.join(home, "hayate-agent.yaml"), "agent: x\n");
   assert.equal((await startupPolicy({ updates: { home, policy: stale }, delegateOwner: true })).pairQualification, undefined);
 });
+
+test("the running child's own loaded settings are the authority; a startup race or silent child stays fail-closed", async () => {
+  const { RunningWebui } = await import("../src/launcher.js");
+  const { combineWebuiActivation } = await import("../src/software-updates.js");
+  assert.equal(combineWebuiActivation("inactive", "inactive"), "inactive");
+  assert.equal(combineWebuiActivation("unknown", "inactive"), "unknown");
+  assert.equal(combineWebuiActivation("inactive", "unknown"), "unknown");
+  assert.equal(combineWebuiActivation("unknown", "active"), "active");
+  assert.equal(combineWebuiActivation("active", "inactive"), "active");
+  // Startup race: disk says inactive before and after, the child nevertheless loaded WebUI as active in between.
+  let disk: "active" | "inactive" | "unknown" = "inactive";
+  const raced = new RunningWebui(async () => disk);
+  raced.begin();
+  assert.equal(await raced.current(), "unknown", "child started but has not reported: never inferred from a pre-start sample");
+  raced.report(true);
+  assert.equal(await raced.current(), "active", "child's own state wins over a disk that says inactive");
+  assert.equal(await raced.current(), "active", "still held for the activation decision after exit");
+  raced.release();
+  assert.equal(await raced.current(), "inactive", "released only after the exit was fully processed");
+  // A child that reports inactive, then the disk changes: disk can only add requirements, never remove them.
+  const quiet = new RunningWebui(async () => disk);
+  quiet.begin(); quiet.report(false);
+  assert.equal(await quiet.current(), "inactive");
+  disk = "active"; assert.equal(await quiet.current(), "active");
+  disk = "unknown"; assert.equal(await quiet.current(), "unknown");
+  // Malformed reports from a child are ignored (still unknown).
+  const odd = new RunningWebui(async () => "inactive");
+  odd.begin(); odd.report("false"); odd.report(undefined);
+  assert.equal(await odd.current(), "unknown");
+  // No child at all: the on-disk state decides.
+  assert.equal(await new RunningWebui(async () => "inactive").current(), "inactive");
+});
+
+test("enable after start followed by a pending disable keeps qualification required until the child reports deactivation", async () => {
+  const { RunningWebui } = await import("../src/launcher.js");
+  let disk: "active" | "inactive" | "unknown" = "inactive";
+  const webui = new RunningWebui(async () => disk);
+  webui.begin(); webui.report(false);                       // child ready: WebUI not loaded
+  assert.equal(await webui.current(), "inactive");
+  disk = "active"; webui.report(true);                      // enabled live (hayate-webui-state from the child)
+  disk = "inactive";                                        // disabled on disk; live deactivation still pending
+  assert.equal(await webui.current(), "active", "owner refresh and update checks still require qualification");
+  webui.report(false);                                      // child completed the deactivation
+  assert.equal(await webui.current(), "inactive");
+});
+
+test("a replacement owner keeps update checks and the retained prepared notice alive after a live state change", async () => {
+  const { adoptReplacementOwner } = await import("../src/launcher.js");
+  const calls: string[] = [];
+  const owner = { start: () => calls.push("start"), stop: () => calls.push("stop") };
+  adoptReplacementOwner(owner, { stopping: false, runtimeReady: true }, () => calls.push("flush"));
+  assert.deepEqual(calls, ["start", "flush"], "runtime already ready: the replacement starts at once");
+  calls.length = 0;
+  adoptReplacementOwner(owner, { stopping: false, runtimeReady: false }, () => calls.push("flush"));
+  assert.deepEqual(calls, [], "runtime not ready yet: hayate-runtime-ready will start it");
+  adoptReplacementOwner(owner, { stopping: true, runtimeReady: true }, () => calls.push("flush"));
+  assert.deepEqual(calls, ["stop"], "shutting down: the replacement is stopped, never started");
+});
