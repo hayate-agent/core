@@ -1,5 +1,6 @@
 import { renderTask, validatePlanUpdate, commitTaskOutcome, type TaskRef, type TaskTodo, type TaskOutcome } from "./task-lifecycle.js";
 import { completionFailureDetail } from "./validator.js";
+import { TaskToolEvidenceStore } from "./task-tool-evidence.js";
 /**
  * The agent loop. One long-running process; per conversation (session key) a FIFO
  * of inputs, processed one turn at a time. A periodic tick re-enters idle sessions
@@ -653,11 +654,11 @@ export class Harness {
     if (!validCronCheckpoint(candidate)) throw Error("Invalid bounded cron checkpoint");
     this.cronCheckpoints.set(input, structuredClone(candidate));
   }
-  private readonly taskToolEvidence = new WeakMap<Inbound, Array<{ name: string; error: boolean; result?: string; omitted?: true }>>();
+  private readonly taskToolEvidence = new TaskToolEvidenceStore();
   taskPlanEvidence(key: string): unknown {
     const input = this.sessions.get(key)?.current;
-    return input ? { tools: this.taskToolEvidence.get(input) ?? [],
-      outcomes: this.opts.executionStore?.list(key).filter(t => t.dependency?.taskRef?.id === input.taskRef?.id).slice(-8)
+    return input ? { tools: input.taskRef ? this.taskToolEvidence.get(key, input.taskRef) : [],
+      outcomes: this.opts.executionStore?.list(key).filter(t => !!input.taskRef && t.dependency?.taskRef?.id === input.taskRef.id && t.dependency.taskRef.generation === input.taskRef.generation).slice(-8)
         .map(t => ({ id: t.id, status: t.status, result: t.result?.slice(0, 2000) })) } : undefined;
   }
   private operatorTaskInstructions(input: Inbound): string | undefined {
@@ -1226,6 +1227,22 @@ export class Harness {
       !e.parentStopped && !e.ownershipHold && e.status !== "cancelled");
   }
 
+  /** A settled semantic hold has no running writer. Delivering fresh scoped parent
+   * evidence is not resume/retry authority: the strategy must independently assess
+   * the retained result before admitting any further effect. */
+  private settledChildDecision(key: string, task: DurableTask, args: unknown): boolean {
+    if (!args || typeof args !== "object") return false;
+    const input = args as { action?: unknown; id?: unknown };
+    if (input.action !== "decide" || typeof input.id !== "string") return false;
+    return !!this.opts.executionStore?.list(key).some(e => e.id === input.id &&
+      e.dependency?.taskId === task.id && e.dependency.original === task.original &&
+      (!task.taskRef || e.dependency.taskRef?.id === task.taskRef.id && e.dependency.taskRef.generation === task.taskRef.generation) &&
+      !e.token && !e.intent && !e.question && !e.parentStopped && !e.ownershipHold &&
+      e.recoveryEnrollment === "current" && ["paused", "blocked"].includes(e.status) &&
+      !!e.settledEffect && !!e.assessmentHold &&
+      ["assessment-waiting", "assessment-blocked"].includes(e.diagnosticCode ?? ""));
+  }
+
   /** Provenance only: a scoped child belongs to its task; an unscoped one may belong
    * to any task except one created after it was already outstanding. */
   private readonly restoredTaskInputs = new WeakSet<Inbound>();
@@ -1377,7 +1394,8 @@ export class Harness {
         plugin_subagent: ["start", "list", "result"],
         plugin_loop: ["status"],
       };
-      if (tool in allowed && (typeof action !== "string" || !allowed[tool].includes(action)))
+      const scopedDecision = tool === "plugin_dispatch" && this.settledChildDecision(key, independentTask, args);
+      if (tool in allowed && !scopedDecision && (typeof action !== "string" || !allowed[tool].includes(action)))
         throw new ToolGuardError("worker_orchestration_denied", "Independent parent step may delegate new work or inspect status, but cannot replay or control retained workers");
     }
     if (!input?.waitCheck) return;
@@ -3111,7 +3129,7 @@ export class Harness {
       const assessmentController = new AbortController(); this.recoveryAssessmentAbort.add(assessmentController);
       try {
         plan = await this.opts.completionCheck(input, JSON.stringify({
-          dependencyReconciliation: "These blocked children remain execution-fenced: do not retry, resume, cancel, resolve or replay their tools or effects. Assess the full original mandate and recent host evidence. Return continue only with a concrete DIFFERENT independent parent step within that original authority and deadline, not work assigned to the blocked child. A valid continue admits that step once. Return blocked/waiting for a true global hold. No worktree inspection has occurred; do not claim otherwise.",
+          dependencyReconciliation: "These blocked children remain execution-fenced: do not retry, resume, cancel, resolve or replay their tools or effects. Assess the full original mandate and recent host evidence. Return continue with one concrete independent parent step within that original authority and deadline. For a settled semantic hold with no running writer, that step may inspect the exact external prerequisite and deliver new evidence through a scoped parent decision (plugin_dispatch decide) to the SAME execution; its independent strategy assessment, not this proposal, decides any further work. Do not duplicate child work or create a replacement writer. A valid continue admits that step once. Return blocked/waiting for a true global hold. No worktree inspection has occurred; do not claim otherwise.",
           executions: pending.map(e => ({ id: e.id, status: e.status, input: e.input?.slice(0, 8000), dependency: e.dependency,
             recoveryReason: e.recoveryReason, diagnosticCode: e.diagnosticCode,
             // The answered retained question is task-bound historical evidence,
@@ -3122,7 +3140,8 @@ export class Harness {
                 retainedAssessment: { question: e.question.text.slice(0, 4000), answer: e.question.answer.slice(0, 4000) },
               } : {}),
             intent: e.intent && { key: e.intent.key, replay: e.intent.replay, settled: e.intent.result !== undefined },
-            settledEffect: e.settledEffect && { key: e.settledEffect.key }, parentStopped: e.parentStopped }))
+            settledEffect: e.settledEffect && { key: e.settledEffect.key,
+              result: e.settledEffect.result.slice(0, 8000), truncated: e.settledEffect.result.length > 8000 }, parentStopped: e.parentStopped }))
         }), assessmentController.signal, (value, evidence) => { diagnostic = value; detail = completionFailureDetail(evidence); });
       } catch { diagnostic = "technical"; }
       finally { this.recoveryAssessmentAbort.delete(assessmentController); }
@@ -4293,7 +4312,6 @@ export class Harness {
     let telemetryTools = 0;
     let memoryTools = 0;
     const progressTools: Array<{ name: string; error: boolean; result?: string; omitted?: true }> = [];
-    this.taskToolEvidence.set(input, progressTools);
     let progressBytes = 0;
     const workReceipts = createHash('sha256');
     let workTools = 0;
@@ -4335,7 +4353,9 @@ export class Harness {
             let result: string | undefined;
             try { result = event.evidence ?? event.detail; } catch { /* absent evidence */ }
             if (result && result.length > 4000) result = boundedEvidence(result, 4000);
-            progressTools.push({ name: event.name.slice(0, 100), error: !!event.error, ...(result ? { result } : {}) });
+            const evidence = { name: event.name.slice(0, 100), error: !!event.error, ...(result ? { result } : {}) };
+            progressTools.push(evidence);
+            if (input.taskRef) this.taskToolEvidence.add(s.key, input.taskRef, evidence);
             progressBytes += result?.length ?? 0;
             while (progressTools.length > 20) progressBytes -= progressTools.shift()!.result?.length ?? 0;
             for (const old of progressTools) {
@@ -4667,7 +4687,7 @@ export class Harness {
         }
         const parentAdmission = this.tasks(s).find(t => t.id === input.taskId)?.recoveryAdmission;
         const dependencyEvidence = parentAdmission?.independent ? JSON.stringify({
-          independentParentStep: "Continue only with a DIFFERENT independent step of the original mandate. Blocked child effects must not be replayed or controlled. A model wait/blocked proposal alone is not a global hold.",
+          independentParentStep: "Continue only with a concrete independent step of the original mandate. Blocked child effects must not be replayed or controlled. For a settled semantic hold without a running writer, inspect the exact prerequisite and deliver genuinely new evidence through a scoped parent decision to the SAME execution; its strategy independently reassesses before further work. Do not duplicate child work or create a replacement writer. A model wait/blocked proposal alone is not a global hold.",
           executions: this.opts.executionStore?.list(s.key).filter(e => e.dependency?.taskId === input.taskId)
         }) : "";
         const assessed = await this.opts.completionCheck(assessmentInput,

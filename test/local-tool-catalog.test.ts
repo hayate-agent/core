@@ -9,14 +9,14 @@ import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 test('real SDK local tool schemas are deferred/discoverable, restrictions preserved; native compaction uses small budget',async t=>{
  const home=await mkdtemp(path.join(os.tmpdir(),'local-tool-catalog-'));t.after(()=>rm(home,{recursive:true,force:true}));
  const models=await ModelRuntime.create();models.registerProvider('local-fixture',{api:'openai-completions',baseUrl:'https://offline.invalid',apiKey:'offline',models:['model','frontier'].map(id=>({id,name:'Fixture',api:'openai-completions',reasoning:false,input:['text'],contextWindow:262144,maxTokens:4096,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}))});
- const pluginTools=()=>Array.from({length:30},(_,i)=>({name:'plugin_large_'+i,description:'Large fixture '+i,parameters:{type:'object',properties:{input:{type:'string',description:'metadata'.repeat(1000)}}},execute:async()=> 'no effects'}));
+ const pluginTools=()=>Array.from({length:30},(_,i)=>({name:'plugin_large_'+i,description:'Large fixture '+i,parameters:{type:'object',properties:{input:{type:'string',description:'metadata'.repeat(1000)}}},execute:async()=> 'no effects'})).concat([{name:'plugin_session_query',description:'Always available history SQL',parameters:{type:'object',properties:{}},execute:async()=> 'history'}]);
  const steps:Array<{key:string;id:string;reply:string;tools:number;failed:boolean}>=[];
  const options={captureStep:async(key:string,step:any)=>{steps.push({key,...step});},cwd:home,sessionsDir:path.join(home,'sessions'),skillPaths:[],model:'local-fixture/model',personaSections:async()=>[],pluginTools,
   contextBudgets:()=>({mainContextTokens:262144,workerContextTokens:131072,localModels:['local-fixture/model'],localMainContextTokens:16384,localWorkerContextTokens:8192}),approvals:{mode:'off' as const,tools:[]}};
  const runtime=new PiRuntime(options);(runtime as any).modelRuntime=async()=>models;
  const wrapped:any=await runtime.open('matrix:fixture');const session=wrapped.session;
  try{
-  assert.ok(session.getActiveToolNames().includes('tool_search'));assert.ok(!session.getActiveToolNames().includes('plugin_large_0'));
+  assert.ok(session.getActiveToolNames().includes('tool_search'));assert.ok(!session.getActiveToolNames().includes('plugin_large_0'));assert.ok(session.getActiveToolNames().includes('plugin_session_query'));
   const all=session.getAllTools();assert.ok(all.some((tool:any)=>tool.name==='plugin_large_0'&&tool.exposure==='deferred'));
   const before=JSON.stringify(all.filter((tool:any)=>session.getActiveToolNames().includes(tool.name)).map((tool:any)=>tool.parameters)).length;
   const total=JSON.stringify(all.map((tool:any)=>tool.parameters)).length;assert.ok(before<total/4);
@@ -50,9 +50,9 @@ test('real SDK local tool schemas are deferred/discoverable, restrictions preser
  const mixed=new PiRuntime({...options,model:'local-fixture/frontier'});(mixed as any).modelRuntime=async()=>models;
  const frontier:any=await mixed.open('matrix:frontier');assert.equal(frontier.session.getActiveToolNames().filter((name:string)=>name.startsWith('plugin_large_')).length,30);
  frontier.session.waitForIdle=async()=>{};
- frontier.session.prompt=async()=>{assert.equal(frontier.session.getActiveToolNames().filter((name:string)=>name.startsWith('plugin_large_')).length,0);};
+ frontier.session.prompt=async()=>{assert.equal(frontier.session.getActiveToolNames().filter((name:string)=>name.startsWith('plugin_large_')).length,0);assert.ok(frontier.session.getActiveToolNames().includes('plugin_session_query'));};
  await frontier.setModel('local-fixture/model');await frontier.prompt('local switch');
- frontier.session.prompt=async()=>{assert.equal(frontier.session.getActiveToolNames().filter((name:string)=>name.startsWith('plugin_large_')).length,30);};
+ frontier.session.prompt=async()=>{assert.equal(frontier.session.getActiveToolNames().filter((name:string)=>name.startsWith('plugin_large_')).length,30);assert.ok(frontier.session.getActiveToolNames().includes('plugin_session_query'));};
  await frontier.setModel('local-fixture/frontier');await frontier.prompt('frontier switch');await frontier.dispose();
  const restricted=new PiRuntime({...options,tools:[]});(restricted as any).modelRuntime=async()=>models;
  const noTools:any=await restricted.open('matrix:restricted');assert.deepEqual(noTools.session.getActiveToolNames(),[]);await noTools.dispose();

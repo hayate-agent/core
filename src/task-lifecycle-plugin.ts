@@ -58,6 +58,10 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
         if (!task) throw Error("Exact stored task required");
         if (args.action === "show") return JSON.stringify(task);
         if (!input || !["channel", "api"].includes(input.source) && args.action !== "propose-plan") throw Error("Actual operator input required");
+        if (args.action === "propose-plan" && (!input.taskRef || input.taskRef.id !== task.id ||
+            input.taskRef.generation !== task.generation || !store.taskIsOpen(input.taskRef) || !Array.isArray(args.plan))) {
+          throw Error("Plan must belong to the current open order");
+        }
         const proposal = { action: args.action, task: { id: task.id, generation: task.generation, revision: task.revision,
           operatorStatus: task.operatorStatus, original: task.original, sources: task.sources, technical: task.technical, plan: task.plan },
           ...(args.action === "propose-plan" ? { plan: args.plan, observed: harness.taskPlanEvidence(ctx.sessionKey) } : {}) };

@@ -22,4 +22,4 @@ export async function materializeSkillCatalog(home:string,skills:readonly SkillI
 /** Keep only the maintenance escape hatch eager. Other permitted plugin schemas
  * remain searchable; eagerly repeating orchestration/memory/messaging catalogs
  * in every local request defeats task-selected context. Permissions do not change. */
-export const essentialPluginTools=new Set(['plugin_context_maintenance','plugin_skill_search','plugin_skill_learn']);
+export const essentialPluginTools=new Set(['plugin_context_maintenance','plugin_skill_search','plugin_skill_learn','plugin_session_query']);

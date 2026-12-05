@@ -282,6 +282,7 @@ export interface AgentRuntime {
   models?(): Promise<string[]>;
   /** The same models with the reasoning levels each supports (for a model picker). */
   modelChoices?(): Promise<Array<{ ref: string; reasoning: string[] }>>;
+  newChatDefaults?(cwd?: string): Promise<{ model?: string; thinking?: string }>;
   sessions?(key: string, offset?: number): Promise<import("./sessions.js").SessionSummary[]>;
   /** Read the exact resume binding without creating/activating a model session. */
   /** Metadata-only durable worker evidence, before any opaque execution intent. Never opens models/tools/MCP. */

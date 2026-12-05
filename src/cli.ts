@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { retiredSessionMatch } from "./task-lifecycle.js";
 import { isOperatorInput } from "./operator-identity.js";
 import { hashtagModel } from "./hashtag-config.js";
 import { reasoningEffortNoneModels } from "./product-paths.js";
@@ -42,6 +43,8 @@ import { LocalMemory } from "./memory-local.js";
 import { MemoryService } from "./builtin-plugins/memory-service.js";
 import { MemoryProviderLifecycle } from "./memory-provider-lifecycle.js";
 import { memoryPlugin } from "./builtin-plugins/memory-plugin.js";
+import { sessionQueryHost } from "./session-query-host.js";
+import { LocalSessionHistory } from "./session-history.js";
 import { WorkingMemory } from "./working-memory.js";
 import { compactSkillCatalog, materializeSkillCatalog } from "./local-context.js";
 import { memoryOrchestrationPlugin } from "./builtin-plugins/memory-orchestration-plugin.js";
@@ -706,6 +709,7 @@ async function main(argv: string[]): Promise<void> {
           nativeSoftwareUpdates: !containerRuntime() && config.softwareUpdates?.enabled !== false },
         updateAdmission: harness,
         cancel: (key, id) => harness.cancel(key, id),
+        retiredSession: key => retiredSessionMatch(key, config.taskLifecycle?.retiredSessions ?? []),
         models: () => runtime.models(),
         defaultModel: () => effectiveModels().model,
       }),
@@ -851,7 +855,7 @@ async function main(argv: string[]): Promise<void> {
   const componentPlugins = await components.startupPlugins(config.plugins ?? []).catch(error => {
     log(`components unavailable: ${error instanceof Error ? error.message : error}`); return [] as string[];
   });
-  await plugins.load([...(config.plugins ?? []), ...componentPlugins], { agent: config.agent, home: config.home, cwd: config.cwd, executionContexts: executionContextCapability, foregroundWork: work => harness.withForegroundWork(work), mcpTools: mcp.dashboardHost(config.cwd), orders: orderViews(executions, id => harness.orderRuntime(id)), cron: { list: key => scheduler.view(key) }, models: { list: async () => (await runtime.modelChoices?.()) ?? [] }, config: hostConfig(configOverlays) }, [...builtinCommandNames, "sessions", "resume", ...skills.map((s) => s.name)], ["console", "api", "dispatch", ...Object.keys(bundledGatewayModules()), ...harness.channels.keys()], [...(config.typeSafeDecisions ? [typeSafeDecisionPlugin, createTypeSafeAPIPlugin(config.typeSafeDecisions)] : []), languageService(() => settings.effective().language ?? {}), configOverlayPlugin(configOverlays), hashtag.plugin, cronCheckpointPlugin(harness), operatorRulesPlugin(harness, operatorRules, key => {
+  await plugins.load([...(config.plugins ?? []), ...componentPlugins], { agent: config.agent, home: config.home, cwd: config.cwd, executionContexts: executionContextCapability, foregroundWork: work => harness.withForegroundWork(work), mcpTools: mcp.dashboardHost(config.cwd), orders: orderViews(executions, id => harness.orderRuntime(id)), cron: { list: key => scheduler.view(key) }, models: { list: async () => (await runtime.modelChoices?.()) ?? [], defaults: async (cwd) => runtime.newChatDefaults?.(cwd) ?? effectiveModels() }, config: hostConfig(configOverlays) }, [...builtinCommandNames, "sessions", "resume", ...skills.map((s) => s.name)], ["console", "api", "dispatch", ...Object.keys(bundledGatewayModules()), ...harness.channels.keys()], [...(config.typeSafeDecisions ? [typeSafeDecisionPlugin, createTypeSafeAPIPlugin(config.typeSafeDecisions)] : []), languageService(() => settings.effective().language ?? {}), configOverlayPlugin(configOverlays), hashtag.plugin, cronCheckpointPlugin(harness), operatorRulesPlugin(harness, operatorRules, key => {
     const input = harness.sessions.get(key)?.current;
     return !!input && (input.source === "api" && input.operatorIngress === true || input.source === "channel" &&
       isOperatorInput(input, admins));
@@ -900,7 +904,7 @@ async function main(argv: string[]): Promise<void> {
     }), subagentPlugin(subagents,async()=>{await persist();}), ...(reloadableTools ? [reloadableToolsPlugin(reloadableTools)] : []), wasmToolsPlugin(config.home, config.wasmTools ?? []), continuationPlugin(harness), loopManagementPlugin(harness, key => {
       const input = harness.sessions.get(key)?.current;
       return !!input && (input.source === "api" || input.source === "channel" && isOperatorInput(input, admins));
-    }), improvementPlugin(improvement!), protectedContentPlugin(protectedContent), gatewayManagerPlugin(gatewayManager, settings), messagePlugin(config.home, gatewayManager), conversationPolicyPlugin(settings, harness), policyManagerPlugin(policyManager, settings), extensionManagerPlugin(extensionManager, settings), gatewayPlugin(settings, harness), contextPlugin(maintenance, settings), ...(config.memory.enabled ? [memoryPlugin(memory), ...(config.memory.consolidation ? [memoryConsolidationHost(config.memory.consolidation, runtime, memory, log)] : [])] : []), skillSearchPlugin(skillCatalog, adaptiveSkills ? (key, q, n) => adaptiveSkills.find(key, q, n) : undefined), ...(adaptiveSkills ? [adaptiveSkills.plugin()] : []), ...reviewEngine.plugins], [settings.desired().gatewayPlugins?.webui?.module].filter((value): value is string => typeof value === "string"));
+    }), improvementPlugin(improvement!), protectedContentPlugin(protectedContent), gatewayManagerPlugin(gatewayManager, settings), messagePlugin(config.home, gatewayManager), conversationPolicyPlugin(settings, harness), policyManagerPlugin(policyManager, settings), extensionManagerPlugin(extensionManager, settings), gatewayPlugin(settings, harness), contextPlugin(maintenance, settings), await sessionQueryHost(new LocalSessionHistory(config.home, () => sessionProvider)), ...(config.memory.enabled ? [memoryPlugin(memory), ...(config.memory.consolidation ? [memoryConsolidationHost(config.memory.consolidation, runtime, memory, log)] : [])] : []), skillSearchPlugin(skillCatalog, adaptiveSkills ? (key, q, n) => adaptiveSkills.find(key, q, n) : undefined), ...(adaptiveSkills ? [adaptiveSkills.plugin()] : []), ...reviewEngine.plugins], [settings.desired().gatewayPlugins?.webui?.module].filter((value): value is string => typeof value === "string"));
   // Registration may happen during plugin activation; reject an unresolved name before admitting work.
   void plugins.validators.current;
   void plugins.dispatchDecisions.current;
