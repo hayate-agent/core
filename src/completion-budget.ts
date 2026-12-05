@@ -5,7 +5,9 @@ import type { CompletionAuthorization, CompletionPrompt } from "./completion-che
  * <= 16000 is an estimate, NOT an actual model-token guarantee. */
 export const COMPLETION_PROMPT_LIMIT = 56000;
 export function fitsCompletionPrompt(prompt: unknown): prompt is string {
-  return typeof prompt === "string" && prompt.length <= COMPLETION_PROMPT_LIMIT && Buffer.byteLength(prompt, "utf8") <= COMPLETION_PROMPT_LIMIT;
+  // UTF-8 needs at most three bytes per UTF-16 code unit, even for lone surrogates.
+  return typeof prompt === "string" && prompt.length <= COMPLETION_PROMPT_LIMIT &&
+    (prompt.length <= Math.floor(COMPLETION_PROMPT_LIMIT / 3) || Buffer.byteLength(prompt, "utf8") <= COMPLETION_PROMPT_LIMIT);
 }
 
 const hostPromptFits = fitsCompletionPrompt;
