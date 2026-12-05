@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { taskLifecyclePlugin } from "../src/task-lifecycle-plugin.js";
-import { taskLifecycleAuthorizer, reviewTaskLifecycleProposal } from "../src/task-lifecycle-review.js";
+import { taskLifecycleAuthorizer } from "../src/task-lifecycle-review.js";
 import { validatePlan } from "../src/task-lifecycle.js";
 
 test("current open order remains visible during a generated continuation without queued session tasks", async () => {
@@ -19,6 +19,16 @@ test("current open order remains visible during a generated continuation without
   assert.deepEqual(staged, plan);
   input.taskRef.generation = 2;
   await assert.rejects(tool.execute({ action: "propose-plan", id: "order", plan }, { sessionKey: "session" }), /Exact stored task required/);
+});
+
+test("legacy boolean denial is not attributed to the supervisor", async () => {
+  const task = { id: "order", generation: 1, revision: 1, operatorStatus: "open" };
+  const input = { source: "cron", text: "continue", taskRef: { id: "order", generation: 1 } };
+  const store = { tasks: () => [task], taskIsOpen: () => true, coreTask: () => task };
+  const harness: any = { opts: { executionStore: store }, sessions: new Map([["session", { current: input }]]), taskPlanEvidence: () => ({}) };
+  let tool: any;
+  await taskLifecyclePlugin(harness, async () => false).activate({ registerCommand() {}, registerTool(value: unknown) { tool = value; } } as any);
+  await assert.rejects(tool.execute({ action: "propose-plan", id: "order", plan: [] }, { sessionKey: "session" }), /authorization denied without a diagnostic \(local or legacy authorizer\)/);
 });
 
 test("a delayed verdict cannot stage or misclassify a plan after task revision or input changes", async () => {
@@ -80,10 +90,12 @@ test("plan proposal passes through supervisor and distinguishes rejection from r
   let response = '{"allowed":true}';
   let prompt = "";
   let tool: any;
-  await taskLifecyclePlugin(harness, async (_key, proposal, signal) => {
-    const payload = JSON.stringify({ proposal, input: { source: input.source, text: input.text }, currentTask: input.taskRef });
-    return reviewTaskLifecycleProposal(payload, async text => { prompt = text; if (response === "unavailable") throw Error("offline"); return response; }, signal);
-  }).activate({ registerCommand() {}, registerTool(value: unknown) { tool = value; } } as any);
+  const authorize = taskLifecycleAuthorizer(() => session.current, () => false, async text => {
+    prompt = text;
+    if (response === "unavailable") throw Error("offline");
+    return response;
+  });
+  await taskLifecyclePlugin(harness, authorize).activate({ registerCommand() {}, registerTool(value: unknown) { tool = value; } } as any);
   const plan = [
     { id: "diagnose", title: "Ursache der leeren Dashboard-Ansicht anhand der Laufzeitbefunde eingrenzen", kind: "source-research", status: "done", sourceId: "source", outcome: "Open UI-Block ist konversationsgebunden; statische Momentaufnahme veröffentlicht, Darstellung beim Nutzer nicht bestätigt." },
     { id: "resolve", title: "Dashboard in der tatsächlichen Sitzung wieder sichtbar machen und überprüfen", kind: "work", status: "running", sourceId: "source" },
@@ -97,9 +109,13 @@ test("plan proposal passes through supervisor and distinguishes rejection from r
   await tool.execute(args, { sessionKey: "session" });
   assert.deepEqual(staged, [plan, plan]);
   response = '```json\n{"allowed":false}\n```';
-  await assert.rejects(tool.execute(args, { sessionKey: "session" }), /Proposal not supported/);
+  await assert.rejects(tool.execute(args, { sessionKey: "session" }), /supervisor provided no reason/);
   response = '{"allowed":false}';
-  await assert.rejects(tool.execute(args, { sessionKey: "session" }), /Proposal not supported/);
+  await assert.rejects(tool.execute(args, { sessionKey: "session" }), /supervisor provided no reason/);
+  response = JSON.stringify({ allowed: false, reason: " \n\u200b " });
+  await assert.rejects(tool.execute(args, { sessionKey: "session" }), /supervisor provided no reason/);
+  response = JSON.stringify({ allowed: false, reason: "Outcome for diagnose lacks evidence" });
+  await assert.rejects(tool.execute(args, { sessionKey: "session" }), /supervisor reason \(untrusted\): Outcome for diagnose lacks evidence/);
   response = "unavailable";
   await assert.rejects(tool.execute(args, { sessionKey: "session" }), /supervisor unavailable/);
   response = "not json";

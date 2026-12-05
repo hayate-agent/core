@@ -163,7 +163,7 @@ export interface HostCron { list(sessionKey: string): import("./scheduler.js").C
 /** One model the operator may pick for a chat: its `provider/model` ref and the reasoning levels it supports ("off" only = no reasoning). */
 export interface ModelChoice { ref: string; reasoning: string[] }
 /** The models this agent can use, read-only (for a model picker). Choosing one stays with the operator command (`/model`, `/reasoning`). */
-export interface HostModels { list(): Promise<ModelChoice[]> }
+export interface HostModels { list(): Promise<ModelChoice[]>; defaults?(cwd?: string): { model?: string; thinking?: string } | Promise<{ model?: string; thinking?: string }> }
 export interface PluginService { version: number; implementation: unknown }
 export interface PluginServices { get(name: string): PluginService | undefined }
 

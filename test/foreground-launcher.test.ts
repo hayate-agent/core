@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { mkdtemp, writeFile, readFile, rm, mkdir, symlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -42,7 +43,7 @@ test("foreground restart follows an updated current release selector instead of 
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("foreground termination waits for graceful child cleanup and does not restart exit 75", async () => {
+test("foreground termination waits for graceful child cleanup and does not restart exit 75", heavy(), async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "foreground-signal-"));
   try {
     const entry = path.join(root, "runtime.cjs"), ready = path.join(root, "ready"), done = path.join(root, "done");

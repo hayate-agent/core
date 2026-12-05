@@ -2,9 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Harness } from "./harness.js";
 import type { PluginModule } from "./plugins.js";
 import { renderTask, type TaskTodo } from "./task-lifecycle.js";
+import type { TaskLifecycleVerdict } from "./task-lifecycle-review.js";
 
 /** Thin Core command/tool surface; it does not own state or schedule a judge loop. */
-export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, proposal: object, signal?: AbortSignal) => Promise<boolean>,
+export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, proposal: object, signal?: AbortSignal) => Promise<TaskLifecycleVerdict>,
   inspectAll: (key: string) => boolean = () => false): PluginModule {
   return { apiVersion: 1, activate(api) {
     const store = harness.opts.executionStore;
@@ -57,13 +58,23 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
         if (!task) throw Error("Exact stored task required");
         if (args.action === "show") return JSON.stringify(task);
         if (!input || !["channel", "api"].includes(input.source) && args.action !== "propose-plan") throw Error("Actual operator input required");
+        if (args.action === "propose-plan" && (!input.taskRef || input.taskRef.id !== task.id ||
+            input.taskRef.generation !== task.generation || !store.taskIsOpen(input.taskRef) || !Array.isArray(args.plan))) {
+          throw Error("Plan must belong to the current open order");
+        }
         const proposal = { action: args.action, task: { id: task.id, generation: task.generation, revision: task.revision,
           operatorStatus: task.operatorStatus, original: task.original, sources: task.sources, technical: task.technical, plan: task.plan },
           ...(args.action === "propose-plan" ? { plan: args.plan, observed: harness.taskPlanEvidence(ctx.sessionKey) } : {}) };
         const allowed = await authorize(ctx.sessionKey, proposal, ctx.signal);
         ctx.signal?.throwIfAborted();
         if (harness.sessions.get(ctx.sessionKey)?.current !== input || store.coreTask(task.id)?.revision !== task.revision) throw Error("Task or input changed during authorization");
-        if (!allowed) throw Error("Proposal not supported by current operator authority/outcomes");
+        if (allowed === false || typeof allowed === "object") {
+          const reason = typeof allowed === "object" ? allowed.reason.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 300) : "";
+          const diagnostic = typeof allowed === "object"
+            ? reason ? `supervisor reason (untrusted): ${reason}` : "supervisor provided no reason"
+            : "authorization denied without a diagnostic (local or legacy authorizer)";
+          throw Error(`Proposal not supported by current operator authority/outcomes; ${diagnostic}`);
+        }
         if (args.action === "propose-plan") {
           if (input.taskRef?.id !== task.id || !Array.isArray(args.plan)) throw Error("Plan must belong to the current open order");
           harness.proposeTaskPlan(ctx.sessionKey, args.plan as TaskTodo[]);
