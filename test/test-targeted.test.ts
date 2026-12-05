@@ -58,7 +58,7 @@ test('only genuinely unknowable changes force the full suite; uncovered source t
 test('contract modules, JSON, docs and workflows select only their real readers', t => {
   const root = fixture(t, { ...sources,
     'src/cli.ts': 'import "./leaf.js";', 'src/locales/de.json': '{}', 'src/language.ts': 'import de from "./locales/de.json" with { type: "json" };',
-    'test/cli.test.ts': 'spawn(process.execPath, ["dist/cli.js"]);', 'test/lang.test.ts': 'import "../src/language.js";',
+    'test/cli.test.ts': 'spawn(node, ["dist/cli.js"]);', 'test/lang.test.ts': 'import "../src/language.js";',
     'test/docs.test.ts': 'readFile("docs/development.md")', 'test/pkg.test.ts': 'readFile("package.json")',
     'test/heavy-class.test.ts': 'export {};', 'test/test-targeted.test.ts': 'export {};',
     'docs/development.md': '#', 'docs/unreferenced.md': '#', '.forgejo/workflows/x.yml': 'on: {}', 'package.json': '{}',
@@ -113,7 +113,7 @@ test('literal references are followed through shared helpers to the tests import
 test('source changes reach tests that execute a fixture importing the source', t => {
   const root = fixture(t, { ...sources,
     'src/scheduler.ts': 'export {};', 'test/fixtures/probe.ts': 'import "../../src/scheduler.js";',
-    'test/timeout.test.ts': 'spawn(process.execPath, ["--import", "tsx", "test/fixtures/probe.ts"]);',
+    'test/timeout.test.ts': 'spawn(node, ["--import", "tsx", "test/fixtures/probe.ts"]);',
     'test/spawn-helper.ts': 'export const run = () => spawn("fixtures/probe.ts");', 'test/via-helper.test.ts': 'import "./spawn-helper.js";',
   });
   const result = selectTests(root, ['src/scheduler.ts']);
