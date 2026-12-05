@@ -21,6 +21,7 @@ import { compactContext, compactTaskReport, compactAccumulatedToolContext, retai
 import { CONTEXT_RESULT_CONTRACT, DISPATCH_TOOL_GUIDANCE } from "../context-contract.js";
 import { OPERATOR_AUTHORITY, TASK_COMPLETION } from "../operator-authority.js";
 import { localModel, localContextBudget, essentialPluginTools, compactSkillCatalog, materializeSkillCatalog } from "../local-context.js";
+import { modelRetryOverride, modelRetryPolicy } from "../model-retry.js";
 import { workerCompactionSettings, contextCompactionSettings } from "../worker-context.js";
 import { ModelWorkProof } from "../model-work-proof.js";
 import { modelWorkFetch } from "../model-work-fetch.js";
@@ -133,6 +134,8 @@ export interface PiRuntimeOptions {
   sessionProvider?: () => SessionProvider | undefined;
   compaction?: () => CompactionStrategy;
   compactionOwner?: () => "harness" | "agent";
+  /** Agent-level backoff for transient upstream model failures (503, connection errors). */
+  modelRetry?: () => Partial<import("../model-retry.js").ModelRetryPolicy> | undefined;
   workerContextTokens?: () => number;
   contextBudgets?: () => { mainContextTokens?: number; workerContextTokens?: number; localModels?: readonly string[]; localMainContextTokens?: number; localWorkerContextTokens?: number };
   /** Existing snapshot bindings stay on their provider until explicitly migrated. */
@@ -1060,7 +1063,7 @@ export class PiRuntime implements AgentRuntime {
       projectTrusted: !options.ephemeral && new ProjectTrustStore(getAgentDir()).get(cwd) === true,
     });
     // In-memory ownership, never mutate the user's global/project settings.
-    settingsManager.applyOverrides({ compaction: { enabled: this.opts.compactionOwner?.() === "agent" } });
+    settingsManager.applyOverrides({ compaction: { enabled: this.opts.compactionOwner?.() === "agent" }, ...modelRetryOverride(modelRetryPolicy(this.opts.modelRetry?.())) });
     const deferred = !options.ephemeral && this.opts.tools === undefined && (childSession || !!this.opts.contextBudgets?.().localModels?.length);
     let boundTools = [...(this.opts.pluginTools?.() ?? [])];
     const catalogFingerprint = (tools: typeof boundTools) => JSON.stringify(tools.map(tool => [tool.name, tool.description, tool.parameters]));
@@ -1407,7 +1410,7 @@ export class PiRuntime implements AgentRuntime {
     await session.bindExtensions({});
     if (deferred) session.setActiveToolsByName([...session.getActiveToolNames(), "tool_search"]);
     preloadKnownTools();
-    settingsManager.applyOverrides({ compaction: { enabled: this.opts.compactionOwner?.() === "agent" } });
+    settingsManager.applyOverrides({ compaction: { enabled: this.opts.compactionOwner?.() === "agent" }, ...modelRetryOverride(modelRetryPolicy(this.opts.modelRetry?.())) });
     let saving: Promise<void> = Promise.resolve();
     const checkpoint = provider && record ? (): Promise<void> => {
       const entries = structuredClone([sessionManager.getHeader(), ...sessionManager.getEntries()].filter(Boolean));
@@ -1518,7 +1521,7 @@ export class PiRuntime implements AgentRuntime {
       preloadKnownTools(); // Catalog reload must finish before restoring known permitted tools.
       // Reload reads project/global defaults again. Reassert the selected owner before
       // a working or advisory prompt can enter the SDK's intra-tool loop.
-      settingsManager.applyOverrides({ compaction: { enabled: this.opts.compactionOwner?.() === "agent" } });
+      settingsManager.applyOverrides({ compaction: { enabled: this.opts.compactionOwner?.() === "agent" }, ...modelRetryOverride(modelRetryPolicy(this.opts.modelRetry?.())) });
     }, async (update) => {
       selection = { ...selection, ...update };
       sessionManager.appendCustomEntry(selectionType, selection);

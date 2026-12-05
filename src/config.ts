@@ -16,6 +16,7 @@ import { reviewConfig } from "./review-config.js";
 import { validateWasmTools } from "./wasm-tools.js";
 import { validateModelRoles, type ModelRoles } from "./model-roles.js";
 import { dispatcherConfig } from "./dispatcher-config.js";
+import { modelRetryPolicy } from "./model-retry.js";
 import { softwareUpdatePolicy, type SoftwareUpdateConfig } from "./software-updates.js";
 
 export interface ReviewConfig {
@@ -76,6 +77,8 @@ export interface HarnessConfig {
   completionCheck?: { provider?: string | false; authorizations?: Record<string, import("./completion-check.js").CompletionAuthorization>; timeoutMs?: number };
   /** No invented default inactivity period; explicit operator policy only. */
   taskLifecycle?: { inactivityMs?: number; retiredSessions?: string[] };
+  /** Exponential backoff for transient upstream model errors; see src/model-retry.ts. */
+  modelRetry?: Partial<import("./model-retry.js").ModelRetryPolicy>;
   /** Explicit installation review selections, before normalization adds defaults. */
   reviewOverrides?: { model?: string; thinking?: string };
   modelRoles?: ModelRoles;
@@ -206,6 +209,7 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
   if (overrides.contextStrategy !== undefined && (typeof overrides.contextStrategy !== "string" || !overrides.contextStrategy.trim() || overrides.contextStrategy.length > 2000)) throw Error("Invalid contextStrategy");
   if (overrides.completionStrategy !== undefined && (typeof overrides.completionStrategy !== "string" || !overrides.completionStrategy.trim() || overrides.completionStrategy.length > 2000)) throw Error("Invalid completionStrategy");
   if (overrides.nightlyStrategy !== undefined && (typeof overrides.nightlyStrategy !== "string" || !overrides.nightlyStrategy.trim() || overrides.nightlyStrategy.length > 2000)) throw Error("Invalid nightlyStrategy");
+  modelRetryPolicy(overrides.modelRetry);
   contextPolicy(overrides.contextMaintenance);
   pruningPolicy(overrides.toolResultPruning);
   validateGatewayConfig(overrides.gateways);
@@ -243,6 +247,7 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
     skillUpdateSource: overrides.skillUpdateSource,
     completionCheck: overrides.completionCheck,
     taskLifecycle: overrides.taskLifecycle,
+    modelRetry: overrides.modelRetry,
     typeSafeDecisions: overrides.typeSafeDecisions,
     modelRoles: overrides.modelRoles,
     hashtag: overrides.hashtag,
