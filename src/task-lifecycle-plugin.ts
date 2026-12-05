@@ -66,7 +66,10 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
         if (harness.sessions.get(ctx.sessionKey)?.current !== input || store.coreTask(task.id)?.revision !== task.revision) throw Error("Task or input changed during authorization");
         if (allowed === false || typeof allowed === "object") {
           const reason = typeof allowed === "object" ? allowed.reason.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 300) : "";
-          throw Error(`Proposal not supported by current operator authority/outcomes${reason ? `; supervisor reason (untrusted): ${reason}` : ""}`);
+          const diagnostic = typeof allowed === "object"
+            ? reason ? `supervisor reason (untrusted): ${reason}` : "supervisor provided no reason"
+            : "authorization denied without a diagnostic (local or legacy authorizer)";
+          throw Error(`Proposal not supported by current operator authority/outcomes; ${diagnostic}`);
         }
         if (args.action === "propose-plan") {
           if (input.taskRef?.id !== task.id || !Array.isArray(args.plan)) throw Error("Plan must belong to the current open order");

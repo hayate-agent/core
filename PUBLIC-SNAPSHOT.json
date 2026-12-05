@@ -1,5 +1,5 @@
 {
-  "contentDigest": "df33c61308bbc1b9935b726171e4b2a905bb49ce9c0a6e99ca4c52ec1a91085e",
+  "contentDigest": "cf5200858271aec6bc5044b4e5ffc61d11a573b96bf7d5b578279ee49fc35d64",
   "files": [
     {
       "mode": "100644",
@@ -1539,12 +1539,12 @@
     {
       "mode": "100644",
       "path": "src/task-lifecycle-plugin.ts",
-      "sha256": "f465538050188b839274c66be188a732716d102bc571b65648fdf9e92202bf23"
+      "sha256": "dc1b4c93e2efdf8efe3532eb0b7bfdc66ebad33f5e2afd2500720bae2fa2b6bf"
     },
     {
       "mode": "100644",
       "path": "src/task-lifecycle-review.ts",
-      "sha256": "a0e5737ab4aea7341382727568f9e5a9631b6d11a181bcafe6fc3f5fbba7ad56"
+      "sha256": "9e09168ea7a930e0b92e0683b027ea237304521a85b13b4a099182a42eb4e981"
     },
     {
       "mode": "100644",
@@ -4494,7 +4494,7 @@
     {
       "mode": "100644",
       "path": "test/task-lifecycle-plugin-regression.test.ts",
-      "sha256": "43a6974cd5fc4d0d2172b0a871a775506dced68cfba9a6e089ec20416f90ef0a"
+      "sha256": "e18f2efa366b2c39dab74caacacc09e48bfd4cfdca45a58504901350086edf0e"
     },
     {
       "mode": "100644",
@@ -5095,5 +5095,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "bec19c990eee9c731be801bf9ef6d4e9b575989a",
   "schema": 1,
-  "sourceSHA": "363fc5a02aaa6dafe96cd920b4003a2927d60886"
+  "sourceSHA": "f2dce9c07325796000ac785d618d5606eeeb7027"
 }
