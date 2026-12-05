@@ -54,7 +54,7 @@ export class WorkingMemory implements MemoryOrchestrator {
  async recall(key:string,text:string,useProvider=true):Promise<string>{
   if(!this.policy().enabled||!this.policy().autoRecall)return '';
   let handover='';
-  try{await this.queues.get(key);const record=await this.read(key),query=terms(text),scored=record.entries.map((entry,index)=>({entry,index,score:[...terms(entry.request+' '+entry.reported)].filter(term=>query.has(term)).length}));
+  try{await this.queues.get(key);const record=await this.read(key),query=terms(text),scored=query.size===0?[]:record.entries.map((entry,index)=>({entry,index,score:[...terms(entry.request+' '+entry.reported)].filter(term=>query.has(term)).length}));
    const selected=scored.filter(item=>item.score>0).sort((a,b)=>b.score-a.score||b.index-a.index).slice(0,3);
    const rows:unknown[]=[];
    for(const {entry} of selected){const reported=entry.reported.length>500?entry.reported.slice(0,240)+' [middle omitted] '+entry.reported.slice(-240):entry.reported;
