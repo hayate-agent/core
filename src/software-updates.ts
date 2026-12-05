@@ -10,6 +10,7 @@ import { writeFileDurable } from "./durable.js";
 import { variantPolicy, resolveVariant, verifyVariantReview, applyVariant, variantPluginLock,
   type VariantPolicy, type VariantIdentity, type ResolvedVariant } from "./software-variants.js";
 import { retainedVariant, variantPayloadDigest } from "./software-variant-integrity.js";
+import { pairQualificationPolicy, verifyPairQualification, type PairQualificationPolicy } from "./pair-qualification.js";
 
 export const softwareComponents = ["core", "plugins", "webui"] as const;
 export type SoftwareComponent = typeof softwareComponents[number];
@@ -22,15 +23,18 @@ export interface SoftwareUpdateConfig {
   variant?: VariantPolicy | null;
   /** Argv (no shell) that restarts the separately supervised, activated agent WebUI after a new selection. */
   webuiRestart?: string[];
+  /** Installed-owner CI authority; no candidate-supplied executable or browser tests. */
+  pairQualification?: PairQualificationPolicy;
 }
 export interface SoftwareUpdatePolicy {
   enabled: boolean; autoInstall: boolean; checkEverySeconds: number;
   sources: Record<SoftwareComponent, Required<SoftwareUpdateSource>>;
   variant?: VariantPolicy | null;
   webuiRestart?: string[];
+  pairQualification?: PairQualificationPolicy;
 }
 export function softwareUpdatePolicy(value: SoftwareUpdateConfig = {}): SoftwareUpdatePolicy {
-  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some(k => !["enabled", "autoInstall", "checkEverySeconds", "sources", "variant", "webuiRestart"].includes(k))) throw Error("Invalid softwareUpdates");
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some(k => !["enabled", "autoInstall", "checkEverySeconds", "sources", "variant", "webuiRestart", "pairQualification"].includes(k))) throw Error("Invalid softwareUpdates");
   if (value.webuiRestart !== undefined && (!Array.isArray(value.webuiRestart) || !value.webuiRestart.length || value.webuiRestart.length > 32 ||
       value.webuiRestart.some(a => typeof a !== "string" || !a.length || a.length > 1000 || a.includes("\0")))) throw Error("softwareUpdates.webuiRestart must be a non-empty argv string array");
   for (const key of ["enabled", "autoInstall"] as const) if (value[key] !== undefined && typeof value[key] !== "boolean") throw Error(`softwareUpdates.${key} must be boolean`);
@@ -49,6 +53,7 @@ export function softwareUpdatePolicy(value: SoftwareUpdateConfig = {}): Software
   }
   return { enabled: value.enabled ?? true, autoInstall: value.autoInstall ?? true, checkEverySeconds, sources,
     ...(value.webuiRestart ? { webuiRestart: [...value.webuiRestart] } : {}),
+    ...(value.pairQualification !== undefined ? { pairQualification: pairQualificationPolicy(value.pairQualification) } : {}),
     ...(value.variant !== undefined ? { variant: value.variant === null ? null : variantPolicy(value.variant) } : {}) };
 }
 
@@ -313,6 +318,10 @@ export class NativeSoftwareUpdates {
         await writeFileDurable(path.join(root, "variant-recipe.json"), JSON.stringify(variant));
         await writeFileDurable(path.join(root, "variant-review.json"), JSON.stringify(review));
       }
+      if (this.webuiEnabled || await webuiActivatedFromHome(this.home)) {
+        component = "webui"; stage = "exact pair CI qualification";
+        await this.verifyPairPayload(root, plan);
+      }
       // Core's hash lock remains authoritative for bundled plugins, even if a
       // newer independent Plugins HEAD exists. Never silently rewrite that lock.
       component = "plugins"; stage = "locked plugin preparation";
@@ -403,8 +412,11 @@ export class NativeSoftwareUpdates {
       this.prepared = selection;
       await this.save({ phase: "prepared", pendingSelection: selection, detail: selection.installation === "staged" ? "Validated update downloaded; run /update install to activate" : "Validated installation prepared; requesting bounded durable restart" });
       if (selection.installation !== "staged") this.notify("prepared", `Core, Plugins, WebUI prepared (${id.slice(0, 12)})`);
-    } catch {
-      await this.save({ phase: "failed", detail: `${component}: ${stage} failed; previous installation untouched; next scheduled check retries preparation` }).catch(() => {});
+    } catch (error) {
+      const unenrolled = stage === "exact pair CI qualification" && !this.policy.pairQualification;
+      await this.save({ phase: "failed", detail: unenrolled
+        ? "webui: exact pair qualification authority is not enrolled (softwareUpdates.pairQualification); previous installation untouched, updates stay blocked until the owner enrolls it"
+        : `${component}: ${stage} failed; previous installation untouched; next scheduled check retries preparation` }).catch(() => {});
     }
   }
   private async verifySelection(selection: Selection, freshReview = false): Promise<void> {
@@ -438,8 +450,21 @@ export class NativeSoftwareUpdates {
         } finally { await rm(checkout, { recursive: true, force: true }); }
       }
     }
+    // Fresh evidence before explicit install and again before activation. Boot of
+    // the already selected last-good release stays independent of network CI.
+    if (freshReview && (this.webuiEnabled || await webuiActivatedFromHome(this.home)))
+      await this.verifyPairPayload(root, selection.plan);
     const prepared = JSON.parse(await readFile(path.join(root, "prepared.json"), "utf8"));
     if (JSON.stringify(prepared) !== JSON.stringify(selection) || !(await stat(path.join(root, "core/dist/cli.js"))).isFile()) throw Error("Unprepared source selection");
+  }
+  private async verifyPairPayload(root: string, plan: Plan): Promise<void> {
+    // Core may materialize a different locked/vendored Plugins tree than the
+    // external Dashboard checkout. Source-pair evidence cannot certify that
+    // second payload. Refuse rather than borrow approval from another SHA.
+    const lock = JSON.parse(await readFile(path.join(root, "core/plugins.lock.json"), "utf8"));
+    if (lock.revision !== plan.revisions.plugins || existsSync(path.join(root, "core/vendor/plugins")))
+      throw Error("Exact pair requires matching Core Plugins lock and no unqualified vendored payload");
+    await verifyPairQualification(this.policy.pairQualification, plan, this.abort.signal);
   }
   private async publishCurrent(selection: Selection): Promise<void> {
     const temporary = path.join(this.directory, `.current-${randomUUID()}`);
@@ -457,9 +482,10 @@ export class NativeSoftwareUpdates {
         (this.prepared.installation === "staged" || (this.prepared.installation !== "operator" && !this.policy.autoInstall))) return;
     try { await this.verifySelection(this.prepared, true); }
     catch (error) {
-      if (!this.prepared.plan.variant && !this.selection?.plan.variant) throw error;
-      // Old child exited at a durable checkpoint, not an authorization to drop
-      // its variant. Resume the last-good selection when approval was revoked,
+      if (!this.prepared.plan.variant && !this.selection?.plan.variant &&
+          !(this.webuiEnabled || await webuiActivatedFromHome(this.home))) throw error;
+      // Old child exited at a durable checkpoint, not permission to drop its
+      // variant or activate an unqualified pair. Resume last-good when approval was revoked,
       // the verifier is unavailable or prepared bytes changed.
       if (this.selection) await this.verifySelection(this.selection);
       this.prepared = undefined;
