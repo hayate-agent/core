@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, mock } from "node:test";
-import { mkdtemp, mkdir, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { NativeSoftwareUpdates, softwareUpdatePolicy, updateCommand, type UpdateCommand } from "../src/software-updates.js";
@@ -123,8 +123,42 @@ test("unenrolled authority blocks WebUI updates with an explicit, non-secret rea
     await bare.request("update");
     for (const deadline = Date.now() + 20_000; Date.now() < deadline && bare.snapshot().phase !== "failed";) await new Promise(r => setTimeout(r, 5));
     assert.equal(bare.snapshot().phase, "failed");
-    assert.match(bare.snapshot().detail, /authority is not enrolled \(softwareUpdates\.pairQualification\)/);
+    assert.match(bare.snapshot().detail, /authority is not enrolled \(pairQualification\)/);
     assert.ok(!f.commands.some(c => c.command === "npm"));
+    await bare.close();
+  } finally { await f.cleanup(); }
+});
+
+test("disabling WebUI next to an invalid unrelated setting is unknown, because the runtime keeps its last active settings", async () => {
+  const { webuiActivation } = await import("../src/software-updates.js");
+  const home = await mkdtemp(path.join(os.tmpdir(), "webui-invalid-neighbour-"));
+  try {
+    const local = path.join(home, "settings.local.yaml");
+    await writeFile(local, "gatewayPlugins:\n  webui:\n    module: file:///x/webui.js\n");
+    assert.equal(await webuiActivation(home), "active");
+    await writeFile(local, "gatewayPlugins:\n  webui:\n    module: file:///x/webui.js\n    disabled: true\nmcp:\n  enabled: not-a-boolean\n");
+    assert.equal(await webuiActivation(home), "unknown", "valid disable + invalid unrelated key is not trusted");
+    await writeFile(local, "gatewayPlugins:\n  webui:\n    module: file:///x/webui.js\n    disabled: true\n");
+    assert.equal(await webuiActivation(home), "inactive", "a fully valid disable is honoured");
+    await writeFile(path.join(home, "hayate-agent.yaml"), "loop: [broken\n");
+    assert.equal(await webuiActivation(home), "unknown", "unreadable installation configuration is unknown");
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+test("an unreadable overlay never turns a running WebUI into 'no qualification needed'", async () => {
+  const f = await fixture({ webuiEnabled: false });
+  try {
+    await mkdir(path.join(f.home, "settings.d"));
+    await writeFile(path.join(f.home, "settings.d/10-webui.yaml"), "gatewayPlugins:\n  webui:\n    module: file:///x/webui.js\n");
+    // WebUI was active; the overlay then becomes invalid, which the runtime survives by keeping its last active settings.
+    await writeFile(path.join(f.home, "settings.d/20-broken.yaml"), "gatewayPlugins: [unterminated\n  : :\n");
+    const bare = new NativeSoftwareUpdates(f.home, softwareUpdatePolicy({ sources: f.owner.policy.sources }), () => {}, f.command, false, undefined, false);
+    await bare.open();
+    await bare.request("update");
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline && bare.snapshot().phase !== "failed";) await new Promise(r => setTimeout(r, 5));
+    assert.equal(bare.snapshot().phase, "failed", "uncertain WebUI state fails closed");
+    assert.match(bare.snapshot().detail, /authority is not enrolled|exact pair/);
+    assert.ok(!f.commands.some(c => c.command === "npm"), "nothing was built");
     await bare.close();
   } finally { await f.cleanup(); }
 });
@@ -399,6 +433,38 @@ test("WebUI activation is explicit and fail-closed: enabled module activates, di
     await rm(path.join(home, "settings.local.yaml"));
     await mkdir(path.join(home, "settings.local.yaml"));
     assert.equal(await webuiActivatedFromHome(home), false, "unreadable overlay is not activation and does not throw");
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+test("WebUI activation sees the same layers as the runtime: settings.d enables, merges per field, and invalid layers do not", async () => {
+  const { webuiActivatedFromHome, webuiActivation } = await import("../src/software-updates.js");
+  const home = await mkdtemp(path.join(os.tmpdir(), "webui-layers-"));
+  try {
+    const local = path.join(home, "settings.local.yaml"), dir = path.join(home, "settings.d");
+    await mkdir(dir);
+    assert.equal(await webuiActivatedFromHome(home), false, "empty layers");
+    await writeFile(path.join(dir, "10-webui.yaml"), "gatewayPlugins:\n  webui:\n    module: file:///x/webui.js\n");
+    assert.equal(await webuiActivatedFromHome(home), true, "WebUI enabled only through a drop-in");
+    await writeFile(path.join(dir, "20-off.yml"), "gatewayPlugins:\n  webui:\n    disabled: true\n");
+    assert.equal(await webuiActivatedFromHome(home), false, "a later drop-in disables a field set earlier");
+    await writeFile(path.join(dir, "30-on.yaml"), "gatewayPlugins:\n  webui:\n    disabled: false\n");
+    assert.equal(await webuiActivatedFromHome(home), true, "name order decides, like the runtime");
+    await writeFile(local, "gatewayPlugins:\n  webui:\n    module: file:///x/webui.js\n    disabled: true\n");
+    await rm(path.join(dir, "20-off.yml")); await rm(path.join(dir, "30-on.yaml")); await rm(path.join(dir, "10-webui.yaml"));
+    assert.equal(await webuiActivatedFromHome(home), false, "local layer alone, disabled");
+    await writeFile(path.join(dir, "50-enable.yaml"), "gatewayPlugins:\n  webui:\n    disabled: false\n");
+    assert.equal(await webuiActivatedFromHome(home), true, "drop-in re-enables a module configured in the local file");
+    await writeFile(path.join(dir, "60-bad.yaml"), "gatewayPlugins: [unterminated\n  : :\n");
+    assert.equal(await webuiActivatedFromHome(home), false, "an invalid layer invalidates the overlay, as in the runtime");
+    await rm(dir, { recursive: true });
+    await symlink(home, dir);
+    assert.equal(await webuiActivatedFromHome(home), false, "symlinked settings.d is refused like the runtime");
+    assert.equal(await webuiActivation(home), "unknown", "uncertain layers are unknown, never inactive");
+    await rm(dir, { force: true }); await mkdir(dir);
+    await writeFile(path.join(dir, "10.yaml"), "gatewayPlugins: [unterminated\n  : :\n");
+    assert.equal(await webuiActivation(home), "unknown");
+    await rm(dir, { recursive: true }); await rm(local, { force: true });
+    assert.equal(await webuiActivation(home), "inactive", "certainly absent");
   } finally { await rm(home, { recursive: true, force: true }); }
 });
 

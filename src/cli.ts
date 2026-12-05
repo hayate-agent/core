@@ -119,7 +119,7 @@ import { type ModelSettings } from "./model-settings.js";
 import { pruningPolicy } from "./tool-result-pruning.js";
 import { ContextMaintenance, contextPolicy } from "./context-maintenance.js";
 import { contextPlugin } from "./builtin-plugins/context-plugin.js";
-import { SettingsService, type SettingPath } from "./settings.js";
+import { SettingsService, runtimeSettingsDefaults, type SettingPath } from "./settings.js";
 import { handoverWorktreeReview } from "./review-worktree.js";
 import { ReviewWorkers } from "./review-execution.js";
 import { ReviewSubagents } from "./review-subagents.js";
@@ -313,21 +313,7 @@ async function main(argv: string[]): Promise<void> {
   const reviewModule = reviewSettings.enabled ? await loadPolicyEngine(config.home, config.reviewEngine, {
     apiVersion: 1, executionContexts: (createReviewEngine as typeof createReviewEngine & { executionContexts?: 1 }).executionContexts, modelTools: ["plugin_review"], create: context => createReviewEngine({ ...context, config: reviewSettings }),
   }) : undefined;
-  const settings = new SettingsService(path.join(config.home, "settings.local.yaml"), {
-    language: config.language,
-    model: config.model, thinking: config.thinking,
-    mcp: config.mcp,
-    dispatcher: config.dispatcher,
-    modelRoles: config.modelRoles,
-    hashtag: config.hashtag,
-    reasoningEffortNoneModels: config.reasoningEffortNoneModels,
-    gateways: config.gateways,
-    memory: config.memory,
-    skills: config.skills,
-    contextMaintenance: contextPolicy(config.contextMaintenance),
-    toolResultPruning: pruningPolicy(config.toolResultPruning),
-    review: { model: config.reviewOverrides?.model, thinking: config.reviewOverrides?.thinking },
-  }, message => log(`[settings] ${message}`));
+  const settings = new SettingsService(path.join(config.home, "settings.local.yaml"), runtimeSettingsDefaults(config), message => log(`[settings] ${message}`));
   await settings.load();
   let reloadError: string | undefined;
   const reloadRuntimeSettings = async () => {

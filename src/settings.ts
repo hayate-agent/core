@@ -142,6 +142,25 @@ function mergeSettings(base: LocalSettings, layer: LocalSettings): LocalSettings
 }
 
 /** One owner per Harness home; atomic serialized updates, published only after durable save. */
+/** The installation defaults the runtime validates overlays against; shared so other owners cannot drift. */
+export function runtimeSettingsDefaults(config: { language?: LocalSettings["language"]; model?: string; thinking?: string; mcp?: LocalSettings["mcp"]; dispatcher?: LocalSettings["dispatcher"]; modelRoles?: LocalSettings["modelRoles"]; hashtag?: LocalSettings["hashtag"]; reasoningEffortNoneModels?: string[]; gateways?: LocalSettings["gateways"]; memory?: LocalSettings["memory"]; skills?: LocalSettings["skills"]; contextMaintenance?: Partial<ContextPolicy>; toolResultPruning?: Partial<PruningPolicy>; reviewOverrides?: { model?: string; thinking?: string } }): LocalSettings {
+  return {
+    language: config.language,
+    model: config.model, thinking: config.thinking,
+    mcp: config.mcp,
+    dispatcher: config.dispatcher,
+    modelRoles: config.modelRoles,
+    hashtag: config.hashtag,
+    reasoningEffortNoneModels: config.reasoningEffortNoneModels,
+    gateways: config.gateways,
+    memory: config.memory,
+    skills: config.skills,
+    contextMaintenance: contextPolicy(config.contextMaintenance),
+    toolResultPruning: pruningPolicy(config.toolResultPruning),
+    review: { model: config.reviewOverrides?.model, thinking: config.reviewOverrides?.thinking },
+  };
+}
+
 export class SettingsService {
   private overlay: LocalSettings = {};
   readonly diagnostics: string[] = [];
@@ -301,6 +320,9 @@ export class SettingsService {
   private pluginReload?: () => Promise<void>;
   onPluginReload(reload: () => Promise<void>): void { this.pluginReload = reload; }
   desired(): LocalSettings { return mergeSettings(this.defaults, this.desiredOverlay); }
+  /** Strict, side-effect-free read of every layer (settings.local.yaml + settings.d) with the runtime's own
+   * validation. Throws on any invalid layer or combination; callers must treat that as "unknown". */
+  strictLayers(): Promise<LocalSettings> { return this.candidate(); }
   /** Managers publish only after a successful idle-boundary activation. */
   appliedPlugin(key: "gatewayPlugins" | "policyPlugins" | "extensionPlugins", id: string, spec: PolicyOverride | undefined): void {
     const entries: Record<string, PolicyOverride> = { ...this.overlay[key] };

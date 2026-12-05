@@ -16,6 +16,16 @@ export async function foregroundOptions(args: string[]): Promise<ForegroundOptio
   const index = args.indexOf("--home"), config = await loadConfig(index < 0 ? undefined : args[index + 1]);
   return { updates: { home: config.home, policy: softwareUpdatePolicy(config.softwareUpdates) }, delegateOwner: true };
 }
+/** A launcher that predates a policy key hands its own, older view of the configuration to the
+ * installation it delegates to. The production entry (delegateOwner) therefore always re-reads its
+ * own current configuration; explicit options remain authoritative for embedded callers and tests. */
+export async function startupPolicy(options: ForegroundOptions): Promise<SoftwareUpdatePolicy> {
+  if (!options.updates) throw Error("No software update options");
+  if (!options.delegateOwner) return options.updates.policy;
+  const { loadConfig } = await import("./config.js");
+  try { return softwareUpdatePolicy((await loadConfig(options.updates.home)).softwareUpdates); }
+  catch { return options.updates.policy; } // Never fail startup on a transient read; missing authority only blocks new updates.
+}
 export function runtimeEntrypoint(executable: string): string {
   let selected = path.resolve(executable);
   for (let i = 0; lstatSync(selected).isSymbolicLink(); i++) {
@@ -64,7 +74,7 @@ export async function runForeground(entrypoint: string, args: string[], nodeArgs
     lock = await SessionLock.acquire(path.join(directory, "owner.lock"));
   }
   try {
-    if (options.updates) { updates = await makeOwner(options.updates.policy); await updates.open(); }
+    if (options.updates) { updates = await makeOwner(await startupPolicy(options)); await updates.open(); }
     const selected = updates?.entrypoint(entrypoint) ?? entrypoint;
     if (options.delegateOwner && realpathSync(selected) !== realpathSync(ownEntrypoint)) return await delegate(selected);
   } catch (error) { await updates?.close(); await lock?.release(); throw error; }

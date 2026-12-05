@@ -63,15 +63,24 @@ export function webuiActivated(gatewayPlugins: Record<string, { module?: string;
   return !override?.disabled && typeof override?.module === "string" && override.module.length > 0;
 }
 
-/** Reads the same local overlay the runtime SettingsService uses. A missing, unreadable or malformed file means not activated:
- * the runtime falls back to installation defaults for such an overlay, so launcher startup must never fail on it. */
+/** Uses the runtime's own SettingsService validation and layering (settings.local.yaml, then settings.d/*.yaml) with the
+ * same installation defaults, instead of a parallel parser. "unknown" means the layers cannot be read or validated
+ * (invalid/unreadable layer, invalid combination, symlinked settings.d, unreadable configuration). The runtime may
+ * then still be running a previously active WebUI, so callers that GATE on qualification must treat unknown like
+ * active; launcher startup itself must never fail on it. */
+export async function webuiActivation(home: string): Promise<"active" | "inactive" | "unknown"> {
+  try {
+    const { loadConfig } = await import("./config.js");
+    const { SettingsService, runtimeSettingsDefaults } = await import("./settings.js");
+    const config = await loadConfig(home);
+    const service = new SettingsService(path.join(home, "settings.local.yaml"), runtimeSettingsDefaults(config));
+    return webuiActivated((await service.strictLayers()).gatewayPlugins) ? "active" : "inactive";
+  } catch { return "unknown"; }
+}
+
+/** Explicit, certain activation (variant patching, WebUI restart). Uncertain reads are not activation here. */
 export async function webuiActivatedFromHome(home: string): Promise<boolean> {
-  const { readFile } = await import("node:fs/promises");
-  const { parse } = await import("yaml");
-  let raw: unknown;
-  try { raw = parse(await readFile(path.join(home, "settings.local.yaml"), "utf8")); }
-  catch { return false; }
-  return webuiActivated((raw as { gatewayPlugins?: Record<string, { module?: string; disabled?: boolean }> } | null)?.gatewayPlugins);
+  return await webuiActivation(home) === "active";
 }
 
 export function containerRuntime(): boolean {
@@ -318,7 +327,7 @@ export class NativeSoftwareUpdates {
         await writeFileDurable(path.join(root, "variant-recipe.json"), JSON.stringify(variant));
         await writeFileDurable(path.join(root, "variant-review.json"), JSON.stringify(review));
       }
-      if (this.webuiEnabled || await webuiActivatedFromHome(this.home)) {
+      if (await this.pairQualificationRequired()) {
         component = "webui"; stage = "exact pair CI qualification";
         await this.verifyPairPayload(root, plan);
       }
@@ -415,7 +424,7 @@ export class NativeSoftwareUpdates {
     } catch (error) {
       const unenrolled = stage === "exact pair CI qualification" && !this.policy.pairQualification;
       await this.save({ phase: "failed", detail: unenrolled
-        ? "webui: exact pair qualification authority is not enrolled (softwareUpdates.pairQualification); previous installation untouched, updates stay blocked until the owner enrolls it"
+        ? "webui: exact pair qualification authority is not enrolled (pairQualification); previous installation untouched, updates stay blocked until the owner enrolls it"
         : `${component}: ${stage} failed; previous installation untouched; next scheduled check retries preparation` }).catch(() => {});
     }
   }
@@ -452,10 +461,14 @@ export class NativeSoftwareUpdates {
     }
     // Fresh evidence before explicit install and again before activation. Boot of
     // the already selected last-good release stays independent of network CI.
-    if (freshReview && (this.webuiEnabled || await webuiActivatedFromHome(this.home)))
+    if (freshReview && (await this.pairQualificationRequired()))
       await this.verifyPairPayload(root, selection.plan);
     const prepared = JSON.parse(await readFile(path.join(root, "prepared.json"), "utf8"));
     if (JSON.stringify(prepared) !== JSON.stringify(selection) || !(await stat(path.join(root, "core/dist/cli.js"))).isFile()) throw Error("Unprepared source selection");
+  }
+  /** Fail closed: qualification is required unless WebUI is certainly inactive. */
+  private async pairQualificationRequired(): Promise<boolean> {
+    return this.webuiEnabled || await webuiActivation(this.home) !== "inactive";
   }
   private async verifyPairPayload(root: string, plan: Plan): Promise<void> {
     // Core may materialize a different locked/vendored Plugins tree than the
@@ -483,7 +496,7 @@ export class NativeSoftwareUpdates {
     try { await this.verifySelection(this.prepared, true); }
     catch (error) {
       if (!this.prepared.plan.variant && !this.selection?.plan.variant &&
-          !(this.webuiEnabled || await webuiActivatedFromHome(this.home))) throw error;
+          !(await this.pairQualificationRequired())) throw error;
       // Old child exited at a durable checkpoint, not permission to drop its
       // variant or activate an unqualified pair. Resume last-good when approval was revoked,
       // the verifier is unavailable or prepared bytes changed.

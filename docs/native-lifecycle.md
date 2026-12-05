@@ -117,10 +117,11 @@ softwareUpdates:
     core: {repository: 'https://git.vanillacore.net/harness/core.git', branch: main}
     plugins: {repository: 'https://git.vanillacore.net/harness/plugins.git', branch: main}
     webui: {repository: 'https://git.vanillacore.net/harness/webui.git', branch: main}
-  # Required for NEW preparation/activation when the agent WebUI is enabled.
-  pairQualification:
-    api: https://git.vanillacore.net/api/v1/repos/harness/webui
-    publisher: harness-promotion
+# Required for NEW preparation/activation when the agent WebUI is enabled.
+# TOP-LEVEL key, never inside softwareUpdates (see rollout order below).
+pairQualification:
+  api: https://git.vanillacore.net/api/v1/repos/harness/webui
+  publisher: harness-promotion
 ```
 
 The installed owner reads the public Forgejo status for the exact WebUI commit,
@@ -145,14 +146,16 @@ explicit install and after the old child exits. If that final check fails, it
 retains and resumes the last-good selection; already-selected boot remains offline
 and does not require CI.
 
-**Rollout order (bootstrap limitation).** A Core that predates this change rejects the
-unknown `softwareUpdates.pairQualification` key, so the authority cannot be enrolled
-before the enforcing Core is installed, and that first activation is performed by the
-old owner, i.e. **it is not covered by this gate**; verify that one release by hand.
-After the enforcing Core runs, add the `pairQualification` block (the new Core accepts
-it) and restart. Until then every further update of a WebUI-enabled agent stops in
-status `failed` with an explicit "authority is not enrolled" detail and keeps the
-current installation. Agents without an enabled WebUI are unaffected.
+**Rollout order (bootstrap limitation).** The `pairQualification` block is a top-level
+configuration key because launchers that predate this change reject unknown keys inside
+`softwareUpdates` before they delegate to the selected installation, which would stop the
+agent from starting. They ignore unknown top-level keys, so the block may be added at any
+time without affecting an older launcher or runtime; do not nest it under
+`softwareUpdates`. The first activation of the enforcing Core is performed by the old
+owner, i.e. **it is not covered by this gate**; verify that one release by hand. Until the
+enforcing Core runs and the block is present, every further update of a WebUI-enabled
+agent stops in status `failed` with an explicit "authority is not enrolled" detail and
+keeps the current installation. Agents without an enabled WebUI are unaffected.
 
 The external foreground owner does the source/build work, not a Main or Dispatcher
 turn. Commands return a durable scheduling receipt before installation can stop

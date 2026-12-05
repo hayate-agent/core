@@ -25,3 +25,30 @@ test("authority cannot be injected from a credential URL or arbitrary path; netw
   await assert.rejects(verifyPairQualification(policy, subject, undefined, (async () => new Response("x".repeat(270000))) as typeof fetch), /too large/);
   await assert.rejects(verifyPairQualification(policy, subject, undefined, (async () => { throw Error("network down"); }) as typeof fetch));
 });
+
+test("authority is a top-level key that reaches the update policy", async () => {
+  const { defaultConfig } = await import("../src/config.js");
+  const authority = { api: "https://forge.example/api/v1/repos/harness/webui", publisher: "harness-promotion" };
+  assert.deepEqual(defaultConfig({ pairQualification: authority }).softwareUpdates?.pairQualification, authority);
+  assert.equal(defaultConfig().softwareUpdates?.pairQualification, undefined);
+  assert.throws(() => defaultConfig({ pairQualification: { api: "http://forge.example/x", publisher: "p" } }), /pair/i);
+});
+
+test("delegated launcher loads its own configuration, so an older launcher's policy cannot drop the enrolled authority", async t => {
+  const { startupPolicy } = await import("../src/launcher.js");
+  const { softwareUpdatePolicy } = await import("../src/software-updates.js");
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const os = await import("node:os"), path = await import("node:path");
+  const home = await mkdtemp(path.join(os.tmpdir(), "pair-home-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const authority = { api: "https://forge.example/api/v1/repos/harness/webui", publisher: "harness-promotion" };
+  await writeFile(path.join(home, "hayate-agent.yaml"), `pairQualification:\n  api: ${authority.api}\n  publisher: ${authority.publisher}\n`);
+  const stale = softwareUpdatePolicy({}); // what a launcher from before this change passes along
+  assert.equal(stale.pairQualification, undefined);
+  assert.deepEqual((await startupPolicy({ updates: { home, policy: stale }, delegateOwner: true })).pairQualification, authority);
+  // Non-delegating callers keep the explicit options (embedded use, tests).
+  assert.equal((await startupPolicy({ updates: { home, policy: stale } })).pairQualification, undefined);
+  // Enrollment after the enforcing launcher was selected is picked up at the next start without editing the old launcher.
+  await writeFile(path.join(home, "hayate-agent.yaml"), "agent: x\n");
+  assert.equal((await startupPolicy({ updates: { home, policy: stale }, delegateOwner: true })).pairQualification, undefined);
+});
