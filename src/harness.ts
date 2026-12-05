@@ -1,5 +1,6 @@
 import { renderTask, validatePlanUpdate, commitTaskOutcome, type TaskRef, type TaskTodo, type TaskOutcome } from "./task-lifecycle.js";
 import { completionFailureDetail } from "./validator.js";
+import { TaskToolEvidenceStore } from "./task-tool-evidence.js";
 /**
  * The agent loop. One long-running process; per conversation (session key) a FIFO
  * of inputs, processed one turn at a time. A periodic tick re-enters idle sessions
@@ -653,11 +654,11 @@ export class Harness {
     if (!validCronCheckpoint(candidate)) throw Error("Invalid bounded cron checkpoint");
     this.cronCheckpoints.set(input, structuredClone(candidate));
   }
-  private readonly taskToolEvidence = new WeakMap<Inbound, Array<{ name: string; error: boolean; result?: string; omitted?: true }>>();
+  private readonly taskToolEvidence = new TaskToolEvidenceStore();
   taskPlanEvidence(key: string): unknown {
     const input = this.sessions.get(key)?.current;
-    return input ? { tools: this.taskToolEvidence.get(input) ?? [],
-      outcomes: this.opts.executionStore?.list(key).filter(t => t.dependency?.taskRef?.id === input.taskRef?.id).slice(-8)
+    return input ? { tools: input.taskRef ? this.taskToolEvidence.get(key, input.taskRef) : [],
+      outcomes: this.opts.executionStore?.list(key).filter(t => !!input.taskRef && t.dependency?.taskRef?.id === input.taskRef.id && t.dependency.taskRef.generation === input.taskRef.generation).slice(-8)
         .map(t => ({ id: t.id, status: t.status, result: t.result?.slice(0, 2000) })) } : undefined;
   }
   private operatorTaskInstructions(input: Inbound): string | undefined {
@@ -4311,7 +4312,6 @@ export class Harness {
     let telemetryTools = 0;
     let memoryTools = 0;
     const progressTools: Array<{ name: string; error: boolean; result?: string; omitted?: true }> = [];
-    this.taskToolEvidence.set(input, progressTools);
     let progressBytes = 0;
     const workReceipts = createHash('sha256');
     let workTools = 0;
@@ -4353,7 +4353,9 @@ export class Harness {
             let result: string | undefined;
             try { result = event.evidence ?? event.detail; } catch { /* absent evidence */ }
             if (result && result.length > 4000) result = boundedEvidence(result, 4000);
-            progressTools.push({ name: event.name.slice(0, 100), error: !!event.error, ...(result ? { result } : {}) });
+            const evidence = { name: event.name.slice(0, 100), error: !!event.error, ...(result ? { result } : {}) };
+            progressTools.push(evidence);
+            if (input.taskRef) this.taskToolEvidence.add(s.key, input.taskRef, evidence);
             progressBytes += result?.length ?? 0;
             while (progressTools.length > 20) progressBytes -= progressTools.shift()!.result?.length ?? 0;
             for (const old of progressTools) {
