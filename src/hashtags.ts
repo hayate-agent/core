@@ -62,7 +62,7 @@ export function hashtagReferences(sessionId: string, text: string, entries: Arch
   const tags = assignedTags ?? parseHashtags(text);
   if (!tags.length) return [];
   // Only a real user transcript entry can be referenced, never a tool observation.
-  const message = entries.findLast(entry => !previousIds.has(entry.id) && entry.role === "user" && entry.text.includes(text));
+  const message = entries.findLast(entry => entry.role === "user" && !previousIds.has(entry.id) && entry.text.includes(text));
   return message ? tags.map(tag => ({ tag, sessionId, messageId: message.id, date })) : [];
 }
 
