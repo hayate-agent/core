@@ -447,6 +447,7 @@ async function main(argv: string[]): Promise<void> {
     sessionProvider: () => sessionProvider,
     legacySessionProvider: new FilesystemSessionProvider(path.join(config.home, "session-store")),
     compaction: () => compactionAdapter,
+    modelRetry: () => config.modelRetry,
     compactionOwner: () => contextPolicy(settings.effective().contextMaintenance).compactionOwner ?? "harness",
     workerContextTokens: () => contextPolicy(settings.effective().contextMaintenance).workerContextTokens ?? 131072,
     contextBudgets: () => contextPolicy(settings.effective().contextMaintenance),
