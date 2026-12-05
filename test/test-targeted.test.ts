@@ -224,6 +224,14 @@ test('runner actually executes selected tests, propagates failures, and stops on
   const failed = run('test/fail.test.ts');
   assert.equal(failed.status, 1, failed.stdout + failed.stderr);
   assert.match(failed.stdout + failed.stderr, /causal failure/);
+  // CI shards partition the selection: every selected file runs in exactly one shard.
+  const shardRun = (shard: string) => spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import { main } from ${JSON.stringify(new URL('../scripts/test-targeted.mjs', import.meta.url).href)}; process.exitCode = main(${JSON.stringify(['--shard', shard, 'test/pass.test.ts', 'test/other.test.ts'])}, ${JSON.stringify(root)});`,
+  ], { env, encoding: 'utf8' });
+  const shards = ['1/2', '2/2'].map(shardRun);
+  for (const part of shards) assert.equal(part.status, 0, part.stdout + part.stderr);
+  const ran = shards.map(part => (part.stdout.match(/^ok \d+ - (pass|other selected test)$/gm) ?? []).length);
+  assert.deepEqual(ran, [1, 1], shards.map(part => part.stdout).join('\n'));
   writeFileSync(path.join(root, 'scripts/materialize-plugins.mjs'), 'process.exitCode = 23;');
   writeFileSync(path.join(root, 'test/pass.test.ts'), 'throw Error("must not run after prerequisite failure");');
   const prerequisiteFailed = run('test/pass.test.ts');
@@ -238,7 +246,7 @@ test('CLI list is executable without materialization, rejects bad options and su
   assert.deepEqual(JSON.parse(result.stdout).tests, ['test/heavy-class.test.ts', 'test/test-targeted.test.ts']);
   const unknown = run('--list', 'not-a-known-contract');
   assert.equal(JSON.parse(unknown.stdout).mode, 'full');
-  for (const args of [['--base'], ['--typo'], ['--base', 'HEAD', 'src/leaf.ts'], ['--concurrency', '99'], ['--changed-plugins', 'x.ts', 'src/leaf.ts']]) {
+  for (const args of [['--base'], ['--typo'], ['--base', 'HEAD', 'src/leaf.ts'], ['--concurrency', '99'], ['--shard', '3/2'], ['--shard', '1'], ['--changed-plugins', 'x.ts', 'src/leaf.ts']]) {
     assert.equal(run(...args).status, 1);
   }
 });
