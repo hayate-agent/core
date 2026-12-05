@@ -398,9 +398,11 @@ export class Harness {
   private gatewayChanging = false;
   private activeDeliveries = 0;
   /** Reserve the same instance-wide boundary used for transport replacement. */
-  async atIdleBoundary(change: () => Promise<void>, command?: Inbound): Promise<void> {
-    if (this.updateFenced || this.gatewayChanging || this.activeDeliveries || this.stopping || [...this.inbox.accepting].some(i => i !== command) ||
-        [...this.sessions.values()].some(s => s.running)) throw Error("Change requires an idle turn boundary");
+  async atIdleBoundary(change: () => Promise<void>, command?: Inbound, sessionKey?: string): Promise<void> {
+    // Task-budget renewal only needs its own conversation idle. Gateway changes
+    // omit sessionKey and still require the original instance-wide boundary.
+    if (this.updateFenced || this.gatewayChanging || this.activeDeliveries || this.stopping || [...this.inbox.accepting].some(i => i !== command && (!sessionKey || i.sessionKey === sessionKey)) ||
+        [...this.sessions.values()].some(s => s.running && (!sessionKey || s.key === sessionKey))) throw Error("Change requires an idle turn boundary");
     this.gatewayChanging = true;
     try { await change(); }
     finally {
@@ -1072,12 +1074,12 @@ export class Harness {
   private unsavedBudgetGrants = new Set<OperatorBudgetGrant>();
   private processingBudgetGrants = false;
   private async processOperatorBudgetGrants(command?: Inbound): Promise<void> {
-    if (this.processingBudgetGrants || this.gatewayChanging || this.stopping || this.activeDeliveries ||
-        [...this.sessions.values()].some(s => s.running) || [...this.inbox.accepting].some(i => i !== command)) return;
+    if (this.processingBudgetGrants || this.gatewayChanging || this.updateFenced || this.stopping || this.activeDeliveries) return;
     this.processingBudgetGrants = true;
     try {
       for (const s of this.sessions.values()) for (const grant of s.operatorBudgetGrants ?? []) {
-        if (this.unsavedBudgetGrants.has(grant)) continue;
+        if (this.unsavedBudgetGrants.has(grant) || s.running || s.current ||
+            [...this.inbox.accepting].some(i => i !== command && i.sessionKey === s.key)) continue;
         if (grant.result) {
           if (!grant.notified) {
             grant.notified = true;
@@ -1150,7 +1152,9 @@ export class Harness {
           budgetAttentionId: task.budgetAttentionId, termination: task.termination } };
       if (action !== "resume") {
         if (repetitions(task) >= 20) {
-          task.repetition = { version: 1, repetitions: 0, attempts: task.repetition?.attempts ?? 0, evidence: task.repetition?.evidence ?? [] };
+          // Preserve evidence/dedup, but stamp the current policy: otherwise
+          // legacy receipt migration immediately re-exhausts the renewed budget.
+          task.repetition = { version: 1, progressPolicy: 2, repetitions: 0, attempts: task.repetition?.attempts ?? 0, evidence: task.repetition?.evidence ?? [] };
           task.budgetAttentionId = undefined;
           task.refusal = undefined; // the operator re-authorized: one fresh clean re-ask again
           task.silentTurns = undefined;
@@ -1179,7 +1183,7 @@ export class Harness {
       try { await this.onStateChange(); }
       catch (error) { for (const k of Object.keys(task)) delete (task as unknown as Record<string, unknown>)[k]; Object.assign(task, before); throw error; }
       result = `Committed: ${action} ${id} request=${request}; token=${this.taskBudgetStatus(key, id).token}`;
-    }, command); }
+    }, command, key); }
     finally { this.budgetChanging = false; }
     return result;
   }
