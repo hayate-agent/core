@@ -22,8 +22,11 @@ export function sourceVersion(revision: string, tags: string, history: string, p
       else versions.set(commit, [entry.version]);
     }
   }
-  const commits = [revision, ...history.split(/\s+/).filter(value => /^[a-f0-9]{40}$/.test(value))];
-  for (const commit of commits) {
+  function* commits() {
+    yield revision;
+    yield* history.split(/\s+/).filter(value => /^[a-f0-9]{40}$/.test(value));
+  }
+  for (const commit of commits()) {
     const candidates = versions.get(commit);
     if (!candidates?.length) continue;
     const version = candidates.sort((a, b) => {
