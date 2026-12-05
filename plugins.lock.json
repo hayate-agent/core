@@ -47,17 +47,17 @@
     "review-summary.ts": "097d9138cfb09ff69c49e282854a8c4e13462f40e8502e5d1bb68083db8649dd",
     "review.ts": "43f8f31a3cabeee3ea85a6599093e924124f8e5eadea8ab4c95a84a2c7ec4124",
     "session-observer-plugin.ts": "53de3d2a70d69f6a37ed8abfedd44ec234486a31ddfd36ee63757bb69d2d8a38",
+    "session-query-plugin.ts": "dce91d90b0e75f015e19460419febfe71a43058a8dcc2fa9e16024576f8f2586",
+    "session-query-worker.py": "c5b363256e089d7f3fd476a937c38b95ca04215c043693f89dc239fa54bd4e22",
     "subagent-plugin.ts": "5b7ae55c28e50c48ce0a3671c400245ee0fd725ce7c5ad6866a8e63f0b65cd5e",
     "tool-result-projector.ts": "69658e2adef5d5327797762886199b87fd3bff94f20beab8a199280e0d517746",
     "typesafe-api-plugin.ts": "62b7d06bdd696027099a9f77af713cafa071f91144d611c1ec4d06d95769d0df",
     "typesafe-decision-plugin.ts": "48ee419d6b5501bf3ed943c9679629c7bb107a1fbe5c9b1af7a060ec2c73c1fc",
     "typesafe-question-banks.ts": "40bfe4fa9d58c19eb80b92bd1fa15b00d58edd5b81ecfe9691f384fcc12324e6",
     "typesafe-validator-provider.ts": "5526e153f22af9055122780f1f5c9e8b08b4635869818f07e8525afc825304d5",
-    "wasm-tools-plugin.ts": "438c6ac8899e283e4268f51ef451275bf16a37b584db84ee8302a26200cc70de",
-    "session-query-plugin.ts": "dce91d90b0e75f015e19460419febfe71a43058a8dcc2fa9e16024576f8f2586",
-    "session-query-worker.py": "c5b363256e089d7f3fd476a937c38b95ca04215c043693f89dc239fa54bd4e22"
+    "wasm-tools-plugin.ts": "438c6ac8899e283e4268f51ef451275bf16a37b584db84ee8302a26200cc70de"
   },
   "repository": "https://git.vanillacore.net/harness/plugins",
-  "revision": "f2e8cb8382686d31226061116897c0ff3d8e092e",
+  "revision": "a4fddacb1b3f880b2a8e2d72541c6226c7a2eacd",
   "schema": 1
 }
