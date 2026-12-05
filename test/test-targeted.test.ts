@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 // The selector is a Node ESM development script, not part of the shipped runtime.
-import { selectTests, changedFiles } from '../scripts/test-targeted.mjs';
+import { selectTests, changedFiles, lockedPluginChanges } from '../scripts/test-targeted.mjs';
 
 function fixture(t: any, files: Record<string, string>) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'test-selector-'));
@@ -28,10 +28,10 @@ const sources = {
 
 test('selects causal transitive, re-exported, type and literal dynamic importers, not unrelated tests', t => {
   const root = fixture(t, sources);
-  assert.deepEqual(selectTests(root, ['src/leaf.ts']), {
-    mode: 'targeted', reason: 'Changed modules and transitive static importers (including type imports)',
-    tests: ['test/causal.test.ts', 'test/dynamic.test.ts', 'test/type.test.ts'],
-  });
+  const result = selectTests(root, ['src/leaf.ts']);
+  assert.equal(result.mode, 'targeted');
+  assert.match(result.reason, /src\/leaf\.ts: 3 test/);
+  assert.deepEqual(result.tests, ['test/causal.test.ts', 'test/dynamic.test.ts', 'test/type.test.ts']);
   // Removing the causal edge must remove the corresponding test from the selection.
   writeFileSync(path.join(root, 'src/barrel.ts'), 'export {};');
   assert.deepEqual(selectTests(root, ['src/leaf.ts']).tests, ['test/dynamic.test.ts', 'test/type.test.ts']);
@@ -45,15 +45,118 @@ test('handles cycles, changed tests, union and deterministic deduplication', t =
   assert.equal(selectTests(root, []).mode, 'none');
 });
 
-test('contracts, unknown paths, deleted modules and uncovered source force explicit full fallback', t => {
-  const root = fixture(t, { ...sources, 'src/uncovered.ts': 'export {};', 'src/types.ts': 'export {};' });
-  for (const file of ['src/types.ts', 'src/config.ts', 'src/plugins.ts', 'src/cli.ts', 'src/builtin-plugins/x.ts',
-    'package.json', 'plugins.lock.json', 'docs/development.md', 'test/fixture.json', 'src/deleted.ts', 'src/uncovered.ts']) {
+test('only genuinely unknowable changes force the full suite; uncovered source too', t => {
+  const root = fixture(t, { ...sources, 'src/uncovered.ts': 'export {};' });
+  for (const file of ['package-lock.json', 'tsconfig.json', 'package.json', 'src/deleted.ts', 'docs/deleted.md', 'test/fixtures/deleted.json', '.forgejo/workflows/deleted.yml', 'src/locales/deleted.json', 'src/uncovered.ts', 'bin/unknown.sh', 'plugins.lock.json']) {
     const result = selectTests(root, ['src/leaf.ts', file]);
     assert.equal(result.mode, 'full', file);
     assert.ok(result.reason.includes(file), file);
     assert.deepEqual(result.tests, Object.keys(sources).filter(f => f.startsWith('test/')).sort());
   }
+});
+
+test('contract modules, JSON, docs and workflows select only their real readers', t => {
+  const root = fixture(t, { ...sources,
+    'src/cli.ts': 'import "./leaf.js";', 'src/locales/de.json': '{}', 'src/language.ts': 'import de from "./locales/de.json" with { type: "json" };',
+    'test/cli.test.ts': 'spawn(process.execPath, ["dist/cli.js"]);', 'test/lang.test.ts': 'import "../src/language.js";',
+    'test/docs.test.ts': 'readFile("docs/development.md")', 'test/pkg.test.ts': 'readFile("package.json")',
+    'test/heavy-class.test.ts': 'export {};', 'test/test-targeted.test.ts': 'export {};',
+    'docs/development.md': '#', 'docs/unreferenced.md': '#', '.forgejo/workflows/x.yml': 'on: {}', 'package.json': '{}',
+  });
+  const pick = (file: string) => selectTests(root, [file]);
+  // A contract module is selected by its importers and by tests running its built entry, not everything.
+  assert.deepEqual(pick('src/cli.ts').tests, ['test/cli.test.ts', 'test/heavy-class.test.ts', 'test/test-targeted.test.ts']);
+  assert.deepEqual(pick('src/locales/de.json').tests, ['test/heavy-class.test.ts', 'test/lang.test.ts', 'test/test-targeted.test.ts']);
+  assert.deepEqual(pick('docs/development.md').tests, ['test/docs.test.ts', 'test/heavy-class.test.ts', 'test/test-targeted.test.ts']);
+  // Unreferenced documentation or workflow changes run only the smoke guards.
+  assert.deepEqual(pick('docs/unreferenced.md').tests, ['test/heavy-class.test.ts', 'test/test-targeted.test.ts']);
+  assert.equal(pick('.forgejo/workflows/x.yml').mode, 'targeted');
+});
+
+test('tests with runtime-computed module paths are selected by every source and plugin change', t => {
+  const root = fixture(t, { ...sources,
+    'src/builtin-plugins/validator.ts': 'export {};', 'src/plugins.ts': 'export {};',
+    'test/artifact.test.ts': 'const artifact = (f: string) => new URL(`../dist/${f}.js`, import.meta.url).href; await import(artifact("builtin-plugins/validator"));',
+    'test/variable.test.ts': 'const m = "../src/plugins.js"; await import(m);', 'docs/unreferenced.md': '#',
+    'test/validator.test.ts': 'import "../src/builtin-plugins/validator.js";',
+  });
+  for (const file of ['src/builtin-plugins/validator.ts', 'src/leaf.ts']) {
+    const result = selectTests(root, [file]);
+    assert.ok(result.tests.includes('test/artifact.test.ts'), file);
+    assert.ok(result.tests.includes('test/variable.test.ts'), file);
+    assert.ok(!result.tests.includes('test/unrelated.test.ts'), file);
+  }
+  const lock = selectTests(root, ['plugins.lock.json'], { lockDiff: () => ['validator.ts'] });
+  assert.ok(lock.tests.includes('test/artifact.test.ts'));
+  // An untraceable test is not coverage: uncovered source still forces the full suite.
+  writeFileSync(path.join(root, 'src/uncovered.ts'), 'export {};');
+  assert.equal(selectTests(root, ['src/uncovered.ts']).mode, 'full');
+  // Non-source changes do not need them.
+  assert.ok(!selectTests(root, ['docs/unreferenced.md']).tests.includes('test/artifact.test.ts'));
+});
+
+test('literal references are followed through shared helpers to the tests importing them', t => {
+  const root = fixture(t, { ...sources,
+    'test/fixtures/child.ts': 'export {};', 'test/fixtures/data.json': '{}',
+    'test/helper.ts': 'spawn(process.execPath, ["test/fixtures/child.ts"]); readFile("data.json");',
+    'test/uses-helper.test.ts': 'import "./helper.js";', 'test/direct.test.ts': 'spawn("test/fixtures/child.ts");',
+  });
+  for (const file of ['test/fixtures/child.ts', 'test/fixtures/data.json']) {
+    const result = selectTests(root, [file]);
+    assert.ok(result.tests.includes('test/uses-helper.test.ts'), file);
+    assert.ok(!result.tests.includes('test/helper.ts'), 'helpers are not runnable tests');
+    assert.ok(!result.tests.includes('test/unrelated.test.ts'), file);
+  }
+  assert.ok(selectTests(root, ['test/fixtures/child.ts']).tests.includes('test/direct.test.ts'));
+});
+
+test('source changes reach tests that execute a fixture importing the source', t => {
+  const root = fixture(t, { ...sources,
+    'src/scheduler.ts': 'export {};', 'test/fixtures/probe.ts': 'import "../../src/scheduler.js";',
+    'test/timeout.test.ts': 'spawn(process.execPath, ["--import", "tsx", "test/fixtures/probe.ts"]);',
+    'test/spawn-helper.ts': 'export const run = () => spawn("fixtures/probe.ts");', 'test/via-helper.test.ts': 'import "./spawn-helper.js";',
+  });
+  const result = selectTests(root, ['src/scheduler.ts']);
+  assert.equal(result.mode, 'targeted');
+  assert.ok(result.tests.includes('test/timeout.test.ts'));
+  assert.ok(result.tests.includes('test/via-helper.test.ts'));
+  assert.ok(!result.tests.includes('test/unrelated.test.ts'));
+});
+
+test('directory-wide guards are selected by every change below the directory they enumerate', t => {
+  const root = fixture(t, { ...sources,
+    'test/no-sqlite.test.ts': 'import { readdir } from "node:fs/promises"; async function inspect(d: string) { await readdir(d); } await inspect("src");',
+    'test/docs-links.test.ts': 'readdirSync(path.join(root, "docs/guides"));',
+    'docs/guides/a.md': '#', 'docs/other.md': '#',
+  });
+  const leaf = selectTests(root, ['src/leaf.ts']);
+  assert.ok(leaf.tests.includes('test/no-sqlite.test.ts'));
+  assert.ok(!leaf.tests.includes('test/docs-links.test.ts'));
+  assert.ok(selectTests(root, ['docs/guides/a.md']).tests.includes('test/docs-links.test.ts'));
+  assert.ok(!selectTests(root, ['docs/other.md']).tests.includes('test/docs-links.test.ts'));
+  // A walker is not coverage of its own: uncovered source still forces the full suite.
+  writeFileSync(path.join(root, 'src/uncovered.ts'), 'export {};');
+  assert.equal(selectTests(root, ['src/uncovered.ts']).mode, 'full');
+});
+
+test('a plugins lock selects tests of the plugin files whose locked bytes changed; revision bumps select none', t => {
+  const root = fixture(t, { ...sources,
+    'src/builtin-plugins/review.ts': 'export {};', 'src/builtin-plugins/matrix.ts': 'export {};',
+    'src/harness.ts': 'import "./builtin-plugins/review.js";', 'test/review.test.ts': 'import "../src/harness.js";',
+    'test/matrix.test.ts': 'import "../src/builtin-plugins/matrix.js";',
+  });
+  const before = { revision: 'a', files: { 'review.ts': '1', 'matrix.ts': '1' } };
+  assert.deepEqual(lockedPluginChanges(before, { revision: 'b', files: { 'review.ts': '1', 'matrix.ts': '1' } }), []);
+  assert.deepEqual(lockedPluginChanges(before, { revision: 'b', files: { 'review.ts': '2', 'matrix.ts': '1', 'new.ts': '3' } }), ['new.ts', 'review.ts']);
+  const review = selectTests(root, ['plugins.lock.json'], { lockDiff: () => ['review.ts'] });
+  assert.equal(review.mode, 'targeted');
+  assert.ok(review.tests.includes('test/review.test.ts')); assert.ok(!review.tests.includes('test/matrix.test.ts'));
+  assert.equal(selectTests(root, ['plugins.lock.json'], { lockDiff: () => [] }).tests.includes('test/review.test.ts'), false);
+  // A changed plugin without traceable tests is uncovered source: full suite.
+  writeFileSync(path.join(root, 'src/builtin-plugins/orphan.ts'), 'export {};');
+  assert.equal(selectTests(root, ['plugins.lock.json'], { lockDiff: () => ['orphan.ts'] }).mode, 'full');
+  // A changed plugin that is not materialized cannot be traced: full suite.
+  assert.equal(selectTests(root, ['plugins.lock.json'], { lockDiff: () => ['absent.ts'] }).mode, 'full');
 });
 
 test('git discovery includes staged, unstaged, untracked, deleted and both rename paths; base includes committed changes', t => {
@@ -117,10 +220,10 @@ test('CLI list is executable without materialization, rejects bad options and su
   const run = (...args: string[]) => spawnSync(process.execPath, ['scripts/test-targeted.mjs', ...args], { encoding: 'utf8' });
   const result = run('--list', 'test/test-targeted.test.ts');
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout).tests, ['test/test-targeted.test.ts']);
+  assert.deepEqual(JSON.parse(result.stdout).tests, ['test/heavy-class.test.ts', 'test/test-targeted.test.ts']);
   const unknown = run('--list', 'not-a-known-contract');
   assert.equal(JSON.parse(unknown.stdout).mode, 'full');
-  for (const args of [['--base'], ['--typo'], ['--base', 'HEAD', 'src/leaf.ts']]) {
+  for (const args of [['--base'], ['--typo'], ['--base', 'HEAD', 'src/leaf.ts'], ['--concurrency', '99'], ['--changed-plugins', 'x.ts', 'src/leaf.ts']]) {
     assert.equal(run(...args).status, 1);
   }
 });

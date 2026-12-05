@@ -14,42 +14,108 @@ function filesUnder(root, dir) {
 }
 
 // Deliberately local: no persisted dependency index, execution of source, or CI policy changes.
-export function selectTests(root, changed) {
+// Selection is causal and conservative: a test is selected when it imports a changed module
+// (transitively, including JSON imports) or names a changed file literally (fixtures, docs,
+// generated plugins). Only genuinely unknowable changes fall back to the full suite.
+const SMOKE = ['test/heavy-class.test.ts', 'test/test-targeted.test.ts'];
+export function selectTests(root, changed, options = {}) {
   const files = ['src', 'test', 'scripts'].flatMap(dir => filesUnder(root, dir));
-  const modules = new Set(files.filter(file => /\.(ts|mjs)$/.test(file)));
+  const modules = new Set(files.filter(file => /\.(ts|mjs|json)$/.test(file)));
   const tests = files.filter(file => /^test\/[^/]+\.test\.ts$/.test(file)).sort();
   const full = reason => ({ mode: 'full', reason, tests });
   if (!changed.length) return { mode: 'none', reason: 'No changed files', tests: [] };
-  // These contracts affect runtime wiring, generated code or the runner itself beyond static imports.
-  const contracts = new Set(['src/types.ts', 'src/config.ts', 'src/cli.ts', 'src/plugins.ts']);
-  for (const file of changed) {
-    if (contracts.has(file) || file.startsWith('src/builtin-plugins/')) return full(`Shared/runtime contract: ${file}`);
-    if (!modules.has(file)) return full(`Unknown, deleted or non-module change: ${file}`);
-  }
+  const sources = new Map([...modules].map(file => [file, readFileSync(path.join(root, file), 'utf8')]));
   const reverse = new Map();
-  for (const file of modules) {
-    const source = readFileSync(path.join(root, file), 'utf8');
+  const edge = (from, to) => { if (!reverse.has(to)) reverse.set(to, new Set()); reverse.get(to).add(from); };
+  for (const [file, source] of sources) {
+    if (file.endsWith('.json')) continue;
     // Literal import/export-from, side-effect imports, import types and dynamic import/require.
     // Comments/string examples may over-select; this is a conservative local heuristic, not a bundler.
     const imports = /\b(?:from\s*|import\s*\(\s*|require\s*\(\s*|import\s*)["'](\.[^"'\r\n]+)["']/g;
     for (const match of source.matchAll(imports)) {
-        const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), match[1]));
-        const resolved = [target, target.replace(/\.js$/, '.ts'), `${target}.ts`, `${target}/index.ts`].find(candidate => modules.has(candidate));
-        if (resolved) {
-          if (!reverse.has(resolved)) reverse.set(resolved, new Set());
-          reverse.get(resolved).add(file);
-        }
+      const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), match[1]));
+      const resolved = [target, target.replace(/\.js$/, '.ts'), `${target}.ts`, `${target}/index.ts`].find(candidate => modules.has(candidate));
+      if (resolved) edge(file, resolved);
     }
   }
-  const selected = new Set();
-  for (const file of changed) {
-    const seen = new Set([file]);
-    for (const current of seen) for (const importer of reverse.get(current) ?? []) seen.add(importer);
-    const affected = tests.filter(test => seen.has(test));
-    if (!affected.length) return full(`No static test coverage: ${file}`);
-    for (const test of affected) selected.add(test);
+  // Test-side helpers and fixtures are often executed or read by name (spawn("test/fixtures/x.ts")),
+  // not imported. Those literal references are edges too, so source -> fixture -> test is followed.
+  for (const helper of modules) {
+    if (!helper.startsWith('test/') || /\.test\.ts$/.test(helper)) continue;
+    const names = [helper, helper.replace(/^test\//, ''), path.posix.basename(helper)];
+    for (const [reader, source] of sources) if (reader !== helper && reader.startsWith('test/') && names.some(name => source.includes(name))) edge(reader, helper);
   }
-  return { mode: 'targeted', reason: 'Changed modules and transitive static importers (including type imports)', tests: [...selected].sort() };
+  // Tests whose module paths are computed at runtime (import(variable), new URL(`../dist/${x}`))
+  // cannot be traced to a source file. They are cheap and few, so every source change selects them.
+  const untraceable = [...sources].filter(([file, source]) => file.startsWith('test/') && /\bimport\s*\(\s*(?!["'])|\bdist\/\$\{|path\.join\([^)]*["']dist\//.test(source)).map(([file]) => file);
+  // Tests that enumerate a repository directory (readdir/glob/ls-files over a literal "src", "docs/x", ...;
+  // test/ itself is guarded by the always-run heavy-class smoke test)
+  // guard every file below it (e.g. "no SQLite import anywhere in src"), without naming any of them.
+  const walkers = [...sources].flatMap(([file, source]) => {
+    if (!file.startsWith('test/') || !/\b(?:readdir|readdirSync|opendir|opendirSync|glob|globSync)\b|ls-files/.test(source)) return [];
+    const dirs = [...source.matchAll(/["'`](?:\.\.?\/)?((?:src|docs|scripts|\.forgejo)(?:\/[\w.\/-]*)?)\/?["'`]/g)].map(match => match[1].replace(/\/$/, ''));
+    return dirs.length ? [[file, [...new Set(dirs)]]] : [];
+  });
+  const walkersOf = file => walkers.filter(([, dirs]) => dirs.some(dir => file.startsWith(`${dir}/`))).map(([test]) => test);
+  const closure = start => { const seen = new Set(start); for (const current of seen) for (const importer of reverse.get(current) ?? []) seen.add(importer); return seen; };
+  // A test that names a file (path or basename) reads/executes it directly, e.g. fixtures,
+  // docs, package.json, workflows, scripts and the built CLI entry of a source file.
+  const mentions = file => {
+    const names = new Set([file, path.posix.basename(file)]);
+    if (/^src\/.*\.ts$/.test(file)) names.add(file.replace(/^src\//, 'dist/').replace(/\.ts$/, '.js'));
+    const readers = [...sources].filter(([candidate, source]) => candidate.startsWith('test/') && [...names].some(name => source.includes(name))).map(([candidate]) => candidate);
+    // A reader may be a shared helper; the tests importing it (transitively) are the real readers.
+    const reached = closure(readers);
+    return tests.filter(test => reached.has(test));
+  };
+  const selected = new Set(SMOKE.filter(test => tests.includes(test)));
+  const reasons = [];
+  for (const file of new Set(changed)) {
+    // package.json carries dependencies and the build/test scripts: every test can depend on it.
+    if (file === 'package-lock.json' || file === 'tsconfig.json' || file === 'package.json') return full(`Toolchain/dependency change: ${file}`);
+    if (file === 'plugins.lock.json') {
+      // Generated builtin plugins: the lock names the plugin files whose bytes changed.
+      const changedPlugins = options.lockDiff?.(file);
+      if (!changedPlugins) return full(`Plugins lock without a computable diff: ${file}`);
+      const generated = changedPlugins.map(name => `src/builtin-plugins/${name}`);
+      // Generated sources must be materialized, otherwise their importers are invisible.
+      if (generated.some(g => !modules.has(g))) return full(`Plugins lock with unmaterialized plugin sources: ${file}`);
+      for (const g of generated) {
+        // Same rule as any source file: traceable coverage or the full suite.
+        const covered = new Set([...tests.filter(test => closure([g]).has(test)), ...mentions(g)]);
+        if (!covered.size) return full(`No static test coverage: ${g}`);
+        for (const test of [...covered, ...walkersOf(g)]) selected.add(test);
+      }
+      for (const test of mentions(file)) selected.add(test);
+      if (changedPlugins.length) for (const test of untraceable) selected.add(test);
+      reasons.push(`${file}: ${changedPlugins.length} plugin file(s)`);
+      continue;
+    }
+    // A deleted path may have been read under a computed name: not traceable.
+    if (!existsSync(path.join(root, file))) return full(`Deleted file: ${file}`);
+    const affected = new Set(modules.has(file) ? tests.filter(test => closure([file]).has(test)) : []);
+    for (const test of mentions(file)) affected.add(test);
+    if (/^docs\/|\.md$/.test(file) || file.startsWith('.forgejo/') || file.startsWith('test/fixtures/') || modules.has(file) || /^src\/locales\//.test(file)) {
+      // Coverage is judged on traceable tests only; runtime-path tests are added afterwards.
+      if (!affected.size && modules.has(file) && file.startsWith('src/')) return full(`No static test coverage: ${file}`);
+      // Runtime-path tests and directory walkers are added afterwards; they never count as coverage.
+      if (file.startsWith('src/')) for (const test of untraceable) affected.add(test);
+      for (const test of walkersOf(file)) affected.add(test);
+      for (const test of affected) selected.add(test);
+      reasons.push(`${file}: ${affected.size} test(s)`);
+      continue;
+    }
+    // Anything else (unknown, deleted, binaries, other tool files) is not traceable.
+    return full(`Unknown, deleted or non-module change: ${file}`);
+  }
+  if (selected.size >= tests.length) return full('Every test is affected');
+  return { mode: 'targeted', reason: `Changed modules, transitive importers and literal references (${reasons.join('; ')})`, tests: [...selected].sort() };
+}
+
+/** Plugin files whose locked hash differs between two plugins.lock.json versions. */
+export function lockedPluginChanges(before, after) {
+  const a = before?.files ?? {}, b = after?.files ?? {};
+  return [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(name => a[name] !== b[name]).sort();
 }
 
 export function changedFiles(root, base) {
@@ -64,26 +130,45 @@ export function changedFiles(root, base) {
 export function main(args, cwd = root) {
   let base;
   let list = false;
+  let concurrency = '1';
+  let changedPlugins;
   const explicit = [];
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--list') list = true;
     else if (args[i] === '--base' && args[i + 1] && !args[i + 1].startsWith('-')) base = args[++i];
+    // CI runs the selection in parallel on a dedicated runner; local gates keep the serial default.
+    else if (args[i] === '--concurrency' && /^(?:[1-9]|1[0-6])$/.test(args[i + 1] ?? '')) concurrency = args[++i];
+    // Plugins CI: the plugin source files changed by the pushed revision (comma separated).
+    else if (args[i] === '--changed-plugins' && args[i + 1] !== undefined && /^[\w.,-]*$/.test(args[i + 1])) changedPlugins = args[++i].split(',').filter(Boolean);
     else if (args[i].startsWith('-')) throw Error(`Unknown or incomplete option: ${args[i]}`);
     else explicit.push(posix(args[i]).replace(/^\.\//, ''));
   }
   if (base && explicit.length) throw Error('Use --base OR explicit repository-relative files');
-  const result = selectTests(cwd, explicit.length ? explicit : changedFiles(cwd, base));
+  if (changedPlugins && (base || explicit.length)) throw Error('Use --changed-plugins alone');
+  // Generated plugin sources are part of the import graph: materialize before selecting,
+  // but only when actually running tests (--list stays read-only).
+  if (!list) {
+    const prepare = spawnSync(process.execPath, ['scripts/materialize-plugins.mjs'], { cwd, stdio: 'inherit' });
+    if (prepare.error) throw prepare.error;
+    if (prepare.status !== 0) return prepare.status ?? 1;
+  }
+  const lockDiff = file => {
+    try {
+      const show = ref => JSON.parse(execFileSync('git', ['show', `${ref}:${file}`], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
+      const after = JSON.parse(readFileSync(path.join(cwd, file), 'utf8'));
+      return lockedPluginChanges(show(base ?? 'HEAD'), after);
+    } catch { return undefined; }
+  };
+  const result = changedPlugins
+    ? (changedPlugins.length ? selectTests(cwd, ['plugins.lock.json'], { lockDiff: () => changedPlugins }) : { mode: 'none', reason: 'No changed plugin sources', tests: [] })
+    : selectTests(cwd, explicit.length ? explicit : changedFiles(cwd, base), { lockDiff });
   console.log(JSON.stringify(result, null, 2));
   if (list || result.mode === 'none') return 0;
-  // Preserve the existing generated-plugin prerequisite, only when actually running tests.
-  const prepare = spawnSync(process.execPath, ['scripts/materialize-plugins.mjs'], { cwd, stdio: 'inherit' });
-  if (prepare.error) throw prepare.error;
-  if (prepare.status !== 0) return prepare.status ?? 1;
   // A targeted invocation can itself run inside a full test gate. Do not multiply
   // that gate's process/thread fan-out: tsx also starts an esbuild service.
   // Keep every selected test and its process isolation, but execute files serially
   // with small Node/libuv/esbuild pools (not larger host resource limits).
-  const run = spawnSync(process.execPath, ['--v8-pool-size=1', '--import', 'tsx', '--test', '--test-concurrency=1', ...result.tests], {
+  const run = spawnSync(process.execPath, ['--v8-pool-size=1', '--import', 'tsx', '--test', `--test-concurrency=${concurrency}`, ...result.tests], {
     // Targeted validation is part of the default class: heavy() tests stay skipped
     // even if the caller's environment carries HAYATE_TEST_CLASS (npm run test:heavy).
     cwd, stdio: 'inherit', env: { ...process.env, HAYATE_TEST_CLASS: '', UV_THREADPOOL_SIZE: '1', GOMAXPROCS: '1' },
