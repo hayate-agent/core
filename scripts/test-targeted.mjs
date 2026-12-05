@@ -147,12 +147,15 @@ export function main(args, cwd = root) {
   let list = false;
   let concurrency = '1';
   let changedPlugins;
+  let shard;
   const explicit = [];
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--list') list = true;
     else if (args[i] === '--base' && args[i + 1] && !args[i + 1].startsWith('-')) base = args[++i];
     // CI runs the selection in parallel on a dedicated runner; local gates keep the serial default.
     else if (args[i] === '--concurrency' && /^(?:[1-9]|1[0-6])$/.test(args[i + 1] ?? '')) concurrency = args[++i];
+    // CI splits the selection (targeted or full fallback) across parallel runners.
+    else if (args[i] === '--shard' && /^([1-9])\/([1-9])$/.test(args[i + 1] ?? '') && Number(args[i + 1][0]) <= Number(args[i + 1][2])) shard = args[++i];
     // Plugins CI: the plugin source files changed by the pushed revision (comma separated).
     else if (args[i] === '--changed-plugins' && args[i + 1] !== undefined && /^[\w.,-]*$/.test(args[i + 1])) changedPlugins = args[++i].split(',').filter(Boolean);
     else if (args[i].startsWith('-')) throw Error(`Unknown or incomplete option: ${args[i]}`);
@@ -183,7 +186,7 @@ export function main(args, cwd = root) {
   // that gate's process/thread fan-out: tsx also starts an esbuild service.
   // Keep every selected test and its process isolation, but execute files serially
   // with small Node/libuv/esbuild pools (not larger host resource limits).
-  const run = spawnSync(process.execPath, ['--v8-pool-size=1', '--import', 'tsx', '--test', `--test-concurrency=${concurrency}`, ...result.tests], {
+  const run = spawnSync(process.execPath, ['--v8-pool-size=1', '--import', 'tsx', '--test', `--test-concurrency=${concurrency}`, ...(shard ? [`--test-shard=${shard}`] : []), ...result.tests], {
     // Targeted validation is part of the default class: heavy() tests stay skipped
     // even if the caller's environment carries HAYATE_TEST_CLASS (npm run test:heavy).
     cwd, stdio: 'inherit', env: { ...process.env, HAYATE_TEST_CLASS: '', UV_THREADPOOL_SIZE: '1', GOMAXPROCS: '1' },
