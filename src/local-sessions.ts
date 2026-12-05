@@ -50,7 +50,13 @@ export class LocalSessions {
       }
       if (row.title === "Untitled") {
         const first = (await this.history(row)).find((line) => line.startsWith("You: "));
-        if (first) row.title = first.slice(5).replace(/\s+/g, " ").slice(0, 90);
+        if (first) {
+          const title = first.slice(5).replace(/\s+/g, " ");
+          // Keep the existing UTF-16 budget without splitting a supplementary character.
+          const high = title.charCodeAt(89), low = title.charCodeAt(90);
+          const end = high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff ? 89 : 90;
+          row.title = title.slice(0, end);
+        }
       }
       rows.push(row);
     }
