@@ -1,4 +1,5 @@
 import test from "node:test";
+import { heavy } from "./heavy.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -11,7 +12,7 @@ import { personaSections } from "../src/persona.js";
 const root = new URL("../", import.meta.url);
 const text = (file: string) => readFile(new URL(file, root), "utf8");
 
-test("CLI displays canonical Hayate Agent executable and environment", () => {
+test("CLI displays canonical Hayate Agent executable and environment", heavy(), () => {
   const help = execFileSync(process.execPath, ["--import", "tsx", "src/cli.ts", "--help"], { cwd: root, encoding: "utf8" });
   assert.match(help, /^Hayate Agent /);
   assert.match(help, /Interactive Hayate Agent TUI/);

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import { execFile } from "node:child_process";
@@ -21,7 +22,7 @@ test("host capabilities impose no default working rules on parents or children",
   for (const key of ["mem:room1", "dispatch:task:claim", "subagent:child"]) check(context(key));
 });
 
-test("real PI hook preserves operator persona without injecting a Core workflow", async () => {
+test("real PI hook preserves operator persona without injecting a Core workflow", heavy(), async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "operator-persona-pi-"));
   try {
     const code = `

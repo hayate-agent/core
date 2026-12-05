@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-test("real PI seed retry after failed checkpoint and reopen does not duplicate handover", async () => {
+test("real PI seed retry after failed checkpoint and reopen does not duplicate handover", heavy(), async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "handover-seed-"));
   try {
     const code = `

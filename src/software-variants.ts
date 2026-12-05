@@ -180,7 +180,7 @@ export async function variantPluginLock(core: string, plugins: string, variant: 
     throw Error("Variant Plugins base must match Core lock");
   const baseLockSha256 = hashVariant(await readFile(file));
   for (const name of Object.keys(lock.files)) {
-    if (!/^[a-z][a-z0-9-]*\.ts$/.test(name)) throw Error("Invalid bundled plugin path");
+    if (!/^[a-z][a-z0-9-]*\.(?:ts|py)$/.test(name)) throw Error("Invalid bundled plugin path");
     lock.files[name] = hashVariant(await boundedFile(plugins, "src/" + name, 2 * 1024 * 1024));
   }
   lock.variant = { binding: variant.identity.binding, baseLockSha256 };
