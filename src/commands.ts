@@ -26,6 +26,8 @@ export interface CommandContext {
   language?: LanguageSettings;
   harness: Harness;
   mcp?: import("./mcp-management.js").McpManagement;
+  /** Persist only authenticated operator picks, never scoped peer/session changes. */
+  operatorModelSelection?: { set(update: { model?: string; thinking?: string }): Promise<void>; get?(): { model?: string }; validateModel?(ref: string): Promise<void> };
   modelSettings?: {
     get: () => import("./model-settings.js").ModelSettings;
     source?: (key: import("./model-settings.js").ModelSetting) => string;
@@ -585,13 +587,27 @@ export const COMMANDS: Command[] = [
   },
   {
     name: "model",
-    help: "Model for this session, or <provider/model|reset> --global for instance defaults",
+    help: "Choose model (operator choice follows sessions/handovers), or <provider/model|reset> --global for instance defaults",
     run: async (args, input, ctx) => {
       const global = globalArgument(args);
       if (global !== undefined) return globalSetting("model", global, input, ctx);
-      const session = await ctx.harness.sessionFor(input.sessionKey);
-      if (!args.trim()) return `model: ${session.status().model ?? "default"}`;
-      await session.setModel(args.trim());
+      const ref = args.trim();
+      let session;
+      try { session = await ctx.harness.sessionFor(input.sessionKey); }
+      catch (error) {
+        const preference = ctx.operatorModelSelection;
+        const previous = preference?.get?.().model;
+        // An unavailable saved model must not prevent an authenticated operator
+        // from replacing it. Never silently fall back for an ordinary prompt.
+        if (!ref || !previous || !(error instanceof Error) || error.message !== `unknown model: ${previous}` ||
+            !ctx.harness.isAcceptingChannelInput(input) || !isOperatorInput(input, ctx.admins) || !preference?.validateModel) throw error;
+        await preference.validateModel(ref);
+        await preference.set({ model: ref });
+        session = await ctx.harness.sessionFor(input.sessionKey);
+      }
+      if (!ref) return `model: ${session.status().model ?? "default"}`;
+      await session.setModel(ref);
+      if (ctx.harness.isAcceptingChannelInput(input) && isOperatorInput(input, ctx.admins)) await ctx.operatorModelSelection?.set({ model: args.trim() });
       return `model: ${args.trim()}`;
     },
   },
@@ -604,6 +620,7 @@ export const COMMANDS: Command[] = [
       const session = await ctx.harness.sessionFor(input.sessionKey);
       if (!args.trim()) return `reasoning: ${session.status().thinking ?? "default"}`;
       await session.setThinking(args.trim());
+      if (ctx.harness.isAcceptingChannelInput(input) && isOperatorInput(input, ctx.admins)) await ctx.operatorModelSelection?.set({ thinking: args.trim() });
       return `reasoning: ${args.trim()}`;
     },
   },
