@@ -805,7 +805,7 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
               if (!judge) return undefined;
               return { model: judge.model, backend: { admit: backend.admit?.bind(backend),
                 review: (text, _model, _thinking, signal) => backend.review(text, judge.model, judge.thinking ?? "low", signal) } };
-            });
+            }, (state.correction?.admissionRounds ?? 0) >= 3 || (state.progress?.stalls ?? 0) >= 2);
             await authorize();
             if (!verdict) nextAt = Date.now() + assessmentRetryDelay(attempt);
             // Commit the diagnostic event and dedup receipt together with the

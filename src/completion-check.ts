@@ -47,7 +47,7 @@ export async function assessCompletion(backend: ReviewBackend, input: Inbound, r
   authorization: CompletionAuthorization | undefined, signal: AbortSignal,
   model: string | undefined = undefined, now = Date.now, promptStrategy?: CompletionPrompt,
   diagnostic?: CompletionDiagnosticSink, timeoutMs = 10000, registry?: ValidatorRegistry,
-  crossCheck?: () => Promise<CompletionCrossCheck | undefined>): Promise<NonNullable<Inbound["continuation"]> | undefined> {
+  crossCheck?: () => Promise<CompletionCrossCheck | undefined>, progressNeeded = false): Promise<NonNullable<Inbound["continuation"]> | undefined> {
   const checkpoint = input.continuation;
   const permitted = () => input.source !== "api" &&
     (input.sessionKey !== "improvement:nightly" || authorization?.purpose === "nightly-closure") &&
@@ -101,6 +101,21 @@ export async function assessCompletion(backend: ReviewBackend, input: Inbound, r
       try { result = judge.backend.admit ? await judge.backend.admit(run, signal) : await run(); }
       catch { original?.(signal.aborted ? "unavailable" : "technical"); return; }
       return permitted() ? result : undefined;
+    }
+  }
+  // Choice-only classifiers cannot emit progress identities. Near a stagnation
+  // boundary, ask the explicitly configured judge for evidence of advancement,
+  // not a new verdict/permission. No implicit model or classifier override.
+  if (classifier && progressNeeded && result?.state === "continue" && !result.progress && permitted()) {
+    let judge: CompletionCrossCheck | undefined;
+    try { judge = await crossCheck!(); } catch { /* missing progress is not progress */ }
+    if (judge?.model) {
+      const run = () => validate(judge!.backend, input, reply, authorization, signal, judge!.model, now, promptStrategy,
+        undefined, timeoutMs, legacyLLMProvider, prompt);
+      try {
+        const assessed = judge.backend.admit ? await judge.backend.admit(run, signal) : await run();
+        if (assessed?.state === "continue" && assessed.progress) result = { ...result, progress: assessed.progress };
+      } catch { /* retain classifier verdict without progress credit */ }
     }
   }
   if (held) original?.(held[0], held[1]);
