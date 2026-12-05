@@ -12,6 +12,7 @@ export interface HashtagReference {
  * lines. Skip fenced/indented code, Markdown quotes, inline code/quotes, links
  * and XML-style blocks (including pasted untrusted-source wrappers). */
 export function parseHashtags(text: string): string[] {
+  if (!text.includes("#")) return [];
   const tags = new Set<string>();
   let fence: string | undefined;
   let block = 0;
