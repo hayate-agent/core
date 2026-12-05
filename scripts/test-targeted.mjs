@@ -18,7 +18,16 @@ function filesUnder(root, dir) {
 // (transitively, including JSON imports) or names a changed file literally (fixtures, docs,
 // generated plugins). Only genuinely unknowable changes fall back to the full suite.
 const SMOKE = ['test/heavy-class.test.ts', 'test/test-targeted.test.ts'];
+/** Repository scripts referenced by package.json npm scripts (build, test, materialize, copy-assets). */
+export function npmScriptFiles(root) {
+  try {
+    const scripts = Object.values(JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).scripts ?? {});
+    return new Set(scripts.flatMap(command => [...String(command).matchAll(/(?:^|\s)((?:scripts|bin)\/[\w./-]+\.(?:mjs|cjs|js|ts|sh|py))/g)].map(match => match[1])));
+  } catch { return new Set(); }
+}
+
 export function selectTests(root, changed, options = {}) {
+  options = { npmScripts: npmScriptFiles(root), ...options };
   const files = ['src', 'test', 'scripts'].flatMap(dir => filesUnder(root, dir));
   const modules = new Set(files.filter(file => /\.(ts|mjs|json)$/.test(file)));
   const tests = files.filter(file => /^test\/[^/]+\.test\.ts$/.test(file)).sort();
@@ -73,10 +82,16 @@ export function selectTests(root, changed, options = {}) {
   for (const file of new Set(changed)) {
     // package.json carries dependencies and the build/test scripts: every test can depend on it.
     if (file === 'package-lock.json' || file === 'tsconfig.json' || file === 'package.json') return full(`Toolchain/dependency change: ${file}`);
+    // Scripts run by npm (build, copy-assets, materialize, test runner) produce artifacts every
+    // test may load; their effect is not traceable through imports.
+    if (options.npmScripts?.has(file)) return full(`Build/test pipeline script: ${file}`);
     if (file === 'plugins.lock.json') {
       // Generated builtin plugins: the lock names the plugin files whose bytes changed.
       const changedPlugins = options.lockDiff?.(file);
       if (!changedPlugins) return full(`Plugins lock without a computable diff: ${file}`);
+      // Only TypeScript plugins have an import graph; Python and other assets are copied at build time.
+      const untyped = changedPlugins.filter(name => !name.endsWith('.ts'));
+      if (untyped.length) return full(`Plugins lock with non-TypeScript plugin files: ${untyped.join(', ')}`);
       const generated = changedPlugins.map(name => `src/builtin-plugins/${name}`);
       // Generated sources must be materialized, otherwise their importers are invisible.
       if (generated.some(g => !modules.has(g))) return full(`Plugins lock with unmaterialized plugin sources: ${file}`);

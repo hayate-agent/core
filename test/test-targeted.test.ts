@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 // The selector is a Node ESM development script, not part of the shipped runtime.
-import { selectTests, changedFiles, lockedPluginChanges } from '../scripts/test-targeted.mjs';
+import { selectTests, changedFiles, lockedPluginChanges, npmScriptFiles } from '../scripts/test-targeted.mjs';
 
 function fixture(t: any, files: Record<string, string>) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'test-selector-'));
@@ -139,6 +139,18 @@ test('directory-wide guards are selected by every change below the directory the
   assert.equal(selectTests(root, ['src/uncovered.ts']).mode, 'full');
 });
 
+test('scripts run by npm (build, asset copy, materialize, runner) force the full suite', t => {
+  const root = fixture(t, { ...sources,
+    'package.json': JSON.stringify({ scripts: { build: 'tsc && node scripts/copy-assets.mjs', pretest: 'npm run build', 'plugins:materialize': 'node scripts/materialize.mjs' } }),
+    'scripts/copy-assets.mjs': 'export {};', 'scripts/materialize.mjs': 'export {};', 'scripts/other.mjs': 'export {};',
+    'test/other.test.ts': 'import "../scripts/other.mjs";',
+  });
+  assert.deepEqual([...npmScriptFiles(root)].sort(), ['scripts/copy-assets.mjs', 'scripts/materialize.mjs']);
+  for (const file of ['scripts/copy-assets.mjs', 'scripts/materialize.mjs']) assert.equal(selectTests(root, [file]).mode, 'full', file);
+  // A script that npm does not run is selected through its importers only.
+  assert.equal(selectTests(root, ['scripts/other.mjs']).mode, 'targeted');
+});
+
 test('a plugins lock selects tests of the plugin files whose locked bytes changed; revision bumps select none', t => {
   const root = fixture(t, { ...sources,
     'src/builtin-plugins/review.ts': 'export {};', 'src/builtin-plugins/matrix.ts': 'export {};',
@@ -152,6 +164,9 @@ test('a plugins lock selects tests of the plugin files whose locked bytes change
   assert.equal(review.mode, 'targeted');
   assert.ok(review.tests.includes('test/review.test.ts')); assert.ok(!review.tests.includes('test/matrix.test.ts'));
   assert.equal(selectTests(root, ['plugins.lock.json'], { lockDiff: () => [] }).tests.includes('test/review.test.ts'), false);
+  // Python and other non-TypeScript plugins have no import graph: full suite.
+  writeFileSync(path.join(root, 'src/builtin-plugins/query.py'), 'pass');
+  assert.equal(selectTests(root, ['plugins.lock.json'], { lockDiff: () => ['query.py'] }).mode, 'full');
   // A changed plugin without traceable tests is uncovered source: full suite.
   writeFileSync(path.join(root, 'src/builtin-plugins/orphan.ts'), 'export {};');
   assert.equal(selectTests(root, ['plugins.lock.json'], { lockDiff: () => ['orphan.ts'] }).mode, 'full');
