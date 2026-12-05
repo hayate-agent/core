@@ -156,6 +156,9 @@ export function renderCompletionPrompt(strategy: CompletionPrompt, input: Inboun
     ...(resolved ? { resolved: { ...resolved, ingress: selected ? [selected] : [], observations: [], incomplete: true,
       omittedObservations: resolved.observations.length } } : {}), recent: [], tasks: [],
   } };
+  // Reserve exact operator order constraints before any optional evidence.
+  const requiredOrder = input.completionContext?.retained?.order;
+  if (requiredOrder) projected.completionContext!.retained = { original: "", technical: input.completionContext!.retained!.technical, order: requiredOrder };
   let response = "[reply omitted: prompt budget]";
   let accepted = render(projected, response);
   if (!fitsCompletionPrompt(accepted)) return undefined;
@@ -171,6 +174,11 @@ export function renderCompletionPrompt(strategy: CompletionPrompt, input: Inboun
     if (best < 0) return false;
     apply(best); return true;
   };
+  // The exact current settled report is the primary assessment evidence. Fit
+  // it before redundant retained history; otherwise every correction loses the
+  // same suffix and the judge repeatedly asks the worker to reproduce it.
+  const initialResponse = response;
+  if (!fit(Math.min(reply.length, 16000), size => { response = prefix(reply, size) + (reply.length > size ? "\n[reply truncated]" : ""); })) response = initialResponse;
   // Task-bound state survives the budget fallback before transcript evidence:
   // original mandate, saved next/technical state, worker outcomes, then recent
   // messages (newest first). Shortened sections are named in `truncated`.
@@ -230,7 +238,7 @@ export function renderCompletionPrompt(strategy: CompletionPrompt, input: Inboun
     }
     if (retained.priorReply !== undefined) mark("priorReply");
   }
-  // Latest current branch first, then the latest settled reply, then archives.
+  // Add current-branch and archive evidence after the settled report.
   const target = projected.completionContext?.resolved;
   const addObservations = (source: "current" | "archive") => {
     if (!resolved || !target) return;
@@ -244,8 +252,6 @@ export function renderCompletionPrompt(strategy: CompletionPrompt, input: Inboun
     }
   };
   addObservations("current");
-  const oldResponse = response;
-  if (!fit(Math.min(reply.length, 16000), size => { response = prefix(reply, size) + (reply.length > size ? "\n[reply truncated]" : ""); })) response = oldResponse;
   addObservations("archive");
   if (resolved && target) {
     for (const entry of [...resolved.ingress].reverse()) {
