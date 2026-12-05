@@ -1863,7 +1863,7 @@ export class Harness {
     const task = this.tasks(s).find(task => task.id === id);
     if (typeof id !== "string" || !id.trim() || id.length > 256 ||
         !task || !this.taskAllowed(task) || task.recoveryEnrollment === "held-legacy" || !task.original.trim() || !task.anchor?.id || !task.anchor.task.trim() || task.anchor.task !== task.original ||
-        !["active", "waiting", "blocked"].includes(task.state) || task.termination ||
+        !["active", "waiting", "blocked"].includes(task.state) || task.termination && !(id === input.taskId && this.completedDependency(input)) ||
         (task.expiresAt !== undefined && (!Number.isSafeInteger(task.expiresAt) || task.expiresAt <= this.now())) ||
         (task.wait && (!Number.isSafeInteger(task.wait.deadline) || task.wait.deadline <= this.now())) ||
         (id !== input.taskId && (input.source !== "channel" || this.hasPendingDependency(s.key, id) ||
@@ -1900,7 +1900,7 @@ export class Harness {
     if (plan.taskId !== undefined) {
       const s = this.sessions.get(key)!;
       const target = this.continuationTarget(s, input, plan.taskId);
-      if (plan.state === "continue" && repetitions(target) >= 20) throw Error("Continuation target budget exhausted");
+      if (plan.state === "continue" && !(target.id === input.taskId && this.completedDependency(input)) && repetitions(target) >= 20) throw Error("Continuation target has no verified advancement; await a completed child result or explicit operator continuation");
     }
     input.continuation = { ...(plan.taskId !== undefined ? { taskId: plan.taskId } : {}), state: plan.state, ...(plan.replyKind ? { replyKind: plan.replyKind } : {}), ...((plan.state === "continue" || plan.state === "blocked" || plan.wait) ? { next: plan.next } : {}),
       ...(plan.wait ? { wait: structuredClone(plan.wait) } : {}) };
