@@ -15,6 +15,7 @@ test("materializer preserves plugin peers and rewrites core static and type impo
   await copyFile(new URL("../scripts/materialize-plugins.mjs", import.meta.url), path.join(root, "scripts/materialize-plugins.mjs"));
   const sources = {
     "peer.ts": "export const peer = true;\n",
+    "worker.py": "print('isolated worker')\n",
     "entry.ts": `import {peer} from "./peer.js";\nimport type {Address} from './types.js';\ntype Event = import("./activity.js").ActivityEvent;\nexport {peer} from './peer.js';\n`,
   };
   const files: Record<string, string> = {};
@@ -24,6 +25,7 @@ test("materializer preserves plugin peers and rewrites core static and type impo
   const output = path.join(root, "src/builtin-plugins/entry.ts"); const text = await readFile(output, "utf8");
   assert.match(text, /from "\.\/peer.js"/); assert.match(text, /from '\.\.\/types.js'/);
   assert.match(text, /import\("\.\.\/activity.js"\)/); assert.match(text, /from '\.\/peer.js'/);
+  assert.match(await readFile(path.join(root, "src/builtin-plugins/worker.py"), "utf8"), /^# Generated.*\nprint\('isolated worker'\)/);
   await writeFile(path.join(root, "source/src/peer.ts"), "tampered");
   await assert.rejects(exec(process.execPath, [path.join(root, "scripts/materialize-plugins.mjs"), path.join(root, "source")]));
   assert.equal(await readFile(output, "utf8"), text);

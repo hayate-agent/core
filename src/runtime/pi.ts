@@ -781,7 +781,31 @@ export class PiRuntime implements AgentRuntime {
     const models = await this.modelRuntime();
     const openedModelRevision = this.modelRevision;
     const dir = path.join(sessionsDir, safeKey(sessionKey));
-    if (!options.ephemeral) await mkdir(dir, { recursive: true });
+    if (!options.ephemeral) {
+      await mkdir(dir, { recursive: true });
+      // Only a newly empty directory can acquire query ownership automatically.
+      // Legacy lossy safeKey directories cannot prove their original owner.
+      const ownerFile = path.join(dir, ".hayate-history-owner.json");
+      if (!(await readdir(dir)).length) {
+        // Publish the ownership reservation inode itself with O_EXCL, not via
+        // a temporary file + rename: concurrent opens must see either the
+        // reservation or an empty directory, never a misleading legacy store.
+        try {
+          const owner = await open(ownerFile, "wx", 0o600);
+          try { await owner.writeFile(JSON.stringify({ version: 1, key: sessionKey })); await owner.sync(); }
+          finally { await owner.close(); }
+        } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+      }
+      // A marker must constrain WRITERS as well as query readers. Otherwise a
+      // second lossy-key alias could append foreign sessions beneath its owner.
+      try {
+        const owner = JSON.parse(await readFile(ownerFile, "utf8"));
+        if (owner?.version !== 1 || owner.key !== sessionKey) throw Error("Native session directory belongs to another conversation");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        // Unmarked legacy stores are resumable but not assigned new query rights.
+      }
+    }
     let provider = options.ephemeral ? undefined : this.opts.sessionProvider?.();
     if (!options.ephemeral && !provider && await this.opts.legacySessionProvider?.active(sessionKey)) provider = this.opts.legacySessionProvider;
     const lease = provider?.retain?.();
