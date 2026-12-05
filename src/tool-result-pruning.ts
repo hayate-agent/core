@@ -38,7 +38,7 @@ export function projectToolResultPrefixes<T extends ProjectionMessage>(messages:
     const message = messages[i]!;
     if (message.role !== "toolResult" || !Array.isArray(message.content) || message.content.some(part =>
       !part || part.type !== "text" || typeof part.text !== "string")) continue;
-    const text = message.content.map(part => part.text).join("\n");
+    const text = message.content.length === 1 ? message.content[0].text : message.content.map(part => part.text).join("\n");
     bytes += Buffer.byteLength(text, "utf8");
     if (bytes < policy.proactivePruneTokens * 4 || text.length < policy.minResultChars || message.isError || isBoundedReadResult(message)) continue;
     // Existing strategy implementations support a zero protected suffix. This
