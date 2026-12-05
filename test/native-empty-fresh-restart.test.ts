@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { heavy } from './heavy.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -7,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const exec = promisify(execFile);
-test('real SDK: empty explicit /new survives separate-process restart without old history or fabricated messages', async t => {
+test('real SDK: empty explicit /new survives separate-process restart without old history or fabricated messages', heavy(), async t => {
  const home = await mkdtemp(path.join(os.tmpdir(), 'native-empty-reset-'));
  t.after(() => rm(home, { recursive: true, force: true }));
  const code = `

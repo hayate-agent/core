@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
@@ -173,7 +174,7 @@ test("managed Subagents use and acknowledge the common ledger through their real
   assert.equal(runtime.sessions.get(child.sessionKey)!.prompts.length, 1);
 });
 
-test("retention limits reject new identities but allow existing work to finish", async t => {
+test("retention limits reject new identities but allow existing work to finish", heavy(), async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "shared-limits-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   const file = path.join(home, "ledger.json");

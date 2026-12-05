@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {test} from 'node:test';
+import { heavy } from './heavy.js';
 const exec=promisify(execFile);
 
-test('reasoning-only reviewer retries once with off without bypassing verdict parsing', async () => {
+test('reasoning-only reviewer retries once with off without bypassing verdict parsing', heavy(), async () => {
  const {runtimeReviewer}=await import('../src/runtime/reviewer.js');
  const calls: string[]=[];let disposed=0;
  const runtime={open:async()=>({prompt:async(_text:string,options:{thinking:string})=>{calls.push(options.thinking);return calls.length===1?'':'{"findings":[]}';},dispose:async()=>{disposed++;},abort:async()=>{}})};
