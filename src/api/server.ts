@@ -52,6 +52,9 @@ export interface ApiServerOptions {
   lifecycle?: { timeoutSeconds: number; nativeSoftwareUpdates: boolean };
   /** Installed runtime identities, not the updater's available/prepared plan. */
   software?: () => import("../component-versions.js").SoftwareVersions;
+  /** Operator-retired conversation scope (taskLifecycle.retiredSessions) of a session key: new runs
+   * there are refused at ingress, never turned into orders that are closed one by one. */
+  retiredSession?: (sessionKey: string) => string | undefined;
   updateAdmission?: Pick<Harness, "acquireUpdateAdmission" | "updateAdmissionStatus" | "releaseUpdateAdmission" | "withForegroundWork"> &
     Partial<Pick<Harness, "prepareUpdateAdmission" | "releaseMaintenanceAdmission">>;
 }
@@ -273,6 +276,8 @@ export class ApiChannel implements Channel {
     const sessionHeader = header(req, "x-hermes-session-key");
     const sessionId = (typeof body.session_id === "string" && body.session_id.trim()) || sessionHeader || undefined;
     const hash = requestHash({ body, session: sessionHeader ?? null });
+    const retired = sessionId ? this.opts.retiredSession?.(`api:${sessionId}`) : undefined;
+    if (retired) throw new HttpError(410, `Conversation scope ${retired} is retired by operator configuration`, "conversation_retired");
     if (key) {
       // A concurrent duplicate waits until no acceptance for this key is in flight (re-checked:
       // a failed original may already have been replaced by another waiter's attempt).

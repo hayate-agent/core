@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { retiredSessionMatch } from "./task-lifecycle.js";
 import { isOperatorInput } from "./operator-identity.js";
 import { hashtagModel } from "./hashtag-config.js";
 import { reasoningEffortNoneModels } from "./product-paths.js";
@@ -706,6 +707,7 @@ async function main(argv: string[]): Promise<void> {
           nativeSoftwareUpdates: !containerRuntime() && config.softwareUpdates?.enabled !== false },
         updateAdmission: harness,
         cancel: (key, id) => harness.cancel(key, id),
+        retiredSession: key => retiredSessionMatch(key, config.taskLifecycle?.retiredSessions ?? []),
         models: () => runtime.models(),
         defaultModel: () => effectiveModels().model,
       }),
