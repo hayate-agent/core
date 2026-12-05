@@ -817,6 +817,14 @@ export class PiRuntime implements AgentRuntime {
       (model, signal) => this.admitModel(model, false, signal));
   }
 
+  async validateOperatorModel(ref: string): Promise<void> {
+    const { provider, id } = parseModelRef(ref);
+    const models = await this.modelRuntime();
+    const model = models.getModel(provider, id);
+    if (!model) throw Error(`unknown model: ${ref}`);
+    if (!await models.checkAuth(model.provider)) throw Error(`No API key for ${ref}`);
+  }
+
   async modelPreflight(ref: string, thinking?: string): Promise<{ available: boolean; thinkingSupported: boolean }> {
     const runtime = await this.modelRuntime();
     const model = (await runtime.getAvailable()).find(m => `${m.provider}/${m.id}` === ref);

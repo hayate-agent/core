@@ -57,7 +57,7 @@ const commandRuntime=make(restored);
 const harness=new Harness({runtime:commandRuntime,tickMs:60000,busyMode:'queue',log:()=>{}});
 harness.onStateChange=async()=>{};
 const channel=new MemoryChannel(); Object.defineProperty(channel,'name',{value:'console'}); harness.addChannel(channel);
-installCommands({harness,operatorModelSelection:restored,approvals:{mode:'off',tools:[]},skills:()=>[],reloadSkills:async()=>{},admins:[],agent:'Test',restart:async()=>{}});
+installCommands({harness,operatorModelSelection:{get:()=>restored.get(),set:update=>restored.set(update),validateModel:ref=>commandRuntime.validateOperatorModel(ref)},approvals:{mode:'off',tools:[]},skills:()=>[],reloadSkills:async()=>{},admins:[],agent:'Test',restart:async()=>{}});
 try {
  const send=async text=>{await harness.accept({sessionKey:'console:first',source:'channel',text,replyTo:{channel:'console',target:'first'}});await harness.drained()};
  await send('/model '+A); await send('/reasoning high');
@@ -66,6 +66,12 @@ try {
  const switched=await harness.sessionFor('console:next'); assert.equal(switched.status().model,A); assert.equal(switched.status().thinking,'high');
  const disk=new OperatorModelPreferences(home+'/choice.json'); await disk.load(); assert.equal(disk.get().model,A);
  await harness.resetSession('console:first'); assert.equal((await harness.sessionFor('console:first')).status().model,A);
+ await restored.set({model:'missing/removed'});
+ await assert.rejects(harness.sessionFor('console:after-restart'), /unknown model/);
+ const recover=async text=>{await harness.accept({sessionKey:'console:after-restart',source:'channel',text,replyTo:{channel:'console',target:'after-restart'}});await harness.drained()};
+ await recover('/model missing/another'); assert.equal(restored.get().model,'missing/removed');
+ await recover('/model '+B); assert.equal(restored.get().model,B);
+ assert.equal((await harness.sessionFor('console:after-restart')).status().model,B);
 } finally { await harness.stop(1000); }
 console.log('CONTINUITY_OK');`;
     const result = await promisify(execFile)(process.execPath, ["--import", "tsx", "--input-type=module", "-e", code], {

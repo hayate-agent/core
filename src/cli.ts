@@ -1159,7 +1159,10 @@ async function main(argv: string[]): Promise<void> {
   process.on("message", softwareEvent);
   installCommands({
     harness,
-    operatorModelSelection: operatorSelection,
+    operatorModelSelection: {
+      get: () => operatorSelection.get(), set: update => operatorSelection.set(update),
+      validateModel: ref => runtime.validateOperatorModel(ref),
+    },
     softwareUpdates: requestSoftwareUpdate,
     gatewaySettings: () => settings.effective().gateways,
     benchmark: benchmarkService,
