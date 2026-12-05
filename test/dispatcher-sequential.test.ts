@@ -676,6 +676,44 @@ test("semantic hold survives reload without timed rechecks; explicit resume reas
   assert.equal(second.calls.review.length, 2);
 });
 
+test("new scoped CI evidence wakes the same settled execution and independently admits remaining work", async t => {
+  const first = await setup(t, { worker: () => "PR exists; exact-head CI pending; no merge performed\nSTEP-STATUS: blocked: CI pending",
+    verdict: '{"state":"waiting"}' });
+  const held = await first.run("Merge the existing PR only after its exact-head checks pass");
+  assert.equal(held.status, "paused");
+  await first.dispatcher.stop(); await first.harness.stop(0);
+  let reviews = 0;
+  const second = await setup(t, {
+    verdict: prompt => {
+      reviews++;
+      if (reviews === 1) {
+        assert.match(prompt, /Fresh exact-head CI success/);
+        assert.match(prompt, /CI pending/);
+        return '{"state":"continue","next":"Reconcile the existing PR head and successful checks, then perform only the still-authorized merge"}';
+      }
+      return '{"state":"completed"}';
+    },
+    worker: prompt => {
+      assert.match(prompt, /CONTINUE STEP/);
+      assert.match(prompt, /Fresh exact-head CI success/);
+      assert.match(prompt, /Do not repeat completed effects/);
+      return "Existing PR merged after fresh exact-head checks; publication was not repeated\nSTEP-STATUS: complete";
+    },
+  }, { home: first.home, file: first.file });
+  await second.dispatcher.start();
+  assert.equal(second.calls.worker.length, 0);
+  await second.dispatcher.decide("parent", held.id, "ci-success", "Fresh exact-head CI success; reassess existing publication before any remaining merge");
+  await second.dispatcher.waitForExecution(held.id);
+  // Tool-free fixture correction retains the ordinary bounded assessment pacing.
+  if (second.store.list()[0]?.assessmentRetryAt) await second.retry(held.id);
+  const finished = second.store.list()[0]!;
+  assert.equal(finished.id, held.id);
+  assert.equal(finished.status, "completed");
+  assert.equal(second.calls.plan.length, 0, "no replacement execution or plan");
+  assert.equal(second.calls.worker.length, 1, "only independently admitted remaining work");
+  assert.equal(finished.decisions?.[0]?.state, "applied");
+});
+
 test("validator model selection: explicit validator, then review, then default; no availability fallback", async t => {
   const env = await setup(t, {});
   const validator = { model: "p/small-validator", thinking: "low" };
