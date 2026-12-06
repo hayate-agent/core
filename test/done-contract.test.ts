@@ -77,6 +77,21 @@ for (const lifecycle of [false, true]) test(`Main persists before execution; rep
   } finally { await h.stop(0); await rm(home, { recursive: true, force: true }); }
 });
 
+test('assessment invalidated by a pause does not consume a productive acceptance gap', async () => {
+  const h = new Harness({ runtime: new FakeRuntime(() => 'Retained evidence'), completionCheck: async input => {
+    h.paused = true;
+    return {state: 'continue', next: 'Implement the missing regression', acceptance: {contractVersion: input.doneContract!.version,
+      criterionId: 'K0', observed: 'Retained evidence', missing: 'Regression absent'}};
+  }});
+  h.addChannel(new MemoryChannel()); h.onStateChange = async () => {};
+  try {
+    await h.submit(msg('Repair and verify')); await h.drained();
+    const task = h.snapshotSessions()[0].tasks![0];
+    assert.equal(task.acceptanceDemands?.length ?? 0, 0);
+    assert.equal(task.acceptanceSourceMark, undefined);
+  } finally { await h.stop(0); }
+});
+
 test('the shared contract is measured inside the hard prompt bound, never sliced off', () => {
   const prompt = renderCompletionPrompt(() => 'x'.repeat(1020),
     { source: 'host', sessionKey: 'fixture', text: 'fix' }, 'reply', { task: 'fix' }, () => 1, 1024);

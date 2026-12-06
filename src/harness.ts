@@ -5247,14 +5247,6 @@ export class Harness {
         }
         // Independent assessment may change the continuation, never its selected scope.
         let plan = assessed && { ...assessed, taskPlan: undefined, taskId: checkpoint?.taskId };
-        const acceptanceOwner = this.tasks(s).find(t => t.id === input.taskId);
-        if (plan?.state === "continue" && plan.acceptance && acceptanceOwner) {
-          if (!this.acceptCriterionDemand(acceptanceOwner, plan)) {
-            this.completionDiagnostics.set(input, "inconclusive");
-            this.completionFailureDetails.set(input, { cause: "uncertain", reason: "Repeated DoD gap without new milestone: reconcile validator against retained evidence; do not replay work." });
-            plan = undefined;
-          }
-        }
         // While a child owns the work, retain the nonproductive monitor rather
         // than replacing it with a productive admission that cannot be scheduled.
         // Its polling window never becomes the original mandate's lifetime.
@@ -5304,8 +5296,18 @@ export class Harness {
             silentCompletionRecheck = "exhausted";
             input.continuation = { state: "blocked", next: plan.next };
           } else {
-            silentCompletionRecheck = silentTerminal ? "admitted" : undefined;
-            input.continuation = plan;
+            // Commit a gap only at productive admission, after wait, authority,
+            // cancellation and silent-recheck fences. A read-only assessment
+            // that cannot schedule work must not consume the next valid permit.
+            if (currentTask && !this.acceptCriterionDemand(currentTask, plan)) {
+              this.completionDiagnostics.set(input, "inconclusive");
+              this.completionFailureDetails.set(input, { cause: "uncertain", reason: "Repeated DoD gap without new milestone: reconcile validator against retained evidence; do not replay work." });
+              independentlyResolved = false;
+              input.continuation = undefined;
+            } else {
+              silentCompletionRecheck = silentTerminal ? "admitted" : undefined;
+              input.continuation = plan;
+            }
           }
         }
         // Supervisor verdict overrides the proposal; only a matching waiting
