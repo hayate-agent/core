@@ -3,6 +3,8 @@ export interface TranscriptEntry { kind: MessageKind; text: string; }
 
 /** Keep terminal control sequences from tool/model text out of the renderer. */
 export function plainText(text: string): string {
+  // Ordinary text needs no replacement; include every control handled below.
+  if (!/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(text)) return text;
   return text.replace(/(?:\x1b\]|\x9d)[^\x07\x9c]*?(?:\x07|\x1b\\|\x9c)/g, "")
     .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g, "")
     .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
