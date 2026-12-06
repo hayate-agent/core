@@ -6,7 +6,20 @@ import os from "node:os";
 import path from "node:path";
 import { heavy, heavyEnabled } from "./heavy.js";
 // @ts-expect-error plain ESM runner script without declarations
-import { heavyFiles, testPlan } from "../scripts/test.mjs";
+import { heavyFiles, testPlan, pythonTestEnv } from "../scripts/test.mjs";
+
+test("Python test selection preserves compatible PATH and uses installed macOS fallback without mutating caller", () => {
+  const env = { PATH: "/usr/bin:/bin", HOME: "/fixture" };
+  assert.equal(pythonTestEnv(env, "darwin", () => true), env);
+  const attempts: string[] = [];
+  const selected = pythonTestEnv(env, "darwin", (value: string) => { attempts.push(value); return value.startsWith("/opt/homebrew/bin:"); });
+  assert.equal(selected.PATH, "/opt/homebrew/bin:/usr/bin:/bin");
+  assert.equal(env.PATH, "/usr/bin:/bin");
+  assert.equal(selected.HOME, env.HOME);
+  assert.equal(attempts.length, 2);
+  assert.throws(() => pythonTestEnv(env, "linux", () => false), /Python 3.11\+/);
+  assert.throws(() => pythonTestEnv(env, "darwin", () => false), /no tests were skipped/);
+});
 
 test("heavy() skips outside the explicit heavy class and runs inside it", () => {
   assert.equal(heavyEnabled({}), false);

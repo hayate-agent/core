@@ -107,7 +107,7 @@ export function semanticTopicLabeler(backend: AssessmentBackend, model: (scopeMa
     } catch (error) {
       const reason = error instanceof Error && ["timeout", "invalid topic", "invalid tags", "empty tags", "invalid response"].includes(error.message)
         ? error.message : "service unavailable or invalid response";
-      throw Error(`Automatic topic labels: ${reason}; automatic retry pending`);
+      throw Error(`Automatic topic labels: ${reason}`);
     }
   };
 }
