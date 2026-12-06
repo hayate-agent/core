@@ -2068,6 +2068,21 @@ test("cross-agent: a long step whose turns keep producing new results continues 
   assert.match(env.calls.worker[0]!.prompt, /STEP-STATUS: progress: <remaining work>/, "workers can report unfinished progress");
 });
 
+test("effect-bearing inadequate corrections are independently reassessed without granting tool progress credit", async t => {
+  let turns = 0;
+  const env = await setup(t, {
+    toolEvents: () => [{ name: "bash", detail: "repair", result: "retained correction effects" }],
+    worker: () => ++turns === 1 ? "repair incomplete\nSTEP-STATUS: progress: finish" : turns === 2 ? "repair applied\nSTEP-STATUS: inadequate" : "retained repair verified\nSTEP-STATUS: complete",
+    verdict: () => turns === 1 ? JSON.stringify({ state: "continue", next: "Apply the missing repair",
+      progress: { advanced: true, fingerprint: "initial independently verified milestone" } }) : '{"state":"completed"}',
+  });
+  const task = await env.run("Repair the owned defect");
+  assert.equal(task.status, "completed");
+  assert.equal(turns, 3, "reassess effects, then reconcile the status with a tool-free final report");
+  assert.match(env.calls.worker[2]!.prompt, /EXISTING facts ONLY, no tools/);
+  assert.equal(env.calls.review.filter(text => text.includes("DATA: ")).length, 3);
+});
+
 test("verified milestones permit more than twelve corrections of the same step", async t => {
   let turns = 0;
   const env = await setup(t, {

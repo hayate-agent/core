@@ -991,7 +991,6 @@ ${STEP_STATUS_CONTRACT}`, route, { reportOnly });
           // not count again; an empty/no-tool response never advances it.
           // New output is observation, never advancement credit. Only the next
           // independent criterion-based judgment can reset semantic stagnation.
-          const advanced = false;
           progress.receipts = [...progress.receipts, ...novel].slice(-64);
           progress.stalls = Math.min(Number.MAX_SAFE_INTEGER, progress.stalls + 1);
           const nextAt = milestoneAdvanced || reportOnly ? undefined : Date.now() + assessmentRetryDelay(progress.stalls);
@@ -1003,10 +1002,11 @@ ${STEP_STATUS_CONTRACT}`, route, { reportOnly });
             await context.deferAssessment(nextAt);
           }
           status = stepStatus(reply);
-          // A continuation turn that produced NEW host-observed results and still
-          // labels itself "inadequate" is unfinished work, not an end state: the
-          // validator decides. No new results keeps the existing bounded hold.
-          if (status === "inadequate" && advanced && !reportOnly) status = undefined;
+          // Tool work may have changed effects despite the worker's inadequacy
+          // label: let the independent validator assess the retained correction.
+          // This grants no progress credit or budget reset; the criterion-gap
+          // and semantic stagnation gates remain authoritative on reassessment.
+          if (status === "inadequate" && more.tools > 0 && !reportOnly) status = undefined;
           verdictState = undefined;
         }
         const settledReport = reply; // the just-validated report, not its storage-budget projection
