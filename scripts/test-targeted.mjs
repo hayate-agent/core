@@ -41,7 +41,11 @@ export function selectTests(root, changed, options = {}) {
     // Literal import/export-from, side-effect imports, import types and dynamic import/require.
     // Comments/string examples may over-select; this is a conservative local heuristic, not a bundler.
     const imports = /\b(?:from\s*|import\s*\(\s*|require\s*\(\s*|import\s*)["'](\.[^"'\r\n]+)["']/g;
-    for (const match of source.matchAll(imports)) {
+    // Type-only imports/exports (`import type`, or braces listing only `type X` specifiers) are
+    // erased at runtime; the typecheck that precedes every test run covers them.
+    const runtimeSource = source.replace(/\b(import|export)\s+(type\s+)?(\{[^}]*\}|\*\s+as\s+\w+|\w+)\s*from\s*["'][^"'\r\n]+["']/g, (statement, _kind, typeOnly, clause) =>
+      typeOnly || (clause.startsWith('{') && clause.slice(1, -1).split(',').map(part => part.trim()).filter(Boolean).every(part => /^type\s/.test(part)) && /\S/.test(clause.slice(1, -1))) ? '' : statement);
+    for (const match of runtimeSource.matchAll(imports)) {
       const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), match[1]));
       const resolved = [target, target.replace(/\.js$/, '.ts'), `${target}.ts`, `${target}/index.ts`].find(candidate => modules.has(candidate));
       if (resolved) edge(file, resolved);
@@ -110,7 +114,8 @@ export function selectTests(root, changed, options = {}) {
     if (!existsSync(path.join(root, file))) return full(`Deleted file: ${file}`);
     const affected = new Set(modules.has(file) ? tests.filter(test => closure([file]).has(test)) : []);
     for (const test of mentions(file)) affected.add(test);
-    if (/^docs\/|\.md$/.test(file) || file.startsWith('.forgejo/') || file.startsWith('test/fixtures/') || modules.has(file) || /^src\/locales\//.test(file)) {
+    // Docs and recorded development evidence are data: only tests that name them read them.
+    if (/^(?:docs|development-evidence)\/|\.md$/.test(file) || file.startsWith('.forgejo/') || file.startsWith('test/fixtures/') || modules.has(file) || /^src\/locales\//.test(file)) {
       // Coverage is judged on traceable tests only; runtime-path tests are added afterwards.
       if (!affected.size && modules.has(file) && file.startsWith('src/')) return full(`No static test coverage: ${file}`);
       // Runtime-path tests and directory walkers are added afterwards; they never count as coverage.
