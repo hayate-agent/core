@@ -13,6 +13,28 @@ test('baseline depth exhausts distinct work; versioned host evidence permits >20
   assert.equal(repetitions(restored), 20); assert.equal(task.repetition?.attempts, 40);
 });
 
+test('bounded recent evidence supports thousands of productive turns across restores', () => {
+  let task: DurableTask = { id: 'long', original: 'scope', state: 'active', depth: 0 };
+  for (let i = 0; i < 2000; i++) {
+    accountRepetition(task, `tree-${i}`, `tree-${i + 1}`);
+    task.depth++;
+    if (i % 50 === 0) task = JSON.parse(JSON.stringify(task));
+    assert.equal(repetitions(task), 0);
+    assert.ok(task.repetition!.evidence.length <= 256);
+  }
+  for (let i = 0; i < 20; i++) accountRepetition(task, 'tree-2000', 'tree-2000', { receipt: `noise-${i}` });
+  assert.equal(repetitions(task), 20);
+});
+
+test('observation noise cannot evict recent progress and buy A/B cycles', () => {
+  const task = { depth: 0 } as DurableTask;
+  accountRepetition(task, 'a', 'b');
+  for (let i = 0; i < 10; i++) accountRepetition(task, 'b', 'b', { receipt: `noise-${i}` });
+  accountRepetition(task, 'b', 'a');
+  accountRepetition(task, 'a', 'b');
+  assert.equal(repetitions(task), 12);
+});
+
 test('missing evidence, prose changes and cycling old effects consume allowance; reset does not forget history', () => {
   const task = { depth: 0 } as DurableTask;
   accountRepetition(task, 'a', 'b');

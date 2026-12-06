@@ -59,6 +59,19 @@ test("195798 character evidence class: full mandate, final JSON, byte ceilings a
   assert.equal(renderCompletionPrompt(completionPrompt, input, "reply".repeat(40000), auth, () => 1000), captured);
 });
 
+test("current settled report suffix survives oversized redundant retained history", () => {
+  const input = msg('Read-only design');
+  input.completionContext = { recent: [], tasks: [], retained: { original: 'Read-only design',
+    recentMessages: [{ role: 'assistant', text: 'OLD '.repeat(20000) }],
+    workers: { provenance: 'host-execution-store', omitted: 0, unassociated: 0, items: [] } } };
+  const reply = 'C1-C6 design '.repeat(700) + '\nFOCUSED-TESTS-FINAL-ACCEPTANCE\nSTEP-STATUS: complete';
+  const prompt = renderCompletionPrompt((_input, result, authorization) => JSON.stringify({ task: authorization.task,
+    reply: result, context: _input.completionContext }), input, reply, { task: 'Read-only design; no effects' }, () => 1000, 24000)!;
+  const data = JSON.parse(prompt.slice(0, prompt.lastIndexOf('}') + 1));
+  assert.equal(data.reply, reply, 'history must not consume the current deliverable budget');
+  assert.ok(Buffer.byteLength(prompt) <= 24000);
+});
+
 test("unicode prefixes avoid introducing a split pair; tool JSON and legacy cut envelopes have visible markers", () => {
   assert.equal(prefix("a😀b", 2), "a");
   for (const text of ["äß".repeat(20000), "界".repeat(20000), "😀".repeat(20000), "\ud800".repeat(20000), "\\\"\u0000".repeat(20000)]) {
