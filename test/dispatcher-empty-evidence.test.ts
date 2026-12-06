@@ -15,7 +15,8 @@ function fixture(options: { assessment?: boolean; seedFailure?: boolean; bareInt
     outcomes: [{ role: "simple", result: "already completed A" }, { role: "simple", result: "already completed B" }],
     ...(!options.bareIntent ? { correction: { index: 2, rounds: 9, note: "Reconcile actual effects; never replay them." } } : {}),
     ...(options.assessment ? { assessment: { index: 2, reply: report, tools: 1, evidence: [], attempts: 0 } } : {}),
-    progress: { index: 2, stalls: 2, receipts: [] },
+    // This fixture exercises current-policy handover, not legacy budget migration.
+    progress: { index: 2, stalls: 2, receipts: [], policy: 2 },
   };
   const task = {
     id: "synthetic-owner", parent: "synthetic-parent", token: "new-claim", status: "running", input: "original authorized mandate",
@@ -28,7 +29,8 @@ function fixture(options: { assessment?: boolean; seedFailure?: boolean; bareInt
     modelPreflight: async () => ({ available: true, thinkingSupported: true }),
     open: async () => ({
       prompt: async () => JSON.stringify(++calls.verdicts === 1 && options.assessment
-        ? { state: "continue", next: "Reconcile actual effects; do not replay." } : { state: "completed" }),
+        ? { state: "continue", next: "Reconcile actual effects; do not replay.",
+          progress: { advanced: true, fingerprint: "completed outcomes A and B independently accepted" } } : { state: "completed" }),
       dispose: async () => {}, abort: async () => {},
     }),
   };

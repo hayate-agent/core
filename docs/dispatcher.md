@@ -247,11 +247,16 @@ scheduler, ledger and worker bridge. It requires enabled [model roles](model-rol
    persisting completion or admitting a successor. Missing/empty/malformed worker
    reports are assessed too, never silently accepted or excluded from validation.
    A step-specific tool-free reviewer requests concrete read-only evidence or a
-   missing final report from the same retained worker. Corrections with new
-   host-observed successful tool-result receipts can continue; three consecutive
-   corrections without a new receipt stop as `assessment-stalled`, retaining the
-   settled report and unsafe intent rather than inventing completion. Reworded
-   prose, call arguments and validator requests are not progress. New parent
+   missing final report from the same retained worker. Only independently assessed,
+   newly satisfied acceptance milestones reset stagnation; a successful tool call
+   or different output is observation, not advancement. After three corrections
+   without such a milestone, the step stops as `assessment-stalled`, retaining the
+   settled report and unsafe intent rather than inventing completion. Retries back
+   off from one minute; changing timestamps, excerpts, test durations, prose, call
+   arguments and validator requests grant no credit. Legacy receipt-only budgets
+   retain their known correction count on restart, rather than buying a fresh batch.
+   Explicit, stable novel milestones still allow long productive tasks; there is no
+   lifetime step limit. New parent
    decision evidence or explicit authenticated resolution can release the hold;
    timer ticks and restarts cannot. A fresh child request ID under the same parent
    mandate cannot bypass a stagnant execution. Independent mandates remain

@@ -9,7 +9,7 @@ import type { PromptOptions } from "../src/types.js";
 test("tool evidence from an earlier real turn reaches the plan supervisor with isolation", async () => {
   const task = { id: "order", generation: 1, revision: 1, operatorStatus: "open", original: "verify", sources: [{ id: "source" }], technical: { state: "open" } };
   const other = { ...task, id: "other" };
-  const store = { list: () => [], tasks: () => [task, other],
+  const store = { sessionTaskIds: () => new Set(["order"]), list: () => [], tasks: () => [task, other],
     taskIsOpen: (ref: { id: string; generation: number }) => ref.id === task.id && ref.generation === task.generation && task.operatorStatus === "open",
     coreTask: (id: string) => id === task.id ? task : other };
   const runtime = new FakeRuntime(() => "done");

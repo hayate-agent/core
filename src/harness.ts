@@ -688,7 +688,7 @@ export class Harness {
     const task = this.opts.executionStore?.coreTask(input.taskRef.id);
     if (!task) return;
     return `Core operator order (host-owned): ${JSON.stringify({ id: task.id, generation: task.generation, revision: task.revision, operatorStatus: task.operatorStatus,
-      sourceIds: task.sources.map(s => s.id), plan: task.plan?.map(({ id, title, kind, status, sourceId }) => ({ id, title, kind, status, sourceId })) })}\nUse plugin_tasks show for exact original request and operator clarifications when needed; do not reconstruct authority from unrelated session history.\nOperator disposition overrides technical validation. Never resume a done/unresolved order or an old generation. If this input clarifies/reopens/closes an existing topic, use plugin_tasks rather than starting another independent perpetual mandate. For larger multi-step work, propose a plan when useful, choosing only steps relevant to the operator's request; trivial requests need no plan or extra review. A done/omitted todo requires its actual outcome or a justified omission. Main displays only the committed plan. Do not invent repeated checks or acceptance criteria.`;
+      sourceIds: task.sources.map(s => s.id), plan: task.plan?.map(({ id, title, kind, status, sourceId }) => ({ id, title, kind, status, sourceId })) })}\nUse plugin_tasks show for exact original request and operator clarifications when needed; do not reconstruct authority from unrelated session history.\nOperator disposition overrides technical validation. Never resume a done/unresolved order or an old generation. If this input clarifies/reopens/closes an existing topic, inspect the original same-conversation order and use plugin_tasks clarify/reopen/close rather than starting another independent perpetual mandate. A demand to finish previously requested work must recover that original scope before planning or delegation; a different internal task ID is not a request for the operator to restate it. Clarify preserves the original carrier and worker lineage; it never replays held worker effects. A rejected plan is not a prohibition on authorized diagnosis. For larger multi-step work, propose a plan when useful, choosing only steps relevant to the operator's request; trivial requests need no plan or extra review. A done/omitted todo requires its actual outcome or a justified omission. Main displays only the committed plan. Do not invent repeated checks or acceptance criteria.`;
   }
   private taskAllowed(task: DurableTask | undefined, input?: Inbound): boolean {
     if (!this.opts.taskLifecycle?.enabled) return true;
@@ -727,10 +727,16 @@ export class Harness {
     if (!this.opts.taskLifecycle?.enabled || !store || !record) throw Error("Unknown operator task");
     if (origin && this.sessions.get(key)?.current !== origin) throw Error("Originating operator turn changed");
     const currentInput = origin;
+    const retained = action === "clarify" ? this.tasks(this.state(key)).find(t =>
+      t.taskRef?.id === id && t.taskRef.generation === record.generation) : undefined;
+    // Clarifying scope is not permission to undo an explicit stop or deadline.
+    if (origin && retained && (retained.state === "stopped" ||
+        retained.expiresAt !== undefined && retained.expiresAt <= this.now()))
+      throw Error("Original order is stopped or expired; explicit operator start or a new instruction is required");
     const ref = await store.decideTask({ id, generation: record.generation }, record.revision, sourceId, action, text,
       action !== "close" ? currentInput?.taskRef : undefined, reservedSeq ?? origin?.operatorSeq);
     if (action !== "close") {
-      const s = this.state(key); const taskId = `order:${id}:${ref.generation}`;
+      const s = this.state(key); const taskId = retained?.id ?? `order:${id}:${ref.generation}`;
       await store.bindTask(key, taskId, ref);
       const task: DurableTask = { id: taskId, taskRef: ref, original: record.original, depth: 0, state: "active", recoveryEnrollment: "current",
         anchor: { id: sourceId, task: record.original, receivedAt: this.now() } };
@@ -740,13 +746,35 @@ export class Harness {
       const input = origin;
       if (input && s.current === input && (input.source === "channel" || input.source === "api")) {
         const bound = existing ?? task;
+        if (action === "clarify" && retained) {
+          // Reuse the original carrier: its children, uncertain effects and
+          // expiry remain attached. A reviewed authentic operator follow-up
+          // grants a fresh parent attempt, never a worker replay/reset.
+          bound.state = "active"; bound.explicitBlocked = false;
+          bound.recoveryEnrollment = "current";
+          bound.termination = undefined; bound.closureOnly = undefined;
+          bound.evidenceStalled = undefined; bound.evidenceAsked = undefined;
+          bound.evidenceQuestion = undefined; bound.evidenceStalledSeq = undefined;
+          bound.silentTurns = undefined; bound.refusal = undefined;
+          bound.recoveryAdmission = undefined; bound.recoveryAssessment = undefined;
+          bound.recoveryRetry = undefined; bound.supervisorDecision = undefined;
+          bound.budgetAttentionId = undefined;
+          bound.repetition = { version: 1, repetitions: 0, attempts: bound.repetition?.attempts ?? 0,
+            evidence: bound.repetition?.evidence ?? [] };
+          bound.budgetEpoch = randomUUID();
+          const superseded = new Set(s.queue.filter(q => q.taskId === taskId && !q.started &&
+            q.source !== "channel" && q.source !== "api" && q.source !== "host"));
+          for (const queued of superseded) this.inbox.unsaved.delete(queued);
+          s.queue = s.queue.filter(q => !superseded.has(q));
+          this.taskPlans.delete(input);
+        }
         // The turn's expiry (inherited at settlement) is the earlier of the turn's and the bound task's: never extends authority.
         if (bound.expiresAt !== undefined) {
           const earliest = Math.min(input.continuationExpiresAt ?? Infinity, bound.expiresAt);
           input.continuationExpiresAt = earliest; bound.expiresAt = earliest;
         }
         input.taskId = taskId; input.taskRef = ref; input.taskRevision = store.coreTask(id)!.revision;
-        input.completionAnchor = structuredClone(task.anchor); input.continuationDepth = bound.depth;
+        input.completionAnchor = structuredClone(bound.anchor); input.continuationDepth = bound.depth;
       }
     }
     await this.onStateChange?.();
@@ -3146,7 +3174,7 @@ export class Harness {
     const eligible = () => this.taskAllowed(task) && this.tasks(s).includes(task) && task.recoveryEnrollment !== "held-legacy" && ["active", "waiting", "blocked"].includes(task.state) &&
       !!task.id && !!task.original.trim() && task.original.length <= 8000 &&
       (!task.anchor || task.anchor.task === task.original) &&
-      Number.isSafeInteger(task.depth) && task.depth >= 0 && repetitions(task) < 20 && !task.termination &&
+      Number.isSafeInteger(task.depth) && task.depth >= 0 && repetitions(task) < 20 && !task.termination && !task.evidenceStalled &&
       !this.invalidWait(task) &&
       (task.expiresAt === undefined || (Number.isSafeInteger(task.expiresAt) && task.expiresAt > this.now())) &&
       !s.current && (betweenTurns ? s.running && s.queue.every(input => input.taskId !== task.id) : !s.queue.length && !s.running) &&
@@ -3182,6 +3210,20 @@ export class Harness {
         !Number.isSafeInteger(task.recoveryRetry.nextAt) || task.recoveryRetry.nextAt > this.now())) return;
     const pending = children();
     if (!pending.length || pending.some(e => !this.supervisable(e) || e.question && !e.question.answer)) return;
+    // The dependency-assessment lane shares the retained-task inference budget.
+    // A held child cannot purchase endless parent reviews through technical retries.
+    const retry = task.recoveryRetry;
+    if (retry && (retry.attempts >= 12 || retry.attempts >= 3 && retry.diagnostic === "inconclusive" &&
+        retry.detail?.cause === "uncertain" && !retry.detail.generated)) {
+      const semantic = retry.diagnostic === "inconclusive" && retry.detail?.cause === "uncertain" && !retry.detail.generated;
+      if (!semantic) task.termination = "recovery_assessment_failed";
+      task.recoveryAssessment = "decided";
+      this.recoveryAttention(s, task, "exhausted");
+      if (semantic)
+        this.askAssessmentQuestion(s, task, retry.detail?.reason || "Which original task and acceptance evidence should be assessed?");
+      await this.outbox.barrier();
+      return;
+    }
     this.recoveringTasks.add(task);
     try {
       const executions = snapshot();
@@ -3325,6 +3367,16 @@ export class Harness {
       await this.outbox.barrier();
       return;
     }
+    // Semantic uncertainty is an unanswered operator question, not an outage.
+    // Wording changes and restarts must not buy unlimited read-only inference.
+    const semanticUncertainty = (value: typeof retry) => value?.diagnostic === "inconclusive" &&
+      value.detail?.cause === "uncertain" && !value.detail.generated;
+    if (retry && retry.attempts >= 3 && semanticUncertainty(retry)) {
+      this.recoveryAttention(s, task, "inconclusive");
+      this.askAssessmentQuestion(s, task, retry.detail?.reason || "Which original task and acceptance evidence should be assessed?");
+      await this.outbox.barrier();
+      return;
+    }
     if (!this.opts.completionCheck || (task.recoveryAssessment && !retry && !waitingProbe)) {
       // Assessor outage consumes assessment attempts, not the mandate.
       // Retain the proposal for diagnosis; no productive fallback on outage.
@@ -3338,8 +3390,15 @@ export class Harness {
     // mark the order complete or affect future scheduler occurrences.
     const order = task.taskRef && this.opts.taskLifecycle?.enabled
       ? this.opts.executionStore?.coreTask(task.taskRef.id) : undefined;
-    if (retry && retry.attempts >= 3 && order?.scheduled &&
-        order.generation === task.taskRef?.generation && order.operatorStatus === "open") {
+    const policyStamp = this.opts.assessmentPolicy?.();
+    const policyChanged = !!policyStamp && task.recoveryPolicyStamp !== policyStamp;
+    // Ordinary outages may recover beyond three attempts, but not forever:
+    // twelve failures retain the mandate for explicit operator restart. A real
+    // provider policy change permits one read-only reassessment, stamped before
+    // inference; a restart/timer cannot renew it. Scheduled
+    // occurrences retain their existing stricter limit.
+    if (retry && (retry.attempts >= 12 && !policyChanged || retry.attempts >= 3 && order?.scheduled &&
+        order.generation === task.taskRef?.generation && order.operatorStatus === "open")) {
       task.termination = "recovery_assessment_failed";
       task.recoveryAssessment = "decided";
       task.explicitBlocked = false;
@@ -3347,8 +3406,6 @@ export class Harness {
       await this.outbox.barrier();
       return;
     }
-    const policyStamp = this.opts.assessmentPolicy?.();
-    const policyChanged = !!policyStamp && task.recoveryPolicyStamp !== policyStamp;
     if (retry && this.now() < retry.nextAt && !policyChanged) {
       if (!startup) return;
       const before = JSON.stringify(task);
@@ -3410,11 +3467,14 @@ export class Harness {
       this.reconcileUnassessedTask(task, true);
       // A repeated explicit question from the assessor is an operator decision, not an
       // outage: retrying it silently forever hides it. Ask it once, visibly, and pause.
-      // Only the SAME explicit question twice in a row (normalized), not any second failure.
+      // Identical questions still pause early; paraphrasing cannot evade the
+      // three-assessment limit. Technical/provider failures keep their backoff.
       const same = (value?: string) => value?.replace(/\s+/g, " ").trim().toLowerCase();
-      if (diagnostic === "inconclusive" && detail?.cause === "uncertain" && !detail.generated && same(detail.reason) &&
-          previousRetry?.cause === "uncertain" && !previousRetry.generated && same(previousRetry.reason) === same(detail.reason))
-        this.askAssessmentQuestion(s, task, detail.reason!);
+      if (semanticUncertainty(task.recoveryRetry) && (attempts >= 3 || same(detail?.reason) &&
+          previousRetry?.cause === "uncertain" && !previousRetry.generated && same(previousRetry.reason) === same(detail?.reason))) {
+        this.recoveryAttention(s, task, "inconclusive");
+        this.askAssessmentQuestion(s, task, detail?.reason || "Which original task and acceptance evidence should be assessed?");
+      }
       await this.outbox.barrier();
       return;
     }
