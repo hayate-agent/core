@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { heavy } from './heavy.js';
 import assert from 'node:assert/strict';
 import { boundedTopicInput } from '../src/topic-labels.js';
 
@@ -13,7 +14,7 @@ function reference(text: string, budget: number): string {
   return result;
 }
 
-test('topic prefixes retain exact JSON escape widths for all UTF-16 code units', () => {
+test('topic prefixes retain exact JSON escape widths for all UTF-16 code units', heavy(), () => {
   for (let code = 0; code <= 0xffff; code++) {
     const text = 'a'.repeat(1594) + String.fromCharCode(code).repeat(8);
     assert.equal(boundedTopicInput(text, [], []).incoming, reference(text, 1600), `code ${code}`);

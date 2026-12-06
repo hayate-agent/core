@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { mkdtemp, readdir, rm, stat, writeFile, chmod } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -12,7 +13,7 @@ async function store(t: { after: (fn: () => Promise<void>) => void }) {
   return { dir, s };
 }
 
-test("task-book staging encodes only changed items: unchanged large books are not re-stringified", async t => {
+test("task-book staging encodes only changed items: unchanged large books are not re-stringified", heavy(), async t => {
   const { dir, s } = await store(t);
   for (let i = 0; i < 300; i++) await s.enrollTask(`api:x:${i}`, `t${i}`, `order ${i} ` + "x".repeat(2000), `src${i}`, "operator");
   const original = JSON.stringify; let encoded = 0;

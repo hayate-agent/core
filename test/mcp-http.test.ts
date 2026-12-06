@@ -7,10 +7,11 @@ import { createServer } from "node:http";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 
 const exec = promisify(execFile);
 
-test("real MCP HTTP client authenticates, calls tools, closes session and rejects invalid bearer", async () => {
+test("real MCP HTTP client authenticates, calls tools, closes session and rejects invalid bearer", heavy(), async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "harness-http-"));
   const token = randomBytes(24).toString("hex");
   const calls: string[] = [];

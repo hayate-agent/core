@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -12,6 +13,7 @@ import { reclaimTaskBookOffline } from "../src/task-book-maintenance.js";
 import { SessionLock } from "../src/session-lock.js";
 import { mkdir } from "node:fs/promises";
 import { taskLifecyclePlugin } from "../src/task-lifecycle-plugin.js";
+import { reviewTaskLifecycleProposal } from "../src/task-lifecycle-review.js";
 import { DispatcherRuntime } from "../src/dispatcher-runtime.js";
 import { FakeRuntime, MemoryChannel, msg, ROOM } from "./fakes.js";
 import { enrollTask, operatorTransition, commitTaskOutcome, expireInactiveTasks, taskOpen, validateTaskBook, renderTask, type TaskBook, type TaskTodo } from "../src/task-lifecycle.js";
@@ -325,6 +327,31 @@ test("reopened generation works from a new session without reviving old bound ta
   assert.equal(store.taskBinding("old-room", "old")!.generation, 1); assert.equal(store.taskBinding("new-room", task.id)!.generation, 2);
 });
 
+test("plugin supervisor verdict controls real harness plan settlement", async t => {
+  for (const allowed of [true, false]) {
+    const { store } = await storeFixture(t);
+    let h!: Harness;
+    let tool: any;
+    let proposed: TaskTodo[] = [];
+    const runtime = new FakeRuntime(() => (async () => {
+      const input = h.state("mem:room1").current!;
+      const task = store.coreTask(input.taskRef!.id)!;
+      proposed = [{ id: "diagnose", title: "Diagnose", kind: "source-research", status: "done", sourceId: task.sources[0].id, outcome: "Inspected evidence" },
+        { id: "resolve", title: "Resolve", kind: "work", status: "running", sourceId: task.sources[0].id }];
+      if (allowed) await tool.execute({ action: "propose-plan", id: task.id, plan: proposed }, { sessionKey: "mem:room1" });
+      else await assert.rejects(tool.execute({ action: "propose-plan", id: task.id, plan: proposed }, { sessionKey: "mem:room1" }), /Proposal not supported/);
+      assert.equal(store.coreTask(task.id)!.plan, undefined, "plan is not committed before settlement");
+      return "Work continues";
+    })() as unknown as string);
+    h = new Harness({ runtime, executionStore: store, taskLifecycle: { enabled: true } });
+    h.onStateChange = async () => {}; h.addChannel(new MemoryChannel()); t.after(() => h.stop(0));
+    await taskLifecyclePlugin(h, async (_key, proposal, signal) => reviewTaskLifecycleProposal(JSON.stringify({ proposal }), async () => JSON.stringify({ allowed }), signal))
+      .activate({ registerCommand() {}, registerTool(value: unknown) { tool = value; } } as any);
+    await h.submit({ ...msg("Fix the dashboard"), id: "operator" }); await h.drained();
+    assert.deepEqual(store.tasks()[0].plan, allowed ? proposed : undefined);
+  }
+});
+
 test("failed Main turn cannot commit or display a staged plan", async t => {
   const { store } = await storeFixture(t); let h!: Harness;
   const runtime = new FakeRuntime(() => {
@@ -418,7 +445,7 @@ test("oversized order constraints fail assessment packaging closed, never fall b
   assert.equal(rendered, undefined);
 });
 
-test("large historical book is paged durably; later enrollments, lookup, restart and closure remain functional", async t => {
+test("large historical book is paged durably; later enrollments, lookup, restart and closure remain functional", heavy(), async t => {
   const { store, file } = await storeFixture(t);
   const initial = await store.enrollTask("room", "seed", "Original", "seed", "operator");
   const ledger = store.snapshot(); const book = ledger.taskBook!;
@@ -456,7 +483,7 @@ test("offline page reclamation requires the home lock and preserves the committe
   const reload = new ExecutionStore(file); await reload.load(); assert.equal(reload.coreTask(ref.id)!.operatorStatus, "done");
 });
 
-test("multiple near-limit escaped requests remain separately readable without oversized pages", async t => {
+test("multiple near-limit escaped requests remain separately readable without oversized pages", heavy(), async t => {
   const { store, file } = await storeFixture(t);
   const original = "\u0001".repeat(16 * 1024 * 1024);
   const first = await store.enrollTask("room", "large-1", original, "large-1", "operator");

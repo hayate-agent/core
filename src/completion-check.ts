@@ -4,6 +4,7 @@ import type { CompletionAuthorization, CompletionPrompt, CompletionDiagnosticSin
 import { ValidatorRegistry, completionFailureDetail } from "./validator.js";
 import { renderCompletionPrompt } from "./completion-budget.js";
 import { createHash } from "node:crypto";
+import { acceptanceGap } from "./done-contract.js";
 import { assessCompletion as validate, legacyLLMProvider } from "./builtin-plugins/completion-validator-plugin.js";
 export type { CompletionAuthorization, CompletionDiagnostic, CompletionDiagnosticSink, CompletionPrompt } from "./validator.js";
 
@@ -26,6 +27,7 @@ export interface CompletionCrossCheck { backend: ReviewBackend; model?: string }
  * Embedders must supply an explicitly selected registry; there is no implicit cloud provider.
  */
 /** Captures an "uncertain" answer's own rationale; a missing one is a marked placeholder. */
+const gaps = new WeakMap<Inbound, import("./done-contract.js").AcceptanceGap>();
 function observeUncertainty<P extends { assess(request: any): Promise<unknown> }>(provider: P) {
   let uncertainty: ReturnType<typeof completionFailureDetail>;
   const observed = { ...provider, async assess(request: Parameters<P["assess"]>[0]) {
@@ -38,6 +40,16 @@ function observeUncertainty<P extends { assess(request: any): Promise<unknown> }
           { cause: "uncertain", reason: "Provider returned uncertainty without a rationale.", generated: true });
       }
     }
+    // A choice-only provider cannot authorize another worker from a generic
+    // unfinished label. Preserve the structured gap through legacy projection.
+    if (result && typeof result === "object" && (result as any).state === "continue" && request.input.doneContract) {
+      const gap = acceptanceGap((result as any).acceptance, request.input.doneContract);
+      if (!gap) {
+        uncertainty = completionFailureDetail({ cause: "uncertain", reason: "Validator continuation lacks a valid criterion/evidence gap for the frozen acceptance contract." });
+        return { state: "uncertain", reason: uncertainty?.reason };
+      }
+      gaps.set(request.input, gap);
+    }
     return result;
   } } as P;
   return { observed, uncertainty: () => uncertainty };
@@ -47,7 +59,14 @@ export async function assessCompletion(backend: ReviewBackend, input: Inbound, r
   authorization: CompletionAuthorization | undefined, signal: AbortSignal,
   model: string | undefined = undefined, now = Date.now, promptStrategy?: CompletionPrompt,
   diagnostic?: CompletionDiagnosticSink, timeoutMs = 10000, registry?: ValidatorRegistry,
-  crossCheck?: () => Promise<CompletionCrossCheck | undefined>): Promise<NonNullable<Inbound["continuation"]> | undefined> {
+  crossCheck?: () => Promise<CompletionCrossCheck | undefined>, progressNeeded = false): Promise<NonNullable<Inbound["continuation"]> | undefined> {
+  gaps.delete(input);
+  const finalize = (result: NonNullable<Inbound["continuation"]> | undefined) => {
+    if (result?.state !== "continue" || !input.doneContract) return result;
+    const gap = gaps.get(input); gaps.delete(input);
+    if (!gap || !acceptanceGap(gap, input.doneContract)) { diagnostic?.("inconclusive"); return; }
+    return { ...result, acceptance: gap };
+  };
   const checkpoint = input.continuation;
   const permitted = () => input.source !== "api" &&
     (input.sessionKey !== "improvement:nightly" || authorization?.purpose === "nightly-closure") &&
@@ -100,9 +119,26 @@ export async function assessCompletion(backend: ReviewBackend, input: Inbound, r
         (category, detail) => original?.(category, category === "inconclusive" ? judged.uncertainty() : detail), timeoutMs, judged.observed, prompt);
       try { result = judge.backend.admit ? await judge.backend.admit(run, signal) : await run(); }
       catch { original?.(signal.aborted ? "unavailable" : "technical"); return; }
-      return permitted() ? result : undefined;
+      return permitted() ? finalize(result) : undefined;
+    }
+  }
+  // Choice-only classifiers cannot emit progress identities. Near a stagnation
+  // boundary, independently reconcile both advancement AND whether another
+  // attempt is useful. A real stop/wait verdict must not be discarded while
+  // retaining the optimistic classifier's continue. No new authority is granted.
+  if (classifier && progressNeeded && result?.state === "continue" && !result.progress && permitted()) {
+    let judge: CompletionCrossCheck | undefined;
+    try { judge = await crossCheck!(); } catch { /* missing progress is not progress */ }
+    if (judge?.model) {
+      const run = () => validate(judge!.backend, input, reply, authorization, signal, judge!.model, now, promptStrategy,
+        undefined, timeoutMs, observeUncertainty(legacyLLMProvider).observed, prompt);
+      try {
+        const assessed = judge.backend.admit ? await judge.backend.admit(run, signal) : await run();
+        if (assessed && ["blocked", "waiting", "completed"].includes(assessed.state)) result = assessed;
+        else if (assessed?.state === "continue" && assessed.progress) result = { ...result, progress: assessed.progress };
+      } catch { /* retain classifier verdict without progress credit */ }
     }
   }
   if (held) original?.(held[0], held[1]);
-  return permitted() ? result : undefined;
+  return permitted() ? finalize(result) : undefined;
 }

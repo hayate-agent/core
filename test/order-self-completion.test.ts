@@ -1049,20 +1049,26 @@ test("a delayed clarification keeps its ingress position against a later message
   assert.deepEqual(laterOperatorInput(pure, "room", r).map(m => m.text), ["Later"]);
 });
 
-test("a steered follow-up on a completed verdict with open plan todos keeps a reassessment owner", async t => {
-  const store = await storeFixture(t);
-  let h!: Harness;
+test("a steered follow-up on a completed verdict with open plan todos keeps a reassessment owner", { timeout: 30000 }, async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "order-self-"));
+  const store = new ExecutionStore(path.join(home, "executions.json")); await store.load();
+  let h!: Harness, steered = false;
+  t.after(async () => { await h.drained(); await h.stop(0); await store.drain(); await rm(home, { recursive: true, force: true }); });
   h = new Harness({ runtime: new FakeRuntime(() => "Moved all tickets."), executionStore: store, taskLifecycle: { enabled: true },
     completionCheck: async () => {
-      const live = h.sessions.get("mem:room1")!; (live.steered ??= []).push({ ...msg("Also move the bugs!"), id: "op-late2" });
+      if (!steered) {
+        steered = true;
+        const live = h.sessions.get("mem:room1")!; (live.steered ??= []).push({ ...msg("Also move the bugs!"), id: "op-late2" });
+      }
       return { state: "completed" };
     } });
-  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {};
   // The order carries an unfinished todo: a completed verdict leaves the task "waiting".
   const coreTask = store.coreTask.bind(store);
   store.coreTask = (id: string) => { const task = coreTask(id); return task && { ...task, plan: [{ id: "t", title: "TEST-266", kind: "work", status: "running", sourceId: "op2" }] } as never; };
   await h.submit({ ...msg("Carry over all To Do tickets"), id: "op2" });
-  await Promise.race([h.drained(), new Promise(r => setTimeout(r, 1500))]);
+  await h.drained();
+  assert.equal(steered, true, "the one late operator input was injected before settlement");
   const order = store.tasks().find(task => task.original.startsWith("Carry over"))!;
   assert.equal(order.operatorStatus, "open");
   const task = h["tasks"](h.sessions.get("mem:room1")!).find((item: { taskRef?: { id: string } }) => item.taskRef?.id === order.id);

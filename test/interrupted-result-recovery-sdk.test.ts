@@ -1,4 +1,5 @@
 import test from "node:test";
+import { heavy } from "./heavy.js";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -84,7 +85,7 @@ async function run(home: string, phase: string, mode = "") {
 }
 const effectCount = async (home: string) => (await readFile(path.join(home, "effects.log"), "utf8")).trim().split("\n").length;
 
-test("real SDK recovery gates Fritz-like hooks and normal prompts still run them", { timeout: 200000 }, async t => {
+test("real SDK recovery gates Fritz-like hooks and normal prompts still run them", heavy({ timeout: 200000 }), async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "hy-hook-crash-")); t.after(() => rm(home, { recursive: true, force: true }));
   const hook = path.join(home, "hook.ts");
   await writeFile(hook, `import { appendFileSync } from 'node:fs';\nexport default pi => { for (const event of ['input','before_agent_start','agent_start','turn_start']) pi.on(event, () => { appendFileSync(${JSON.stringify(path.join(home, "hooks.log"))}, event + '\\n'); }); };\n`);
@@ -101,7 +102,7 @@ test("real SDK recovery gates Fritz-like hooks and normal prompts still run them
   assert.equal(result.hooksAfterNormal, result.hooksBefore + 4);
 });
 
-test("real SDK crash between durable ledger result and toolResult message_end: result attached once, effect not repeated", { timeout: 200000 }, async t => {
+test("real SDK crash between durable ledger result and toolResult message_end: result attached once, effect not repeated", heavy({ timeout: 200000 }), async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "hy-result-crash-")); t.after(() => rm(home, { recursive: true, force: true }));
   assert.equal(await run(home, "crash"), undefined);
   assert.equal(await effectCount(home), 1);
@@ -117,7 +118,7 @@ test("real SDK crash between durable ledger result and toolResult message_end: r
   assert.equal(await effectCount(home), 1);
 });
 
-test("real SDK crash after the effect but before its durable result: held fail-closed, transcript unchanged, no replay", { timeout: 200000 }, async t => {
+test("real SDK crash after the effect but before its durable result: held fail-closed, transcript unchanged, no replay", heavy({ timeout: 200000 }), async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "hy-result-unknown-")); t.after(() => rm(home, { recursive: true, force: true }));
   assert.equal(await run(home, "crash", "unknown"), undefined);
   assert.equal(await effectCount(home), 1);

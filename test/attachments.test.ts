@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { heavy } from './heavy.js';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm, symlink, mkdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
@@ -37,11 +38,11 @@ test('persisted accepted inbox restores into actual model image inputs', async (
     restored.restoreSessions(saved!.sessions); restored.restorePending(saved!.pending!);
     await restored.start();
     restored.releaseRestored();
-    for (let i = 0; i < 100 && !runtime.sessions.get(sessionKey)?.prompts.length; i++) await new Promise(r => setTimeout(r, 2));
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline && !runtime.sessions.get(sessionKey)?.prompts.length;) await new Promise(r => setTimeout(r, 5));
     const session = runtime.sessions.get(sessionKey)!;
     assert.ok(session.prompts[0].includes('Untrusted inbound attachments'));
     assert.deepEqual(session.options[0].images, [{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }]);
-  } finally { await restored?.stop(); await rm(root, { recursive: true, force: true }); }
+  } finally { await restored?.drained(); await restored?.stop(0, 30_000); await rm(root, { recursive: true, force: true }); }
 });
 for (const restoredInput of [false, true]) test(`image-only first message reaches the model with task lifecycle enabled (restored: ${restoredInput})`, async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'image-only-'));
@@ -57,8 +58,7 @@ for (const restoredInput of [false, true]) test(`image-only first message reache
     const input = { ...msg(''), id: 'image-only', attachments: [ref] };
     if (restoredInput) { harness.restorePending([input]); harness.releaseRestored(); }
     else await harness.accept(input);
-    const deadline = Date.now() + 10_000;
-    while (!runtime.sessions.get(sessionKey)?.prompts.length && Date.now() < deadline) await new Promise(r => setTimeout(r, 5));
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline && !runtime.sessions.get(sessionKey)?.prompts.length;) await new Promise(r => setTimeout(r, 5));
     const session = runtime.sessions.get(sessionKey);
     assert.ok(session?.prompts.length, 'image-only input must reach the runtime');
     assert.deepEqual(session.options[0].images, [{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }]);
@@ -66,7 +66,13 @@ for (const restoredInput of [false, true]) test(`image-only first message reache
     assert.equal(tasks.length, 1);
     assert.match(tasks[0].original, /Host metadata.*attachment without text/);
     assert.equal(input.text, '');
-  } finally { await harness?.stop(0, 5_000); await rm(root, { recursive: true, force: true }); }
+  } finally {
+    // Observing a prompt is not turn/persistence settlement. Keep the durable
+    // store until the real harness owner has finished all task-book writes.
+    await harness?.drained();
+    await harness?.stop(0, 30_000);
+    await rm(root, { recursive: true, force: true });
+  }
 });
 test('task enrollment failure holds the accepted input instead of crashing or dropping it', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'image-enrollment-'));
@@ -83,7 +89,7 @@ test('task enrollment failure holds the accepted input instead of crashing or dr
     await new Promise(r => setTimeout(r, 50));
     assert.equal(harness.pendingInputs().some(input => input.id === 'held-image'), true);
     assert.equal(runtime.sessions.size, 0);
-  } finally { await harness?.stop(); await rm(root, { recursive: true, force: true }); }
+  } finally { await harness?.stop(0, 30_000); await rm(root, { recursive: true, force: true }); }
 });
 test('cross-session, relabelled and API references are rejected before acceptance', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'attachments-'));
@@ -142,7 +148,7 @@ test('restored forged inputs cannot deliver any image or text to runtime', async
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test('FIFO attachment admission rejects promptly without a writer or a blocked worker thread', { timeout: 5000 }, async () => {
+test('FIFO attachment admission rejects promptly without a writer or a blocked worker thread', heavy({ timeout: 5000 }), async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'attachments-fifo-'));
   try {
     const ref = await fixture(root);

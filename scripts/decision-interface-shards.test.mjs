@@ -36,7 +36,13 @@ test('Node shards partition the same file arguments and preserve failures', () =
 
 test('workflow runs both shards and aggregate rejects non-success', () => {
   assert.match(workflow, /fail-fast: false\s+matrix:\s+shard: \[1, 2\]/);
-  assert.match(workflow, /node --import tsx --test --test-concurrency=4 --test-shard=\$\{\{ matrix\.shard \}\}\/2 test\/\*\.test\.ts/);
+  // Nightly/on demand: every regular test file in two shards.
+  assert.match(workflow, /node --import tsx --test --test-concurrency=4 --test-shard=\$SHARD\/2 test\/\*\.test\.ts/);
+  assert.match(workflow, /schedule:\s+- cron: '[^']+'\s+workflow_dispatch:/);
+  // Pull requests: only causally selected tests against the merge base, split across both shards.
+  assert.match(workflow, /on:\s+pull_request:\n/);
+  assert.match(workflow, /if test -n "\$CHECK_BASE"; then\s+#[^\n]*\n\s+node scripts\/test-targeted\.mjs --base "\$CHECK_BASE" --concurrency 4 --shard \$SHARD\/2\n/);
+  assert.doesNotMatch(workflow, /test "\$SHARD" = 1 \|\| exit 0/);
   assert.match(workflow, /full-validation:\s+if: \$\{\{ always\(\) \}\}\s+needs: \[validation-shards\]/);
   assert.match(workflow, /SHARDS_RESULT: \$\{\{ needs\.validation-shards\.result \}\}\s+run: test "\$SHARDS_RESULT" = success/);
   for (const result of ['success', 'failure', 'cancelled', 'skipped', '']) {

@@ -1,4 +1,5 @@
 import test from "node:test";
+import { heavy } from "./heavy.js";
 import assert from "node:assert/strict";
 import { SessionProviderLifecycle } from "../src/session-provider-lifecycle.js";
 import { FilesystemSessionProvider } from "../src/sessions.js";
@@ -32,7 +33,7 @@ test("cleanup failure propagates and is never automatically retried", async () =
   assert.equal(closes, 1);
 });
 
-test("real PiRuntime holds owner until final checkpoint, failed open releases its lease", async () => {
+test("real PiRuntime holds owner until final checkpoint, failed open releases its lease", heavy(), async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "session-owner-"));
   try {
     const code = `

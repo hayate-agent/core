@@ -140,6 +140,28 @@ memoryGuard:
   percent: 90  # 0 disables; use a meaningful threshold below 100
 ```
 
+### Upstream model errors (`modelRetry`)
+
+Transient provider failures (HTTP 503/502/504/429-style overload, connection resets,
+timeouts) are retried by the agent with exponential backoff before a turn is reported as
+failed. Quota, billing and credential errors are never retried. Defaults:
+
+```yaml
+modelRetry:
+  maxRetries: 6        # 0 disables; at most 20
+  baseDelayMs: 3000    # first retry after 3s, then 6s, 12s, 24s, 48s
+  maxDelayMs: 60000    # cap per wait (so about 2.5 minutes in total by default)
+```
+
+The policy is applied in memory to every Hayate session and never written to PI's settings
+files. Retries are abortable (`/stop`, shutdown). A standalone Pi agent uses the same
+schedule through `retry.maxRetries`, `retry.baseDelayMs` and `retry.maxAgentDelayMs` in
+`~/.pi/agent/settings.json`; Pi's own default is only 3 tries at 2s/4s/8s. This schedule is
+fixed exponential backoff without jitter; a provider's `Retry-After` header is honored only
+by Pi's separate provider-level retry (`retry.provider.maxRetries`, default 0), which this
+setting does not enable. After the budget is exhausted the failure surfaces as before and
+the Hayate inbox keeps the turn for the normal tick-based retry.
+
 SOUL.md, VOICE.md and optional personalities belong in the harness home. These
 files describe identity and tone, not secrets. Every session also receives a generic
 Harness foundation: product identity, runtime distinction, task context and truthful
@@ -269,6 +291,8 @@ superadmin can change or remove them. With `rules.soulPrecedence: superadmin`,
 only those rules take precedence over SOUL.md/VOICE.md.
 
 `configOverlays` (optional): top-level keys of plugin configuration files that a superadmin may release for agent overlays. See [config-overlays.md](config-overlays.md).
+
+`components` (optional): `enabled` (default true) and `sources` (trusted HTTPS release repositories) for operator-installed plugin components via the superadmin command `/component`. See [components.md](components.md).
 
 ## Hashtag metadata model
 
@@ -401,8 +425,8 @@ MCP and CLI lifecycle management are not implemented by this setting.
 
 Core commands (global changes require administrator rights):
 
-- `/model provider/model`: change only this session; `/model` shows it.
-- `/reasoning medium`: change only this session.
+- `/model provider/model`: authenticated operator choices persist agent-wide across session switches, fresh sessions and handovers; `/model` shows the current session.
+- `/reasoning medium`: same persistence for reasoning effort. Non-operator scoped commands remain session-only.
 - `/model provider/model --global`: persistent default for this Harness instance.
 - `/reasoning medium --global`: persistent reasoning default for this instance.
 - `/review-model provider/model`: persistent reviewer model; without arguments shows the effective value.
@@ -416,9 +440,18 @@ of all defaults. Setters validate and serialize updates, atomically save, then p
 the new effective values. Output identifies whether a value comes from the local
 overlay or installation/default. `--global` must be the final argument.
 
+The last explicit authenticated operator selection is saved atomically in
+`<home>/operator-model-selection.json`, independently of session history and the
+configuration overlay. It replaces older session pins; a later scoped session
+selection can override it locally until the next operator choice. Fresh sessions,
+handovers and reopened sessions inherit the current agent selection. Running turns
+are not interrupted. Reviews, workers, cron and temporary per-run overrides never
+write this preference. New-chat defaults expose the same selection.
+
 Precedence is product defaults, installation configuration, persistent local overlay,
-session selection, then per-run overrides (more specific wins). A new global change
-reapplies working defaults on the next turn; later session selections remain local.
+session selection, current operator selection (unless explicitly overridden locally
+since that selection), then per-run overrides. A global configuration change updates
+inherited defaults, not an explicit operator preference.
 The current writable allowlist covers model/reasoning and reviewer model/reasoning.
 Unknown keys, secrets, plugin paths and security policy are rejected, not merged.
 
@@ -498,11 +531,11 @@ uses its explicit model override/configuration, otherwise the global working mod
 reviewer reasoning defaults to medium independently of working-session reasoning.
 Model setters validate availability against the runtime registry before saving.
 
-Global working defaults apply to existing sessions at their next turn and to new
-sessions. Active turns are not interrupted. A later session-specific `/model` or
-`/reasoning` remains in force until another global change occurs. Reset restores
-the configured fallback; if no model/reasoning fallback exists, existing sessions
-retain their current setting and new sessions use the runtime default. Reviewer
+Global working defaults apply to sessions that inherit them at the next turn.
+Active turns are not interrupted. Explicit operator choices persist separately
+across session switches and handovers; changing/resetting a configuration default
+does not silently replace that choice. Without an explicit selection, reset restores
+the configured fallback (or the runtime default when no fallback exists). Reviewer
 changes apply on the next review call; an in-flight review keeps its original model.
 These settings affect this Harness instance only, not other agents or GitOps files.
 

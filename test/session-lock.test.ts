@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile, readdir } from "node:fs/promises";
@@ -29,7 +30,7 @@ async function stop(process: ChildProcess) {
   const exited = once(process, "exit"); process.kill("SIGKILL"); await exited;
 }
 
-test("SIGKILL releases kernel ownership; persistent locks recover without PID/incarnation guesses", { timeout: 20000 }, async () => {
+test("SIGKILL releases kernel ownership; persistent locks recover without PID/incarnation guesses", heavy({ timeout: 20000 }), async () => {
   const { home, lock } = await fixture();
   let owner: ChildProcess | undefined;
   try {
@@ -44,7 +45,7 @@ test("SIGKILL releases kernel ownership; persistent locks recover without PID/in
   } finally { if (owner) await stop(owner); await rm(home, { recursive: true, force: true }); }
 });
 
-test("concurrent crash-recovery contenders grant exactly one writer", { timeout: 20000 }, async () => {
+test("concurrent crash-recovery contenders grant exactly one writer", heavy({ timeout: 20000 }), async () => {
   const { home, lock } = await fixture();
   const children: ChildProcess[] = [];
   try {
@@ -57,7 +58,7 @@ test("concurrent crash-recovery contenders grant exactly one writer", { timeout:
   } finally { await Promise.all(children.map(stop)); await rm(home, { recursive: true, force: true }); }
 });
 
-test("first-acquisition contenders also grant exactly one writer", { timeout: 20000 }, async () => {
+test("first-acquisition contenders also grant exactly one writer", heavy({ timeout: 20000 }), async () => {
   const { home, lock } = await fixture(); const children: ChildProcess[] = [];
   try {
     const results = await Promise.all(Array.from({ length: 8 }, async () => {
@@ -68,7 +69,7 @@ test("first-acquisition contenders also grant exactly one writer", { timeout: 20
   } finally { await Promise.all(children.map(stop)); await rm(home, { recursive: true, force: true }); }
 });
 
-test("LocalSessions home and session both recover after SIGKILL without changing persisted data", { timeout: 20000 }, async () => {
+test("LocalSessions home and session both recover after SIGKILL without changing persisted data", heavy({ timeout: 20000 }), async () => {
   const { home } = await fixture(); let owner: ChildProcess | undefined;
   const store = await LocalSessions.open(home, home);
   try {

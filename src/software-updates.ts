@@ -22,6 +22,8 @@ export interface SoftwareUpdateConfig {
   variant?: VariantPolicy | null;
   /** Argv (no shell) that restarts the separately supervised, activated agent WebUI after a new selection. */
   webuiRestart?: string[];
+  /** Retired: updates are not gated on, or even informed by, a CI status of the pair. Accepted and ignored so existing configs keep loading. */
+  pairQualification?: unknown;
 }
 export interface SoftwareUpdatePolicy {
   enabled: boolean; autoInstall: boolean; checkEverySeconds: number;
@@ -30,7 +32,7 @@ export interface SoftwareUpdatePolicy {
   webuiRestart?: string[];
 }
 export function softwareUpdatePolicy(value: SoftwareUpdateConfig = {}): SoftwareUpdatePolicy {
-  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some(k => !["enabled", "autoInstall", "checkEverySeconds", "sources", "variant", "webuiRestart"].includes(k))) throw Error("Invalid softwareUpdates");
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some(k => !["enabled", "autoInstall", "checkEverySeconds", "sources", "variant", "webuiRestart", "pairQualification"].includes(k))) throw Error("Invalid softwareUpdates");
   if (value.webuiRestart !== undefined && (!Array.isArray(value.webuiRestart) || !value.webuiRestart.length || value.webuiRestart.length > 32 ||
       value.webuiRestart.some(a => typeof a !== "string" || !a.length || a.length > 1000 || a.includes("\0")))) throw Error("softwareUpdates.webuiRestart must be a non-empty argv string array");
   for (const key of ["enabled", "autoInstall"] as const) if (value[key] !== undefined && typeof value[key] !== "boolean") throw Error(`softwareUpdates.${key} must be boolean`);
@@ -58,15 +60,29 @@ export function webuiActivated(gatewayPlugins: Record<string, { module?: string;
   return !override?.disabled && typeof override?.module === "string" && override.module.length > 0;
 }
 
-/** Reads the same local overlay the runtime SettingsService uses. A missing, unreadable or malformed file means not activated:
- * the runtime falls back to installation defaults for such an overlay, so launcher startup must never fail on it. */
+/** Uses the runtime's own SettingsService validation and layering (settings.local.yaml, then settings.d/*.yaml) with the
+ * same installation defaults, instead of a parallel parser. "unknown" means the layers cannot be read or validated
+ * (invalid/unreadable layer, invalid combination, symlinked settings.d, unreadable configuration). The runtime may
+ * then still be running a previously active WebUI, so callers that GATE on qualification must treat unknown like
+ * active; launcher startup itself must never fail on it. */
+export type WebuiActivation = "active" | "inactive" | "unknown";
+/** Fail-closed combination of two observations of the same installation (e.g. at child start and now). */
+export function combineWebuiActivation(a: WebuiActivation, b: WebuiActivation): WebuiActivation {
+  return a === "active" || b === "active" ? "active" : a === "unknown" || b === "unknown" ? "unknown" : "inactive";
+}
+export async function webuiActivation(home: string): Promise<WebuiActivation> {
+  try {
+    const { loadConfig } = await import("./config.js");
+    const { SettingsService, runtimeSettingsDefaults } = await import("./settings.js");
+    const config = await loadConfig(home);
+    const service = new SettingsService(path.join(home, "settings.local.yaml"), runtimeSettingsDefaults(config));
+    return webuiActivated((await service.strictLayers()).gatewayPlugins) ? "active" : "inactive";
+  } catch { return "unknown"; }
+}
+
+/** Explicit, certain activation (variant patching, WebUI restart). Uncertain reads are not activation here. */
 export async function webuiActivatedFromHome(home: string): Promise<boolean> {
-  const { readFile } = await import("node:fs/promises");
-  const { parse } = await import("yaml");
-  let raw: unknown;
-  try { raw = parse(await readFile(path.join(home, "settings.local.yaml"), "utf8")); }
-  catch { return false; }
-  return webuiActivated((raw as { gatewayPlugins?: Record<string, { module?: string; disabled?: boolean }> } | null)?.gatewayPlugins);
+  return await webuiActivation(home) === "active";
 }
 
 export function containerRuntime(): boolean {
@@ -132,7 +148,8 @@ export class NativeSoftwareUpdates {
   constructor(readonly home: string, readonly policy: SoftwareUpdatePolicy,
     private readonly notify: (event: "available" | "prepared", detail: string) => void,
     private readonly runCommand: UpdateCommand = updateCommand, private readonly external = containerRuntime(), readonly baseline?: string,
-    readonly webuiEnabled = false) {
+    readonly webuiEnabled = false, readonly webuiState?: WebuiActivation,
+    private readonly observeWebui: (home: string) => Promise<WebuiActivation> = webuiActivation) {
     this.directory = path.join(home, "software-updates");
   }
   private command(command: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv): Promise<string> {
@@ -401,9 +418,9 @@ export class NativeSoftwareUpdates {
       await this.verifySelection(selection, true);
       if (this.stopped) { await this.save({ phase: "available", detail: "Prepared source retained; process owner is stopping" }); return; }
       this.prepared = selection;
-      await this.save({ phase: "prepared", pendingSelection: selection, detail: selection.installation === "staged" ? "Validated update downloaded; run /update install to activate" : "Validated installation prepared; requesting bounded durable restart" });
+      await this.save({ phase: "prepared", pendingSelection: selection, detail: (selection.installation === "staged" ? "Validated update downloaded; run /update install to activate" : "Validated installation prepared; requesting bounded durable restart") });
       if (selection.installation !== "staged") this.notify("prepared", `Core, Plugins, WebUI prepared (${id.slice(0, 12)})`);
-    } catch {
+    } catch (error) {
       await this.save({ phase: "failed", detail: `${component}: ${stage} failed; previous installation untouched; next scheduled check retries preparation` }).catch(() => {});
     }
   }
@@ -458,9 +475,8 @@ export class NativeSoftwareUpdates {
     try { await this.verifySelection(this.prepared, true); }
     catch (error) {
       if (!this.prepared.plan.variant && !this.selection?.plan.variant) throw error;
-      // Old child exited at a durable checkpoint, not an authorization to drop
-      // its variant. Resume the last-good selection when approval was revoked,
-      // the verifier is unavailable or prepared bytes changed.
+      // Old child exited at a durable checkpoint, not permission to drop its
+      // variant. Resume last-good when approval was revoked or prepared bytes changed.
       if (this.selection) await this.verifySelection(this.selection);
       this.prepared = undefined;
       await this.save({ phase: "failed", pendingSelection: undefined, detail: "Activation verification failed; last-good installation retained" });

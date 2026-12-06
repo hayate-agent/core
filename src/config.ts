@@ -5,6 +5,7 @@ import { validateLocalModelScheduling, type LocalModelScheduling } from "./local
 import { readFile } from "node:fs/promises";
 import { agentHome, configurationFile } from "./product-paths.js";
 import { validateConfigOverlayPolicy } from "./config-overlays.js";
+import { validateComponentPolicy } from "./components.js";
 import path from "node:path";
 import { parse } from "yaml";
 import { validateGatewayConfig, type GatewayConfig } from "./gateway-settings.js";
@@ -15,6 +16,7 @@ import { reviewConfig } from "./review-config.js";
 import { validateWasmTools } from "./wasm-tools.js";
 import { validateModelRoles, type ModelRoles } from "./model-roles.js";
 import { dispatcherConfig } from "./dispatcher-config.js";
+import { modelRetryPolicy } from "./model-retry.js";
 import { softwareUpdatePolicy, type SoftwareUpdateConfig } from "./software-updates.js";
 
 export interface ReviewConfig {
@@ -55,6 +57,8 @@ export interface HarnessConfig {
   /** Installation-owned: top-level keys of plugin configuration files (in home) that a superadmin may
    * release for agent overlays (/config-overlay). Absent: nothing is overlayable. Read at startup. */
   configOverlays?: import("./config-overlays.js").ConfigOverlayPolicy;
+  /** Operator-installed plugin components (`/component`, superadmin). Default enabled, official sources. */
+  components?: import("./components.js").ComponentPolicy;
   /** Models that accept reasoning_effort "none" for thinking "off" turns; merged with HAYATE_AGENT_REASONING_EFFORT_NONE_MODELS at the runtime call site. */
   reasoningEffortNoneModels?: string[];
   /** Trusted tool-only ESM modules with explicit generation replacement. */
@@ -73,6 +77,8 @@ export interface HarnessConfig {
   completionCheck?: { provider?: string | false; authorizations?: Record<string, import("./completion-check.js").CompletionAuthorization>; timeoutMs?: number };
   /** No invented default inactivity period; explicit operator policy only. */
   taskLifecycle?: { inactivityMs?: number; retiredSessions?: string[] };
+  /** Exponential backoff for transient upstream model errors; see src/model-retry.ts. */
+  modelRetry?: Partial<import("./model-retry.js").ModelRetryPolicy>;
   /** Explicit installation review selections, before normalization adds defaults. */
   reviewOverrides?: { model?: string; thinking?: string };
   modelRoles?: ModelRoles;
@@ -117,11 +123,15 @@ export interface HarnessConfig {
     busyMode: "queue" | "steer" | "interrupt";
     /** On SIGTERM / restart: wait this long for in-flight turns, then abort (Hermes restart_drain_timeout). */
     drainSeconds: number;
+    /** Release the live runtime of a conversation idle this long (ms, 0 = never; default 30 min). */
+    idleSessionReleaseMs?: number;
   };
   /** Total checkpoint/stop deadline shared by all owners, including cleanup. */
   lifecycle?: { restartTimeoutSeconds: number; agentRestart?: boolean };
   /** Startup-trusted native source update policy; not a model-writable setting. */
   softwareUpdates?: SoftwareUpdateConfig;
+  /** Retired (no update gate or advisory any more). Still accepted and ignored so existing hayate-agent.yaml files load. */
+  pairQualification?: unknown;
   /** Container memory guard: kill the largest child above this % of the cgroup limit; 0 = off. */
   memoryGuard: { percent: number };
   /** Rule precedence over SOUL.md/VOICE.md: "off" (persona wins, default), "operator" (operator rules win),
@@ -172,6 +182,7 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
   if (overrides.modelRoles !== undefined) validateModelRoles(overrides.modelRoles);
   validateHashtagConfig(overrides.hashtag);
   validateConfigOverlayPolicy(overrides.configOverlays);
+  validateComponentPolicy(overrides.components);
   dispatcherConfig(overrides.dispatcher);
   validateWasmTools(overrides.wasmTools ?? []);
   if (overrides.mcp !== undefined && (overrides.mcp === null || typeof overrides.mcp !== "object" || typeof overrides.mcp.enabled !== "boolean")) {
@@ -184,6 +195,8 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
     throw new Error("loop.tickMs must be an integer between 1 and 2147483647 milliseconds");
   }
   if (!Number.isFinite(loop.drainSeconds) || loop.drainSeconds < 0 || loop.drainSeconds > 3600) throw Error("loop.drainSeconds must be between 0 and 3600");
+  if (loop.idleSessionReleaseMs !== undefined && (!Number.isSafeInteger(loop.idleSessionReleaseMs) || loop.idleSessionReleaseMs !== 0 && loop.idleSessionReleaseMs < 60_000))
+    throw Error("loop.idleSessionReleaseMs must be 0 (never) or an integer >= 60000");
   softwareUpdatePolicy(overrides.softwareUpdates);
   if (overrides.lifecycle !== undefined && (!overrides.lifecycle || typeof overrides.lifecycle !== "object" || Array.isArray(overrides.lifecycle) ||
       Object.keys(overrides.lifecycle).some(key => !["restartTimeoutSeconds", "agentRestart"].includes(key)) ||
@@ -198,6 +211,7 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
   if (overrides.contextStrategy !== undefined && (typeof overrides.contextStrategy !== "string" || !overrides.contextStrategy.trim() || overrides.contextStrategy.length > 2000)) throw Error("Invalid contextStrategy");
   if (overrides.completionStrategy !== undefined && (typeof overrides.completionStrategy !== "string" || !overrides.completionStrategy.trim() || overrides.completionStrategy.length > 2000)) throw Error("Invalid completionStrategy");
   if (overrides.nightlyStrategy !== undefined && (typeof overrides.nightlyStrategy !== "string" || !overrides.nightlyStrategy.trim() || overrides.nightlyStrategy.length > 2000)) throw Error("Invalid nightlyStrategy");
+  modelRetryPolicy(overrides.modelRetry);
   contextPolicy(overrides.contextMaintenance);
   pruningPolicy(overrides.toolResultPruning);
   validateGatewayConfig(overrides.gateways);
@@ -235,6 +249,7 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
     skillUpdateSource: overrides.skillUpdateSource,
     completionCheck: overrides.completionCheck,
     taskLifecycle: overrides.taskLifecycle,
+    modelRetry: overrides.modelRetry,
     typeSafeDecisions: overrides.typeSafeDecisions,
     modelRoles: overrides.modelRoles,
     hashtag: overrides.hashtag,

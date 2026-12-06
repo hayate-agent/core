@@ -1,4 +1,4 @@
-import { retireTasks as retireBookTasks, retirableTaskIds, enrollTask, sourceSeqOf, operatorTransition, commitTaskOutcome, expireInactiveTasks, validateTaskBook, taskOpen, type TaskBook, type TaskRef, type TaskOutcome, type CoreTask, type TaskReceipt, taskDigest, renderTask, evidenceClose, laterOperatorInput } from "./task-lifecycle.js";
+import { TaskPlanError, retireTasks as retireBookTasks, retirableTaskIds, enrollTask, sourceSeqOf, operatorTransition, commitTaskOutcome, expireInactiveTasks, validateTaskBook, taskOpen, type TaskBook, type TaskRef, type TaskOutcome, type CoreTask, type TaskReceipt, taskDigest, renderTask, evidenceClose, laterOperatorInput } from "./task-lifecycle.js";
 import { validCronCheckpoint } from "./cron-checkpoint.js";
 import { executionMetadata, type ExecutionMetadata } from "./builtin-plugins/execution-metadata.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -111,7 +111,7 @@ export class ExecutionAssessmentHold extends Error {
 
 /** Retained work made no observed progress; automatic transport retries cannot release it. */
 export class ExecutionAssessmentStalled extends Error {
-  constructor() { super("Assessment stopped without new evidence. New information or an explicit continuation is required; prior results are retained."); }
+  constructor(reason = "Assessment stopped without new evidence. New information or an explicit continuation is required; prior results are retained.") { super(reason); }
 }
 
 export class ExecutionWorkerFailure extends Error {
@@ -207,6 +207,8 @@ function operatorMarkOf(book: TaskBook | undefined, sessionKey: string): string 
   return createHash("sha256").update(JSON.stringify(sources)).digest("hex").slice(0, 32);
 }
 export interface TurnSettlement {
+  /** Rejected advisory metadata is evidence, never a reason to replay a finished runtime. */
+  rejectedTaskPlan?: { plan: import("./task-lifecycle.js").TaskTodo[]; reason: string };
   taskOutcome?: TaskOutcome;
   taskPresentation?: { to: import("./types.js").Address };
   repetition?: import("./repetition-budget.js").RepetitionBudget;
@@ -599,7 +601,7 @@ export class ExecutionStore {
       (turn.toolEvidence?.calls ?? []).filter((call): call is typeof call & { state: "pending" | "unknown" } => call.state !== "settled")
         .map(call => ({ turnId: turn.id, id: call.id, name: call.name, state: call.state })));
   }
-  beginTurn(id: string, sessionKey: string, scheduledOccurrence?: { taskId: string; ref: TaskRef }, takeoverTaskId?: string, orderRef?: TaskRef): Promise<void> {
+  beginTurn(id: string, sessionKey: string, scheduledOccurrence?: { taskId: string; ref: TaskRef }, takeoverTaskId?: string, reconcileRunningChildren = false, orderRef?: TaskRef): Promise<void> {
     return this.mutate(draft => {
       if (typeof id !== "string" || !id || typeof sessionKey !== "string" || !sessionKey) throw Error("Invalid turn identity");
       const turns = draft.turns ??= [];
@@ -607,11 +609,13 @@ export class ExecutionStore {
       // A pre-upgrade running turn has no occurrence binding. Keep it runnable,
       // but never retroactively assert provenance for its eventual result.
       if (old && (old.sessionKey !== sessionKey || old.scheduledOccurrence && scheduledOccurrence && JSON.stringify(old.scheduledOccurrence) !== JSON.stringify(scheduledOccurrence))) throw Error("Turn identity conflict");
-      if (takeoverTaskId && draft.executions.some(task => task.parent === sessionKey && task.dependency?.taskId === takeoverTaskId && task.status === "running" &&
+      if (takeoverTaskId && !reconcileRunningChildren && draft.executions.some(task => task.parent === sessionKey && task.dependency?.taskId === takeoverTaskId && task.status === "running" &&
           (!old?.takeoverExecutionIds || old.takeoverExecutionIds.includes(task.id))))
         throw new ExecutionClaimConflict("Worker currently executing this task");
       if (orderRef && old?.orderRef && (old.orderRef.id !== orderRef.id || old.orderRef.generation !== orderRef.generation)) throw Error("Turn order identity conflict");
       if (takeoverTaskId && old?.takeoverTaskId && old.takeoverTaskId !== takeoverTaskId) throw Error("Turn takeover identity conflict");
+      // Include running children too: their current token remains valid, but a
+      // yield must not make their NEXT claim race this reconciliation turn.
       const takeoverExecutionIds = takeoverTaskId ? draft.executions.filter(task => task.parent === sessionKey && task.dependency?.taskId === takeoverTaskId && !["completed", "cancelled"].includes(task.status)).map(task => task.id) : undefined;
       if (!old) {
         // Unresolved evidence is retained until reconciled; it must not prevent
@@ -638,7 +642,7 @@ export class ExecutionStore {
       const old = data.turns?.find(item => item.id === id);
       if (old && (old.sessionKey !== sessionKey || old.scheduledOccurrence && scheduledOccurrence &&
           JSON.stringify(old.scheduledOccurrence) !== JSON.stringify(scheduledOccurrence))) return false;
-      if (data.executions.some(task => task.parent === sessionKey && task.dependency?.taskId === takeoverTaskId && task.status === "running" &&
+      if (!reconcileRunningChildren && data.executions.some(task => task.parent === sessionKey && task.dependency?.taskId === takeoverTaskId && task.status === "running" &&
           (!old?.takeoverExecutionIds || old.takeoverExecutionIds.includes(task.id))))
         throw new ExecutionClaimConflict("Worker currently executing this task");
       return false;
@@ -832,7 +836,22 @@ export class ExecutionStore {
         if (order) await this.archiveTaskReceipts(order);
         const archived = order && await this.archivedTaskReceipt(order.id, settlement.taskOutcome.eventId);
         if (archived && archived.digest !== taskDigest(settlement.taskOutcome)) throw Error("Archived outcome identity conflict");
-        if (!archived) commitTaskOutcome(draft.taskBook, settlement.taskOutcome, this.now());
+        if (!archived) {
+          try { commitTaskOutcome(draft.taskBook, settlement.taskOutcome, this.now()); }
+          catch (error) {
+            if (!(error instanceof TaskPlanError) || !settlement.taskOutcome.plan) throw error;
+            committed.rejectedTaskPlan = { plan: structuredClone(settlement.taskOutcome.plan), reason: error.message };
+            // Fail the plan closed, not the already executed turn. Retain the
+            // exact rejected proposal in the turn ledger for reconciliation.
+            committed.taskOutcome = { ...settlement.taskOutcome, plan: undefined,
+              technical: { state: "blocked", evidence: `Task plan rejected: ${error.message}. Retained result: ${settlement.taskOutcome.technical.evidence ?? "See turn transcript"}`.slice(0, 8000) } };
+            commitTaskOutcome(draft.taskBook, committed.taskOutcome, this.now());
+            if (order) order.rejectedPlan = { eventId: id, ...structuredClone(committed.rejectedTaskPlan) };
+            // No completion/next working admission may derive from invalid
+            // metadata. Preserve the actual answer, hold only its continuation.
+            committed.continuation = { state: "blocked" };
+          }
+        }
         // The checklist is pull-only for chat operators (/orders show): re-posting the
         // whole order on every plan edit floods the conversation. API callers still
         // receive it as nonterminal progress; their run remains owned by its result.

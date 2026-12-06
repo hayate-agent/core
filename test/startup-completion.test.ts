@@ -212,7 +212,8 @@ test("failed checkpoint registration is rescued by independent turn-end completi
     }
     return "Regression verified; original task finished";
   }), tickMs: 60000, completionCheck: (input, reply, signal) => assessCompletion({ review: async () =>
-    turns === 1 ? '{"state":"continue","next":"Verify the regression"}' : '{"state":"completed"}'
+    turns === 1 ? JSON.stringify({ state:'continue', next:'Verify the regression', acceptance: {
+      contractVersion: input.doneContract!.version, criterionId:'K0', observed:'Update implemented', missing:'Regression proof absent' } }) : '{"state":"completed"}'
   }, input, reply, input.completionAnchor ? { task: input.completionAnchor.task } : undefined, signal) });
   h.addChannel(new MemoryChannel()); h.onStateChange = async () => {};
   try {

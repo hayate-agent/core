@@ -2,6 +2,7 @@ import { mcpLanguageInstructions, type LanguagePolicy } from "../language.js";
 import { retainedSessionFile } from "./retained-session-file.js";
 import { isModelRefusal, ModelRefusalError } from "../model-refusal.js";
 import { createBoundedReadTool } from "./bounded-read.js";
+import { createBoundedBashTool } from "./bounded-bash.js";
 import { boundedReadDetails, isBoundedReadResult } from "../bounded-read-result.js";
 import { checkpointNativeSession } from "./native-session-checkpoint.js";
 import { HANDOVER_SEED_BYTES } from "../recovery-evidence.js";
@@ -21,6 +22,7 @@ import { compactContext, compactTaskReport, compactAccumulatedToolContext, retai
 import { CONTEXT_RESULT_CONTRACT, DISPATCH_TOOL_GUIDANCE } from "../context-contract.js";
 import { OPERATOR_AUTHORITY, TASK_COMPLETION } from "../operator-authority.js";
 import { localModel, localContextBudget, essentialPluginTools, compactSkillCatalog, materializeSkillCatalog } from "../local-context.js";
+import { modelRetryOverride, modelRetryPolicy } from "../model-retry.js";
 import { workerCompactionSettings, contextCompactionSettings } from "../worker-context.js";
 import { ModelWorkProof } from "../model-work-proof.js";
 import { modelWorkFetch } from "../model-work-fetch.js";
@@ -121,6 +123,8 @@ export interface PiRuntimeOptions {
   model?: string;
   thinking?: string;
   modelDefaults?: () => { revision: number; model?: string; thinking?: string };
+  /** Agent-wide explicit operator choice, independent of temporary turn models. */
+  operatorSelection?: { get(): { model?: string; thinking?: string; revision?: string } };
   pruning?: () => PruningPolicy;
   projectToolResults?: ToolResultProjector;
   /** Explicit active tool names, including extension tools; [] disables all tools. */
@@ -136,6 +140,8 @@ export interface PiRuntimeOptions {
   sessionProvider?: () => SessionProvider | undefined;
   compaction?: () => CompactionStrategy;
   compactionOwner?: () => "harness" | "agent";
+  /** Agent-level backoff for transient upstream model failures (503, connection errors). */
+  modelRetry?: () => Partial<import("../model-retry.js").ModelRetryPolicy> | undefined;
   workerContextTokens?: () => number;
   contextBudgets?: () => { mainContextTokens?: number; workerContextTokens?: number; localModels?: readonly string[]; localMainContextTokens?: number; localWorkerContextTokens?: number };
   /** Existing snapshot bindings stay on their provider until explicitly migrated. */
@@ -305,6 +311,14 @@ function toolDetail(value: unknown): string {
     if (typeof v === "string") { const s = v.slice(0, Math.min(budget, 600)); budget -= s.length; return s; }
     if (v === null || typeof v === "boolean" || typeof v === "number") return v;
     if (typeof v !== "object") return undefined;
+    if (Array.isArray(v)) {
+      const out: unknown[] = [];
+      for (let i = 0; i < Math.min(v.length, 8) && budget > 0; i++) {
+        const descriptor = Object.getOwnPropertyDescriptor(v, String(i));
+        out.push(descriptor && "value" in descriptor ? visit(descriptor.value, depth + 1) : null);
+      }
+      return out;
+    }
     const out: Record<string, unknown> = {};
     let count = 0;
     for (const key in v) {
@@ -871,6 +885,17 @@ export class PiSession implements RuntimeSession {
   }
 
   private disposing?: Promise<void>;
+  async release(): Promise<void> {
+    if (this.busy || this.prompting || this.disposing) throw Error("Session is active; not released");
+    // Durable first: a failed checkpoint rejects and leaves the live session untouched.
+    await checkpointNativeSession(this.session.sessionManager);
+    await this.checkpoint?.();
+    if (this.busy || this.prompting) throw Error("Session became active; not released");
+    // dispose() always closes the SDK session; a later failure must not leave it reusable.
+    try { await this.dispose(); }
+    catch (error) { throw Object.assign(error instanceof Error ? error : Error(String(error)), { sessionClosed: true }); }
+  }
+
   dispose(): Promise<void> {
     return this.disposing ??= (async () => {
       let timer: NodeJS.Timeout | undefined;
@@ -1023,10 +1048,43 @@ export class PiRuntime implements AgentRuntime {
       (model, signal) => this.admitModel(model, false, signal));
   }
 
+  async validateOperatorModel(ref: string): Promise<void> {
+    const { provider, id } = parseModelRef(ref);
+    const models = await this.modelRuntime();
+    const model = models.getModel(provider, id);
+    if (!model) throw Error(`unknown model: ${ref}`);
+    if (!await models.checkAuth(model.provider)) throw Error(`No API key for ${ref}`);
+  }
+
   async modelPreflight(ref: string, thinking?: string): Promise<{ available: boolean; thinkingSupported: boolean }> {
     const runtime = await this.modelRuntime();
     const model = (await runtime.getAvailable()).find(m => `${m.provider}/${m.id}` === ref);
     return { available: !!model, thinkingSupported: !!model && (thinking === undefined || getSupportedThinkingLevels(model).includes(thinking as Thinking)) };
+  }
+
+  async newChatDefaults(cwd = this.opts.cwd): Promise<{ model?: string; thinking?: string }> {
+    const settingsManager = SettingsManager.create(cwd, getAgentDir(), {
+      projectTrusted: new ProjectTrustStore(getAgentDir()).get(cwd) === true,
+    });
+    const resourceLoader = new DefaultResourceLoader({ cwd, agentDir: getAgentDir(), settingsManager, noExtensions: true, noContextFiles: true, noSkills: true, noPromptTemplates: true, noThemes: true });
+    await resourceLoader.reload();
+    const { session } = await createAgentSession({ cwd, settingsManager, resourceLoader, modelRuntime: await this.modelRuntime(), sessionManager: SessionManager.inMemory(cwd), noTools: 'all' });
+    try {
+      const fallbackModel = session.model && `${session.model.provider}/${session.model.id}`;
+      const fallbackThinking = session.thinkingLevel;
+      const defaults = this.opts.modelDefaults?.();
+      const preferred = this.opts.operatorSelection?.get();
+      const model = preferred?.model ?? defaults?.model ?? this.opts.model ?? fallbackModel;
+      const thinking = preferred?.thinking ?? defaults?.thinking ?? this.opts.thinking ?? fallbackThinking;
+      if (model && model !== fallbackModel) {
+        const ref = parseModelRef(model);
+        const resolved = (await this.modelRuntime()).getModel(ref.provider, ref.id);
+        if (!resolved) throw new Error(`unknown model: ${model}`);
+        await session.setModel(resolved);
+      }
+      if (thinking) session.setThinkingLevel(thinking as Thinking);
+      return { model, thinking: session.thinkingLevel };
+    } finally { session.dispose(); }
   }
 
   async modelChoices(): Promise<Array<{ ref: string; reasoning: string[] }>> {
@@ -1128,7 +1186,31 @@ export class PiRuntime implements AgentRuntime {
     const models = await this.modelRuntime();
     const openedModelRevision = this.modelRevision;
     const dir = path.join(sessionsDir, safeKey(sessionKey));
-    if (!options.ephemeral) await mkdir(dir, { recursive: true });
+    if (!options.ephemeral) {
+      await mkdir(dir, { recursive: true });
+      // Only a newly empty directory can acquire query ownership automatically.
+      // Legacy lossy safeKey directories cannot prove their original owner.
+      const ownerFile = path.join(dir, ".hayate-history-owner.json");
+      if (!(await readdir(dir)).length) {
+        // Publish the ownership reservation inode itself with O_EXCL, not via
+        // a temporary file + rename: concurrent opens must see either the
+        // reservation or an empty directory, never a misleading legacy store.
+        try {
+          const owner = await open(ownerFile, "wx", 0o600);
+          try { await owner.writeFile(JSON.stringify({ version: 1, key: sessionKey })); await owner.sync(); }
+          finally { await owner.close(); }
+        } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+      }
+      // A marker must constrain WRITERS as well as query readers. Otherwise a
+      // second lossy-key alias could append foreign sessions beneath its owner.
+      try {
+        const owner = JSON.parse(await readFile(ownerFile, "utf8"));
+        if (owner?.version !== 1 || owner.key !== sessionKey) throw Error("Native session directory belongs to another conversation");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        // Unmarked legacy stores are resumable but not assigned new query rights.
+      }
+    }
     let provider = options.ephemeral ? undefined : this.opts.sessionProvider?.();
     if (!options.ephemeral && !provider && await this.opts.legacySessionProvider?.active(sessionKey)) provider = this.opts.legacySessionProvider;
     const lease = provider?.retain?.();
@@ -1220,7 +1302,7 @@ export class PiRuntime implements AgentRuntime {
       projectTrusted: !options.ephemeral && new ProjectTrustStore(getAgentDir()).get(cwd) === true,
     });
     // In-memory ownership, never mutate the user's global/project settings.
-    settingsManager.applyOverrides({ compaction: { enabled: this.opts.compactionOwner?.() === "agent" } });
+    settingsManager.applyOverrides({ compaction: { enabled: this.opts.compactionOwner?.() === "agent" }, ...modelRetryOverride(modelRetryPolicy(this.opts.modelRetry?.())) });
     const deferred = !options.ephemeral && this.opts.tools === undefined && (childSession || !!this.opts.contextBudgets?.().localModels?.length);
     let boundTools = [...(this.opts.pluginTools?.() ?? [])];
     const catalogFingerprint = (tools: typeof boundTools) => JSON.stringify(tools.map(tool => [tool.name, tool.description, tool.parameters]));
@@ -1262,6 +1344,7 @@ export class PiRuntime implements AgentRuntime {
           name: "hayate-agent-plugin-tools",
           factory: (pi) => {
             pi.registerTool(createBoundedReadTool(cwd));
+            pi.registerTool(createBoundedBashTool(cwd));
             for (const tool of boundTools) {
               pi.registerTool({
                 name: tool.name, label: tool.name,
@@ -1583,7 +1666,7 @@ export class PiRuntime implements AgentRuntime {
     await session.bindExtensions({});
     if (deferred) session.setActiveToolsByName([...session.getActiveToolNames(), "tool_search"]);
     preloadKnownTools();
-    settingsManager.applyOverrides({ compaction: { enabled: this.opts.compactionOwner?.() === "agent" } });
+    settingsManager.applyOverrides({ compaction: { enabled: this.opts.compactionOwner?.() === "agent" }, ...modelRetryOverride(modelRetryPolicy(this.opts.modelRetry?.())) });
     let saving: Promise<void> = Promise.resolve();
     const checkpoint = provider && record ? (): Promise<void> => {
       const entries = structuredClone([sessionManager.getHeader(), ...sessionManager.getEntries()].filter(Boolean));
@@ -1608,13 +1691,14 @@ export class PiRuntime implements AgentRuntime {
     // SDK model/thinking entries also record inherited defaults and temporary
     // overrides. Only Harness selection entries establish explicit local intent.
     const selectionType = "harness-session-selection-v1";
-    let selection: { model?: string; thinking?: string } = {};
+    let selection: { model?: string; thinking?: string; operatorRevision?: string } = {};
     for (const entry of sessionManager.getBranch()) {
       if (entry.type !== "custom" || entry.customType !== selectionType) continue;
-      const data = entry.data as { model?: unknown; thinking?: unknown } | undefined;
+      const data = entry.data as { model?: unknown; thinking?: unknown; operatorRevision?: unknown } | undefined;
       selection = {
         ...(typeof data?.model === "string" ? { model: data.model } : {}),
         ...(typeof data?.thinking === "string" ? { thinking: data.thinking } : {}),
+        ...(typeof data?.operatorRevision === "string" ? { operatorRevision: data.operatorRevision } : {}),
       };
     }
     // Keep the SDK installation fallback even after a removable global overlay
@@ -1624,8 +1708,12 @@ export class PiRuntime implements AgentRuntime {
     let appliedModelRevision = openedModelRevision;
     const applySelection = async () => {
       const defaults = this.opts.modelDefaults?.();
-      const model = selection.model ?? defaults?.model ?? this.opts.model ?? fallbackModel;
-      const thinking = selection.thinking ?? defaults?.thinking ?? this.opts.thinking ?? fallbackThinking;
+      const preferred = !options.ephemeral && !/^(dispatch|subagent|cron):/.test(sessionKey) ? this.opts.operatorSelection?.get() : undefined;
+      // A newer operator choice replaces old session pins. A scoped selection made
+      // after that choice remains local until the next explicit operator change.
+      const scoped = preferred?.revision !== undefined && selection.operatorRevision === preferred.revision;
+      const model = (scoped ? selection.model : undefined) ?? preferred?.model ?? selection.model ?? defaults?.model ?? this.opts.model ?? fallbackModel;
+      const thinking = (scoped ? selection.thinking : undefined) ?? preferred?.thinking ?? selection.thinking ?? defaults?.thinking ?? this.opts.thinking ?? fallbackThinking;
       if (model && (appliedModelRevision !== this.modelRevision || `${session.model?.provider}/${session.model?.id}` !== model)) {
         const ref = parseModelRef(model);
         const resolved = models.getModel(ref.provider, ref.id);
@@ -1694,9 +1782,10 @@ export class PiRuntime implements AgentRuntime {
       preloadKnownTools(); // Catalog reload must finish before restoring known permitted tools.
       // Reload reads project/global defaults again. Reassert the selected owner before
       // a working or advisory prompt can enter the SDK's intra-tool loop.
-      settingsManager.applyOverrides({ compaction: { enabled: this.opts.compactionOwner?.() === "agent" } });
+      settingsManager.applyOverrides({ compaction: { enabled: this.opts.compactionOwner?.() === "agent" }, ...modelRetryOverride(modelRetryPolicy(this.opts.modelRetry?.())) });
     }, async (update) => {
-      selection = { ...selection, ...update };
+      const operatorRevision = this.opts.operatorSelection?.get().revision;
+      selection = { ...(selection.operatorRevision === operatorRevision ? selection : {}), ...update, operatorRevision };
       sessionManager.appendCustomEntry(selectionType, selection);
       await checkpoint?.();
     }, this.opts.reasoningEffortNoneModels, () => { trimDiscoveredTools(); prepareWorkerCompaction(); },

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { heavy } from "./heavy.js";
 import { mkdtemp, mkdir, writeFile, rm, readFile, chmod, lstat } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
@@ -43,7 +44,7 @@ test("missing unrelated plugin/gateway is still an error, not silently treated a
   await assert.rejects(() => plugins.load(["missing.mjs"], { home, cwd: home, agent: "test" }, []), /Cannot find module/);
 });
 
-for (const mode of ["explicit", "unchanged", "unsafe-owner-dir"] as const) test(`real CLI reaches readiness with optional boundaries: ${mode}`,  { timeout: 25000 }, async t => {
+for (const mode of ["explicit", "unchanged", "unsafe-owner-dir"] as const) test(`real CLI reaches readiness with optional boundaries: ${mode}`,  heavy({ timeout: 25000 }), async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "optional-web-cli-")); t.after(() => rm(home, { recursive: true, force: true }));
   const module = path.join(home, "dist/optional-plugins/webui/index.mjs");
   if (mode === "unsafe-owner-dir") { await mkdir(path.join(home, "operator-control")); await chmod(path.join(home, "operator-control"), 0o770); }

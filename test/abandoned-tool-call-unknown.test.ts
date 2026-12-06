@@ -16,7 +16,7 @@ async function store(t: test.TestContext) {
 test("settling a turn turns calls without a durable result into retained unknown evidence", async t => {
   const { s, file } = await store(t);
   const order = await s.enrollTask("chat:a", "task-a", "A", "a", "operator");
-  await s.beginTurn("turn", "chat:a", undefined, undefined, order);
+  await s.beginTurn("turn", "chat:a", undefined, undefined, false, order);
   await s.recordTurnToolDispatch("turn", "chat:a", "lost", "write", { path: "x" });
   await s.recordTurnToolDispatch("turn", "chat:a", "done", "write", { path: "y" });
   await s.recordTurnToolResult("turn", "chat:a", "done", "write", { content: [] }, false);

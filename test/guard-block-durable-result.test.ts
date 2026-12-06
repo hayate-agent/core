@@ -15,7 +15,7 @@ for (const reason of ["guard denied", "final guard denied", "effect was denied b
     const file = path.join(dir, "ledger.json");
     const store = new ExecutionStore(file); await store.load();
     const order = await store.enrollTask("chat:a", "task-a", "A", "a", "operator");
-    await store.beginTurn("turn", "chat:a", undefined, undefined, order);
+    await store.beginTurn("turn", "chat:a", undefined, undefined, false, order);
     await store.recordTurnToolDispatch("turn", "chat:a", "call", "effect", {});
     let executions = 0, afterCalls = 0;
     const slot = { active: true, afterToolExecution: async ({ callId, name, result, isError }: any) => {

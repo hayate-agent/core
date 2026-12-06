@@ -6,6 +6,7 @@ import { completionPrompt } from "../src/builtin-plugins/completion-prompt.js";
 import { Harness } from "../src/harness.js";
 import { FakeRuntime, MemoryChannel, msg } from "./fakes.js";
 import { resolveCompletionContext } from "../src/completion-context.js";
+import { DONE_CONTRACT_POLICY } from "../src/done-contract.js";
 
 const auth = { task: "Full exact scope. No deployments. " + "mandate ".repeat(1000), expiresAt: 20000 };
 const signal = () => new AbortController().signal;
@@ -32,11 +33,11 @@ test("lossless mandate references distinguish conflicting rules with identical p
 });
 
 test("host final gate measures both complete UTF16 and UTF8 strings, including custom renderers", async () => {
-  for (const text of ["x".repeat(56000), "x".repeat(56001), "界".repeat(20000), "😀".repeat(14000)]) {
+  for (const text of ["x".repeat(56000 - DONE_CONTRACT_POLICY.length - 1), "x".repeat(56001), "界".repeat(20000), "😀".repeat(14000)]) {
     let calls = 0; const diagnostics: string[] = [];
-    await assessCompletion({ review: async prompt => { calls++; assert.equal(prompt, text); return '{"state":"completed"}'; } },
+    await assessCompletion({ review: async prompt => { calls++; assert.equal(prompt, `${DONE_CONTRACT_POLICY}\n${text}`); return '{"state":"completed"}'; } },
       msg("task"), "reply", auth, signal(), undefined, () => 1000, () => text, value => diagnostics.push(value));
-    assert.equal(calls, fitsCompletionPrompt(text) ? 1 : 0);
+    assert.equal(calls, fitsCompletionPrompt(`${DONE_CONTRACT_POLICY}\n${text}`) ? 1 : 0);
     if (!calls) assert.deepEqual(diagnostics, ["unavailable"]);
   }
 });
@@ -57,6 +58,19 @@ test("195798 character evidence class: full mandate, final JSON, byte ceilings a
   assert.equal(envelope.toolCallId, "call"); assert.equal(envelope.toolName, "read"); assert.equal(envelope.isError, false);
   assert.equal(JSON.stringify(input), before);
   assert.equal(renderCompletionPrompt(completionPrompt, input, "reply".repeat(40000), auth, () => 1000), captured);
+});
+
+test("current settled report suffix survives oversized redundant retained history", () => {
+  const input = msg('Read-only design');
+  input.completionContext = { recent: [], tasks: [], retained: { original: 'Read-only design',
+    recentMessages: [{ role: 'assistant', text: 'OLD '.repeat(20000) }],
+    workers: { provenance: 'host-execution-store', omitted: 0, unassociated: 0, items: [] } } };
+  const reply = 'C1-C6 design '.repeat(700) + '\nFOCUSED-TESTS-FINAL-ACCEPTANCE\nSTEP-STATUS: complete';
+  const prompt = renderCompletionPrompt((_input, result, authorization) => JSON.stringify({ task: authorization.task,
+    reply: result, context: _input.completionContext }), input, reply, { task: 'Read-only design; no effects' }, () => 1000, 24000)!;
+  const data = JSON.parse(prompt.slice(DONE_CONTRACT_POLICY.length + 1, prompt.lastIndexOf('}') + 1));
+  assert.equal(data.reply, reply, 'history must not consume the current deliverable budget');
+  assert.ok(Buffer.byteLength(prompt) <= 24000);
 });
 
 test("unicode prefixes avoid introducing a split pair; tool JSON and legacy cut envelopes have visible markers", () => {

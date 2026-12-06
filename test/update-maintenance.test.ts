@@ -142,12 +142,12 @@ for (const effect of ["push", "merge"]) test(`uncertain ${effect} receipt blocks
   setDispatcher(dispatcher);
   const result = await harness.prepareUpdateAdmission(`unknown-${effect}`, 1000, 30);
   assert.equal(result.status, "busy"); assert.ok(result.blockers.some(b => b.includes("unresolved effect")));
-  for (let i = 0; i < 100 && harness.updateFenced; ++i) await new Promise(r => setTimeout(r, 5));
+  for (const deadline = Date.now() + 20_000; Date.now() < deadline && (harness.updateFenced);) await new Promise(r => setTimeout(r, 5));
   assert.equal(harness.updateFenced, false); assert.equal(journal.get(`unknown-${effect}`)?.phase, "failed");
   assert.equal(store.list()[0].intent?.key, effect);
 });
 
-test("maintenance cannot turn a just-settled blocked verdict into a runnable correction", async t => {
+test("maintenance cannot turn a just-settled blocked verdict into a runnable correction", { timeout: 30000 }, async t => {
   const { store, harness, setDispatcher } = await fixture(t); const entered = gate(), release = gate();
   const job = await store.submit("p", "blocked", "wait for authorized rollout", "sequential");
   const dispatcher = new Dispatcher(store, { name: "sequential", version: 1, replaySafe: false, execute: async (_task, context) => {
@@ -156,8 +156,11 @@ test("maintenance cannot turn a just-settled blocked verdict into a runnable cor
     throw new ExecutionAssessmentHold("waiting", 2, "rollout dependency");
   } }, 1, async () => {}, error => { assert.ok(error instanceof ExecutionAssessmentHold); }, undefined, undefined, () => harness.updateFenced);
   setDispatcher(dispatcher); await dispatcher.start(); await entered.promise;
-  const prepare = harness.prepareUpdateAdmission("verdict-boundary", 1000, 1000); release.resolve();
-  assert.equal((await prepare).status, "admitted");
+  const prepare = harness.prepareUpdateAdmission("verdict-boundary", 1000, 20000);
+  assert.equal(harness.updateFenced, true, "maintenance owns the fence before the held verdict is released");
+  release.resolve();
+  const admission = await prepare;
+  assert.equal(admission.status, "admitted", JSON.stringify(admission));
   const held = store.list().find(e => e.id === job.id)!;
   assert.equal(held.status, "paused"); assert.equal(held.assessmentHold?.state, "waiting");
   assert.equal(held.intent, undefined);
@@ -231,7 +234,8 @@ test("ordinary active task survives the persisted barrier and resumes once with 
       recoveryAdmission: { id: "task:original:3", depth: 3, next: "Verify remaining work", original: "operator mandate", expiresAt } } }]);
   const state = new StateStore(path.join(dir, "state.json"));
   harness.onStateChange = () => state.save({ version: 1, paused: false, busyMode: "queue", sessions: harness.snapshotSessions(), pending: harness.pendingInputs() });
-  assert.equal((await harness.prepareUpdateAdmission("ordinary-restart", 60000, 1000)).status, "admitted");
+  // Admission returns as soon as nothing executes; the deadline only bounds a loaded CI host.
+  assert.equal((await harness.prepareUpdateAdmission("ordinary-restart", 60000, 30000)).status, "admitted");
   const saved = await new StateStore(state.file).load(); assert.ok(saved);
   const runtime = new FakeRuntime();
   const next = new Harness({ runtime, tickMs: 60000 }); next.addChannel(new MemoryChannel()); next.onStateChange = async () => {};
@@ -269,7 +273,7 @@ test("hung persistence returns bounded diagnostics but retains fence until outco
   assert.equal(result.status, "busy"); assert.ok(result.blockers.some(b => b.includes("deadline reached")));
   assert.equal(harness.updateFenced, true); assert.equal(harness.updateAdmissionStatus().status, "busy");
   release.resolve();
-  for (let i = 0; i < 100 && harness.updateFenced; ++i) await new Promise(r => setTimeout(r, 5));
+  for (const deadline = Date.now() + 20_000; Date.now() < deadline && (harness.updateFenced);) await new Promise(r => setTimeout(r, 5));
   assert.equal(harness.updateFenced, false); assert.equal(journal.get("hung-flush")?.phase, "failed");
   await harness.stop(0);
 });

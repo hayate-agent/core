@@ -119,6 +119,16 @@ softwareUpdates:
     webui: {repository: 'https://git.vanillacore.net/harness/webui.git', branch: main}
 ```
 
+**There is no pair gate.** Updates are never blocked, delayed or annotated because of a
+CI status of the Plugins/WebUI pair. The former top-level `pairQualification` block is
+retired: it is still accepted so existing `hayate-agent.yaml` files load, but it is
+ignored and can be deleted.
+
+Compatibility between Core, Plugins and WebUI is negotiated at runtime: components
+announce their features and capabilities, and clients offer only what the other side
+announces (older agents simply get no panel or control for a feature they lack).
+A red CI on the newest commit must never freeze a fleet on an old release.
+
 The external foreground owner does the source/build work, not a Main or Dispatcher
 turn. Commands return a durable scheduling receipt before installation can stop
 the requesting turn. A busy task, ongoing monitor or queued job is not an update
@@ -178,6 +188,42 @@ service owner replacing the base installation supersedes a selector bound to the
 old base, preventing an old self-update from pinning/downgrading that replacement.
 Source installs report the package version and exact Git revision; they do not
 invent a published release number for an untagged branch head.
+
+## Progress-based execution liveness
+
+Retained-task semantic uncertainty is not a provider outage. After three assessment
+attempts ending in an explicit unresolved question, automatic inference pauses even
+if the question is rephrased. Task-bound orders ask once through the existing
+operator-question path; the operator's answer re-arms assessment. Legacy exhausted
+uncertainty is held before another model call, with evidence retained. Technical
+failures and generated placeholder uncertainty retain their backoff, but pause after
+twelve failed retained-task assessments rather than polling indefinitely. The
+operator can explicitly restart the still-open order; no result is discarded or
+promoted to completion. Scheduled occurrences retain their stricter existing limit.
+
+Task depth and bounded evidence storage are not lifetime work limits. Main keeps
+256 recent progress identities and continues while tracked source bytes or an
+independently verified novel milestone advance. Repeated observations, timestamps,
+status polls and unchanged tests do not earn credit. Twenty consecutive stagnant
+turns still pause work visibly; restart alone does not reset that hold.
+
+A newly completed, task-bound worker result is independently assessed even if
+its parent previously reached that stagnation hold. Only a novel independently
+verified milestone renews that parent's progress allowance. Status polling,
+questions, failed workers, repeated receipts, refusals, explicit blocks, stops,
+expiry and operator holds do not renew it. No worker effect is replayed.
+
+Sequential workers can exceed twelve corrections of one step when the independent
+step assessor identifies new satisfied acceptance outcomes with stable progress
+fingerprints. Twelve consecutive corrections without such advancement still
+require parent reconciliation; differing tool output alone cannot sustain an
+unbounded loop. The short identical-result stall limit remains in force.
+
+Native `bash` operations default to **120 seconds per command**, not per task.
+Intentional longer builds can supply an explicit finite `timeout` in seconds.
+Timeout is a failed tool result, not task completion/cancellation or rollback:
+inspect actual effects before retrying and narrow recursive searches. SDK process
+group cleanup and normal approval/ownership/tool guards remain unchanged.
 
 ## Containers and existing deployment owners
 

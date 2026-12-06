@@ -11,7 +11,7 @@ test("durable parent covers finished nested calls but retains uncertain effects"
   const file = path.join(dir, "ledger.json");
   const s = new ExecutionStore(file); await s.load();
   const order = await s.enrollTask("chat:a", "task", "A", "a", "operator");
-  await s.beginTurn("turn", "chat:a", undefined, undefined, order);
+  await s.beginTurn("turn", "chat:a", undefined, undefined, false, order);
   await s.recordTurnToolDispatch("turn", "chat:a", "parent", "codemode", { code: "..." });
   for (const [id, parent] of [["parent/1", "parent"], ["parent/1/1", "parent/1"], ["parent/2", "parent"]]) {
     await s.recordTurnToolEvent("turn", "chat:a", { phase: "start", callId: id, name: "write", parentToolCallId: parent });

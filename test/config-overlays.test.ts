@@ -147,3 +147,23 @@ test("after a pod restart (Kubernetes fsGroup adds group bits) the grant still a
   await chmod(key, 0o664);
   assert.deepEqual((await restarted.read(FILE)).relays, BASE.relays);
 });
+
+test("a change listener inside a transaction cannot bypass the overlay queue, now or later", async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "overlays-tx-")); t.after(() => rm(home, { recursive: true, force: true }));
+  const overlays = new ConfigOverlays(home, () => ({ "x.json": ["a", "b"] }));
+  await overlays.allow("x.json", ["a", "b"], "op");
+  let settled = 0;
+  overlays.setSettlement(async () => { settled++; });
+  const order: string[] = [];
+  let late: Promise<unknown> | undefined;
+  const off = overlays.onChange("x.json", () => { late ??= (async () => { await new Promise(r => setTimeout(r, 5)); await overlays.set("x.json", { b: 1 }); order.push("listener-set-done"); })(); });
+  await overlays.transaction(async () => {
+    await overlays.set("x.json", { a: 1 }); // emits inside the hold
+    await new Promise(r => setTimeout(r, 30));
+    order.push("tx-end");
+  });
+  off();
+  await late;
+  assert.deepEqual(order, ["tx-end", "listener-set-done"], "the listener's change waited for the transaction");
+  assert.equal(settled, 1, "and settled pending work first like any outside mutation");
+});

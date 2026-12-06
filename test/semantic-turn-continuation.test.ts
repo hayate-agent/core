@@ -135,7 +135,10 @@ test("independent completion drives productive turns beyond depth20 under the or
     checks++;
     const data = JSON.parse(prompt.slice(prompt.indexOf("DATA: ") + 6));
     assert.equal(data.task, mandate);
-    return JSON.stringify(turns < 25 ? { state: "continue", next: "Verify the next approved regression" } : { state: "completed" });
+    const contract = h.sessions.get('mem:room1')!.current!.doneContract!;
+    return JSON.stringify(turns < 25 ? { state: "continue", next: "Verify the next approved regression",
+      acceptance: { contractVersion: contract.version, criterionId: 'K0', observed: `Regression ${turns} verified`, missing: 'Next approved regression not verified' },
+      progress: { advanced: true, fingerprint: `verified regression ${turns}` } } : { state: "completed" });
   });
   const runtime = new FakeRuntime((_text, key) => {
     turns++; tree++;
@@ -167,7 +170,8 @@ for (const verdict of ["malformed", "uncertain", "failed", "completed"] as const
     const h = new Harness({ runtime, now: () => now, tickMs: 60000, completionCheck: (input, reply, signal) =>
       assessCompletion({ review: async () => {
         checks++;
-        if (checks > 1) return JSON.stringify(turns === 1 ? { state: "continue", next: "Reconcile test evidence before executing anything" } : { state: "completed" });
+        if (checks > 1) return JSON.stringify(turns === 1 ? { state: "continue", next: "Reconcile test evidence before executing anything",
+          acceptance: { contractVersion: input.doneContract!.version, criterionId: 'K0', observed: 'Retained partial result', missing: 'Required tests have no proof' } } : { state: "completed" });
         if (verdict === "failed") throw Error("provider unavailable");
         return verdict === "malformed" ? "not json" : JSON.stringify({ state: verdict });
       } }, input, reply, input.completionAnchor ? { task: input.completionAnchor.task } : undefined, signal) });

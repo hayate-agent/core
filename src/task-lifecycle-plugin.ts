@@ -2,9 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Harness } from "./harness.js";
 import type { PluginModule } from "./plugins.js";
 import { renderTask, type TaskTodo } from "./task-lifecycle.js";
+import type { TaskLifecycleVerdict } from "./task-lifecycle-review.js";
 
 /** Thin Core command/tool surface; it does not own state or schedule a judge loop. */
-export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, proposal: object, signal?: AbortSignal) => Promise<boolean>,
+export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, proposal: object, signal?: AbortSignal) => Promise<TaskLifecycleVerdict>,
   inspectAll: (key: string) => boolean = () => false): PluginModule {
   return { apiVersion: 1, activate(api) {
     const store = harness.opts.executionStore;
@@ -48,18 +49,49 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
         const session = harness.sessions.get(ctx.sessionKey);
         const input = session?.current;
         const bound = new Set((session?.tasks ?? (session?.task ? [session.task] : [])).map(t => t.taskRef?.id));
+        // A generated continuation can retain the host-owned current order even
+        // after its durable session task has settled and left the task queue.
+        if (input?.taskRef && store.taskIsOpen(input.taskRef)) bound.add(input.taskRef.id);
         const visible = store.tasks().filter(t => inspectAll(ctx.sessionKey) || bound.has(t.id));
         if (args.action === "list") return JSON.stringify(visible.slice(-25).map(t => ({ id: t.id, generation: t.generation, revision: t.revision, operatorStatus: t.operatorStatus, original: t.original.slice(0, 1000) })));
         const task = visible.find(t => t.id === (args.id ?? input?.taskRef?.id));
         if (!task) throw Error("Exact stored task required");
         if (args.action === "show") return JSON.stringify(task);
         if (!input || !["channel", "api"].includes(input.source) && args.action !== "propose-plan") throw Error("Actual operator input required");
-        const proposal = { action: args.action, task: { id: task.id, generation: task.generation, revision: task.revision,
+        if (args.action === "propose-plan" && (!input.taskRef || input.taskRef.id !== task.id ||
+            input.taskRef.generation !== task.generation || !store.taskIsOpen(input.taskRef) || !Array.isArray(args.plan))) {
+          throw Error("Plan must belong to the current open order");
+        }
+        // Resolve short operator follow-ups against authenticated orders of THIS
+        // conversation, not just the newly enrolled complaint. Never use global
+        // visibility or worker prose as additional authority.
+        const own = store.sessionTaskIds(ctx.sessionKey);
+        let contextBytes = 0;
+        const conversationOrders = store.tasks().filter(t => own.has(t.id) && t.id !== task.id && !t.scheduled)
+          .slice(-8).reverse().map(t => ({ id: t.id, generation: t.generation, revision: t.revision,
+            operatorStatus: t.operatorStatus, original: t.original.slice(0, 2000),
+            sources: t.sources.slice(-4).map(s => ({ id: s.id, kind: s.kind, text: s.text.slice(0, 2000),
+              ...(s.text.length > 2000 ? { truncated: true } : {}) })),
+            ...(t.original.length > 2000 || t.sources.length > 4 ? { truncated: true } : {}) })).filter(t => {
+              const bytes = Buffer.byteLength(JSON.stringify(t));
+              if (contextBytes + bytes > 16000) return false;
+              contextBytes += bytes; return true;
+            }).reverse();
+        const proposal = { action: args.action, conversationOrders, task: { id: task.id, generation: task.generation, revision: task.revision,
           operatorStatus: task.operatorStatus, original: task.original, sources: task.sources, technical: task.technical, plan: task.plan },
           ...(args.action === "propose-plan" ? { plan: args.plan, observed: harness.taskPlanEvidence(ctx.sessionKey) } : {}) };
-        if (!await authorize(ctx.sessionKey, proposal, ctx.signal)) throw Error("Proposal not supported by current operator authority/outcomes");
+        const contextRevisions = conversationOrders.map(t => [t.id, t.revision] as const);
+        const allowed = await authorize(ctx.sessionKey, proposal, ctx.signal);
         ctx.signal?.throwIfAborted();
-        if (harness.sessions.get(ctx.sessionKey)?.current !== input || store.coreTask(task.id)?.revision !== task.revision) throw Error("Task or input changed during authorization");
+        if (harness.sessions.get(ctx.sessionKey)?.current !== input || store.coreTask(task.id)?.revision !== task.revision ||
+            contextRevisions.some(([id, revision]) => store.coreTask(id)?.revision !== revision)) throw Error("Task or input changed during authorization");
+        if (allowed === false || typeof allowed === "object") {
+          const reason = typeof allowed === "object" ? allowed.reason.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 300) : "";
+          const diagnostic = typeof allowed === "object"
+            ? reason ? `supervisor reason (untrusted): ${reason}` : "supervisor provided no reason"
+            : "authorization denied without a diagnostic (local or legacy authorizer)";
+          throw Error(`Proposal not supported by current operator authority/outcomes; ${diagnostic}. For a short operator follow-up, inspect the original same-conversation order and use clarify on that order before planning. A plan rejection does not revoke existing operator authority or prevent in-scope diagnosis.`);
+        }
         if (args.action === "propose-plan") {
           if (input.taskRef?.id !== task.id || !Array.isArray(args.plan)) throw Error("Plan must belong to the current open order");
           harness.proposeTaskPlan(ctx.sessionKey, args.plan as TaskTodo[]);

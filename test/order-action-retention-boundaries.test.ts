@@ -13,7 +13,7 @@ test("reconciliation retains unresolved bound calls, excludes workers, and prune
   const a = await s.enrollTask("chat:a", "task-a", "A", "a", "operator");
   const b = await s.enrollTask("chat:b", "task-b", "B", "b", "operator");
   for (const [id, session, ref] of [["a", "chat:a", a], ["b", "chat:b", b], ["worker", "dispatch:x", a], ["worker-done", "dispatch:y", a], ["done", "chat:a", a]] as const) {
-    await s.beginTurn(id, session, undefined, undefined, ref);
+    await s.beginTurn(id, session, undefined, undefined, false, ref);
     await s.recordTurnToolDispatch(id, session, "call", "write", { token: "SECRET" });
     if (id === "done" || id === "worker-done") await s.recordTurnToolResult(id, session, "call", "write", "SECRET-RESULT", false);
     await s.settleTurn(id, session, { consumed: [], outbox: [] });
@@ -33,5 +33,5 @@ test("reconciliation retains unresolved bound calls, excludes workers, and prune
   assert.deepEqual(reopened.unresolvedOrderActions(b.id), [{ turnId: "b", id: "call", name: "write", state: "unknown" }]);
   assert.equal(reopened.turn("done", "chat:a"), undefined);
   assert.doesNotMatch(JSON.stringify(reopened.unresolvedOrderActions(a.id)), /SECRET/);
-  await assert.rejects(reopened.beginTurn("a", "chat:a", undefined, undefined, b), /identity conflict/i);
+  await assert.rejects(reopened.beginTurn("a", "chat:a", undefined, undefined, false, b), /identity conflict/i);
 });

@@ -11,13 +11,16 @@ export function orderViews(store: Pick<ExecutionStore, "tasks" | "sessionTaskIds
   return {
     list(sessionKey: string): OrderView[] {
       const own = store.sessionTaskIds(sessionKey);
-      return store.tasks().filter(task => own.has(task.id)).slice(-MAX_ORDERS).map(task => ({
+      return store.tasks().filter(task => own.has(task.id)).slice(-MAX_ORDERS).map(task => {
+        const live = task.operatorStatus === "open" ? safe(runtime, task.id) : undefined;
+        return ({
         id: clip(task.id, 80), status: task.operatorStatus, original: clip(task.original, MAX_TEXT), at: task.lastOperatorAt,
         // What the agent is doing with an open order right now, and which operator command (/orders start|stop) applies.
-        ...(task.operatorStatus === "open" ? orderState(safe(runtime, task.id)) : {}),
+        ...(task.operatorStatus === "open" ? orderState(live) : {}),
         unresolvedActions: unresolved(task.id).slice(0, MAX_STEPS).map(action => ({ turnId: clip(action.turnId, 128), id: clip(action.id, 128), name: clip(action.name, 128), state: action.state })),
-        steps: (task.plan ?? []).slice(0, MAX_STEPS).map(step => ({ id: clip(step.id, 80), title: clip(step.title, MAX_TEXT), status: step.status })),
-      }));
+        steps: (task.plan ?? []).slice(0, MAX_STEPS).map(step => ({ id: clip(step.id, 80), title: clip(step.title, MAX_TEXT), status: step.status === "running" && !["läuft", "Worker aktiv"].includes(live ?? "")
+          ? live === "wartet" || live?.startsWith("angehalten") ? "waiting" as const : "open" as const : step.status })),
+      }); });
     },
   };
 }
@@ -31,6 +34,6 @@ function orderState(state: string | undefined): Pick<OrderView, "runtime" | "act
   if (!state) return {};
   const runtime = clip(state.replace(/\s+–\s+\/orders start$/, ""), 80);
   const actions: Array<"start" | "stop"> = state === "gestoppt" || state.startsWith("angehalten") ? ["start"]
-    : state === "läuft" || state === "eingereiht" || state === "aktiv" || state === "wartet" || state === "Worker aktiv" ? ["stop"] : [];
+    : state === "läuft" || state === "eingereiht" || state === "aktiv" || state === "wartet" || state === "Worker aktiv" || state === "Prüfung ausstehend" ? ["stop"] : [];
   return { runtime, actions };
 }

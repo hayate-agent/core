@@ -21,7 +21,8 @@ for (const state of ["completed", "stopped"] as const) {
         assert.ok(data.context.resolved.ingress.some((t: { id: string; state: string }) => t.id === "old" && t.state === state));
         assert.ok(data.context.resolved.ingress.some((m: { text: string }) => m.text === request));
         assert.match(prompt, /NOT additional authorization/);
-        return JSON.stringify({ state: "continue", next: "Test the remaining architecture contract within the fresh request" });
+        return JSON.stringify({ state: "continue", next: "Test the remaining architecture contract within the fresh request",
+          acceptance: { contractVersion: input.doneContract!.version, criterionId: 'K0', observed: 'Child PR finished', missing: 'Remaining architecture contract test' } });
       } }, input, "step finished", { task: input.completionAnchor.task }, new AbortController().signal,
       undefined, Date.now, completionPrompt);
     } });

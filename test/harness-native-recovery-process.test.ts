@@ -1,4 +1,5 @@
 import test from "node:test";
+import { heavy } from "./heavy.js";
 import assert from "node:assert/strict";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
@@ -52,7 +53,7 @@ async function run(home: string, phase: string) {
   const result = stdout.split("\n").find(line => line.startsWith("RESULT "));
   return result ? JSON.parse(result.slice(7)) : undefined;
 }
-test("failed binding checkpoint never reaches inference or tool execution", { timeout: 30000 }, async t => {
+test("failed binding checkpoint never reaches inference or tool execution", heavy({ timeout: 30000 }), async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "harness-checkpoint-failure-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   await run(home, "checkpoint-failure");
@@ -65,7 +66,7 @@ const fixtureHome = async (t: { after(fn: () => unknown): void }) => {
   t.after(() => rm(home, { recursive: true, force: true }));
   return home;
 };
-test("native harness restart: verified binding continues the same turn without repeating the effect", { timeout: 70000 }, async t => {
+test("native harness restart: verified binding continues the same turn without repeating the effect", heavy({ timeout: 70000 }), async t => {
   const home = await fixtureHome(t);
   await run(home, "crash");
   assert.equal(await readFile(path.join(home, "inference"), "utf8"), "called\n");
@@ -92,7 +93,7 @@ test("native harness restart: verified binding continues the same turn without r
   assert.equal(await readFile(path.join(home, "before-turn"), "utf8"), "crash\n");
   assert.equal(await readFile(path.join(home, "recovery-admission"), "utf8"), "match\n");
 });
-test("native harness restart: a loaded disk extension run-start hook is gated during continuation", { timeout: 70000 }, async t => {
+test("native harness restart: a loaded disk extension run-start hook is gated during continuation", heavy({ timeout: 70000 }), async t => {
   const home = await fixtureHome(t);
   await run(home, "crash");
   // A disk extension that would run (with its own effect) on every SDK run start.
@@ -115,7 +116,7 @@ test("native harness restart: a loaded disk extension run-start hook is gated du
   assert.equal(await readFile(path.join(home, "before-turn"), "utf8"), "crash\n");
   assert.equal(await readFile(path.join(home, "tool-call-hook"), "utf8"), "guard\n");
 });
-for (const phase of ["mismatch", "open-failure"]) test(`native harness restart: ${phase} holds without replay`, { timeout: 70000 }, async t => {
+for (const phase of ["mismatch", "open-failure"]) test(`native harness restart: ${phase} holds without replay`, heavy({ timeout: 70000 }), async t => {
   const home = await fixtureHome(t);
   await run(home, "crash");
   const result = await run(home, phase);
