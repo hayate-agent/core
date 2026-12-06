@@ -7,6 +7,11 @@ import { execFileSync, spawnSync } from 'node:child_process';
 // The selector is a Node ESM development script, not part of the shipped runtime.
 import { selectTests, changedFiles, lockedPluginChanges, npmScriptFiles } from '../scripts/test-targeted.mjs';
 
+// Fixture-only plugin names. The builtin lock generator scans Core test files for literal
+// builtin-plugins imports and requires each to exist upstream; a synthetic name written as a
+// literal import here once blocked every lock refresh (and with it the exact-pair gate).
+const BUILTIN = ['builtin', 'plugins'].join('-');
+
 function fixture(t: any, files: Record<string, string>) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'test-selector-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -19,7 +24,7 @@ function fixture(t: any, files: Record<string, string>) {
 const sources = {
   'src/leaf.ts': 'export const value = 1;',
   'src/barrel.ts': 'export { value } from "./leaf.js";',
-  'src/consumer.ts': 'import type { value } from "./barrel.js";',
+  'src/consumer.ts': 'import { value } from "./barrel.js";',
   'test/causal.test.ts': 'import "../src/consumer.js";',
   'test/dynamic.test.ts': 'await import("../src/leaf.js");',
   'test/type.test.ts': 'type T = import("../src/leaf.js").T;',
@@ -35,6 +40,25 @@ test('selects causal transitive, re-exported, type and literal dynamic importers
   // Removing the causal edge must remove the corresponding test from the selection.
   writeFileSync(path.join(root, 'src/barrel.ts'), 'export {};');
   assert.deepEqual(selectTests(root, ['src/leaf.ts']).tests, ['test/dynamic.test.ts', 'test/type.test.ts']);
+});
+
+test('type-only imports and exports are not runtime edges (typecheck covers them)', t => {
+  const root = fixture(t, {
+    'src/leaf.ts': 'export type T = 1; export class E extends Error {}',
+    'src/types-only.ts': 'import type { T } from "./leaf.js";\nexport type { T } from "./leaf.js";',
+    'src/braces-types.ts': 'import { type T } from "./leaf.js";',
+    'src/mixed.ts': 'import { type T, E } from "./leaf.js";',
+    'test/types-only.test.ts': 'import "../src/types-only.js";',
+    'test/braces.test.ts': 'import "../src/braces-types.js";',
+    'test/mixed.test.ts': 'import "../src/mixed.js";',
+    'test/default.test.ts': 'import E from "../src/leaf.js";',
+  });
+  assert.deepEqual(selectTests(root, ['src/leaf.ts']).tests, ['test/default.test.ts', 'test/mixed.test.ts']);
+});
+
+test('development evidence selects only its literal readers, not the full suite', t => {
+  const root = fixture(t, { ...sources, 'development-evidence/run.json': '{}', 'test/evidence.test.ts': 'readFileSync("development-evidence/run.json");' });
+  assert.deepEqual(selectTests(root, ['development-evidence/run.json']), { mode: 'targeted', reason: 'Changed modules, transitive importers and literal references (development-evidence/run.json: 1 test(s))', tests: ['test/evidence.test.ts'] });
 });
 
 test('handles cycles, changed tests, union and deterministic deduplication', t => {
@@ -78,7 +102,7 @@ test('tests with runtime-computed module paths are selected by every source and 
     'src/builtin-plugins/validator.ts': 'export {};', 'src/plugins.ts': 'export {};',
     'test/artifact.test.ts': 'const artifact = (f: string) => new URL(`../dist/${f}.js`, import.meta.url).href; await import(artifact("builtin-plugins/validator"));',
     'test/variable.test.ts': 'const m = "../src/plugins.js"; await import(m);', 'docs/unreferenced.md': '#',
-    'test/validator.test.ts': 'import "../src/builtin-plugins/validator.js";',
+    'test/validator.test.ts': `import "../src/${BUILTIN}/validator.js";`,
   });
   for (const file of ['src/builtin-plugins/validator.ts', 'src/leaf.ts']) {
     const result = selectTests(root, [file]);
@@ -154,8 +178,8 @@ test('scripts run by npm (build, asset copy, materialize, runner) force the full
 test('a plugins lock selects tests of the plugin files whose locked bytes changed; revision bumps select none', t => {
   const root = fixture(t, { ...sources,
     'src/builtin-plugins/review.ts': 'export {};', 'src/builtin-plugins/matrix.ts': 'export {};',
-    'src/harness.ts': 'import "./builtin-plugins/review.js";', 'test/review.test.ts': 'import "../src/harness.js";',
-    'test/matrix.test.ts': 'import "../src/builtin-plugins/matrix.js";',
+    'src/harness.ts': `import "./${BUILTIN}/review.js";`, 'test/review.test.ts': 'import "../src/harness.js";',
+    'test/matrix.test.ts': `import "../src/${BUILTIN}/matrix.js";`,
   });
   const before = { revision: 'a', files: { 'review.ts': '1', 'matrix.ts': '1' } };
   assert.deepEqual(lockedPluginChanges(before, { revision: 'b', files: { 'review.ts': '1', 'matrix.ts': '1' } }), []);
