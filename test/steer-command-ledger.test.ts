@@ -9,14 +9,15 @@ import { Harness } from "../src/harness.js";
 import { FakeRuntime, MemoryChannel, msg, ROOM } from "./fakes.js";
 
 async function fixture(t: import("node:test").TestContext, fail = false, topicLabeler?: () => Promise<string[]>) {
-  const home = await mkdtemp(path.join(os.tmpdir(), "steer-cmd-")); t.after(() => rm(home, { recursive: true, force: true }));
+  const home = await mkdtemp(path.join(os.tmpdir(), "steer-cmd-"));
   const store = new ExecutionStore(path.join(home, "executions.json"), { now: () => Date.now() }); await store.load();
   const release = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
   const seen: string[] = [];
   const runtime = new FakeRuntime(async text => { seen.push(text); if (/Resume/.test(text)) { entered.resolve(); await release.promise; if (fail) throw Error("503 no healthy upstream"); } return "ok"; });
   const h = new Harness({ runtime, executionStore: store, taskLifecycle: { enabled: true }, busyMode: "queue", log: () => {}, topicLabeler,
     completionCheck: async () => ({ state: "waiting", reason: "x" }) });
-  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {};
+  t.after(async () => { await h.stop(0); await rm(home, { recursive: true, force: true, maxRetries: 5 }); });
   installCommands({ harness: h, approvals: { mode: "off", tools: [] }, skills: () => [], reloadSkills: async () => {},
     personality: { current: undefined, available: async () => [], set: async () => {} }, admins: [], agent: "a", restart: async () => {} } as CommandContext);
   // An older, already answered order whose admitted continuation is running.
