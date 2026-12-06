@@ -2,6 +2,7 @@ import { mcpLanguageInstructions, type LanguagePolicy } from "../language.js";
 import { retainedSessionFile } from "./retained-session-file.js";
 import { isModelRefusal, ModelRefusalError } from "../model-refusal.js";
 import { createBoundedReadTool } from "./bounded-read.js";
+import { createBoundedBashTool } from "./bounded-bash.js";
 import { boundedReadDetails, isBoundedReadResult } from "../bounded-read-result.js";
 import { checkpointNativeSession } from "./native-session-checkpoint.js";
 import { HANDOVER_SEED_BYTES } from "../recovery-evidence.js";
@@ -1115,6 +1116,7 @@ export class PiRuntime implements AgentRuntime {
           name: "hayate-agent-plugin-tools",
           factory: (pi) => {
             pi.registerTool(createBoundedReadTool(cwd));
+            pi.registerTool(createBoundedBashTool(cwd));
             for (const tool of boundTools) {
               pi.registerTool({
                 name: tool.name, label: tool.name,

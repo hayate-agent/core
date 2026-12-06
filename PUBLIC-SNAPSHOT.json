@@ -1,5 +1,5 @@
 {
-  "contentDigest": "43da82a26efd5993373d670dad0b92d5a55b9a11c5932cb17541ece7ed0a01f6",
+  "contentDigest": "335a16f555a6a3abb91b0b5a8d52d12aa54e32c77d225c76183e18ff7168cd26",
   "files": [
     {
       "mode": "100644",
@@ -334,7 +334,7 @@
     {
       "mode": "100644",
       "path": "docs/native-lifecycle.md",
-      "sha256": "f582352a93f88fb82e14f0261025e28a47bf08202ebf090077eaf3b8e80aa2c1"
+      "sha256": "f029ac968ea3a0d54fd5071cecd29fccd2192285ef21977f3cd0290ad76c9c50"
     },
     {
       "mode": "100644",
@@ -769,7 +769,7 @@
     {
       "mode": "100644",
       "path": "src/cli.ts",
-      "sha256": "4fcbc3b5febbd19df8f53af96411be95b67f289f6c8c4127003a57f1a0bb36ce"
+      "sha256": "d838ec3e107335d657cbbc8452457843597d61f47d4f5c9fa86f262ab0bdd025"
     },
     {
       "mode": "100644",
@@ -784,12 +784,12 @@
     {
       "mode": "100644",
       "path": "src/completion-budget.ts",
-      "sha256": "f0ac11549aed71a89c7035e61b7253d972c9d4d923a04c3f158c165ce85477ca"
+      "sha256": "8c2165046807150f33cf8a9abc45b44d1f81ffc0fa9a5345b5b0539d6178e010"
     },
     {
       "mode": "100644",
       "path": "src/completion-check.ts",
-      "sha256": "7574e82c70a0f529244462de54c67cf0a98f17e17ebd51baec7d84c5bfedc12b"
+      "sha256": "adda3bac1c95a9e23a8e7b09baf87cc78db00b73687a5cdd3f14bf603f361dd7"
     },
     {
       "mode": "100644",
@@ -929,12 +929,12 @@
     {
       "mode": "100644",
       "path": "src/dispatcher-sequential.ts",
-      "sha256": "343fcdd9dfdbb59636b49891c0b75f06b96130903214c54b28a5f288eefccd60"
+      "sha256": "c7438268dec935f05765729f50131d6944a5c34cefef5b35acef2132e0f39626"
     },
     {
       "mode": "100644",
       "path": "src/dispatcher-step-prompt.ts",
-      "sha256": "149b4c53f889f2e65a400704867be741780962756fede6279ec029056677b382"
+      "sha256": "7d7192953f999afbc15e71e283c6512860d5a27ec23e92dcd01a75b740cd7073"
     },
     {
       "mode": "100644",
@@ -1009,7 +1009,7 @@
     {
       "mode": "100644",
       "path": "src/harness.ts",
-      "sha256": "a820f3a7d02a85cfd28d1adff6593ec497979cda2adfc01ca5e8538e4c43a02a"
+      "sha256": "4e62ed449e61862bf285565a488d71e32873c479dc8bd926d424bb5c1dbdd156"
     },
     {
       "mode": "100644",
@@ -1354,7 +1354,7 @@
     {
       "mode": "100644",
       "path": "src/repetition-budget.ts",
-      "sha256": "a8a723df92e794ee3c32dafb49203df3d7b28e902879735bb80deb731cf6505c"
+      "sha256": "2819149d9704ba74fd8bf31dd9889a46a4318c98de8bfc33213ca7285ce267bf"
     },
     {
       "mode": "100644",
@@ -1408,6 +1408,11 @@
     },
     {
       "mode": "100644",
+      "path": "src/runtime/bounded-bash.ts",
+      "sha256": "1b7b13b5db17553b94658bc93d1cabca547d8cf74e5d2888d03860edb7dbc62f"
+    },
+    {
+      "mode": "100644",
       "path": "src/runtime/bounded-read.ts",
       "sha256": "a068b17426533361be23052a1387cb8535a4ef3a4de9991d63203bfb0fdefc29"
     },
@@ -1424,7 +1429,7 @@
     {
       "mode": "100644",
       "path": "src/runtime/pi.ts",
-      "sha256": "b804faeae661483f1b51df37cb6048ec424439ff8dd0909224f4be6a8b95e885"
+      "sha256": "04e6fd754bfdb6a58968c3f5469aa185061999c0e8ff678d8fa789237c0e0a3c"
     },
     {
       "mode": "100644",
@@ -1928,6 +1933,11 @@
     },
     {
       "mode": "100644",
+      "path": "test/bounded-bash.test.ts",
+      "sha256": "ac8da5c92af71da89b0609a826c80e5ca59d779e01aabd1da8accbfcb344f718"
+    },
+    {
+      "mode": "100644",
       "path": "test/bounded-read-runtime.test.ts",
       "sha256": "2c6d1cf02174602c7c7df5ae2d21a2d21c509c133f4c51f1bb3ace4419d84ce3"
     },
@@ -2089,7 +2099,7 @@
     {
       "mode": "100644",
       "path": "test/completion-budget.test.ts",
-      "sha256": "18b1b3fdd3e9ba12392d1130703967667a4a869f4f03cb32249cf823f473bab1"
+      "sha256": "c3b9236481bec91fde9aaf836d4f7ce8430eb57200fb3aaeb71258e1b80e3d5c"
     },
     {
       "mode": "100644",
@@ -2549,7 +2559,7 @@
     {
       "mode": "100644",
       "path": "test/dispatcher-sequential.test.ts",
-      "sha256": "b36fa5b2bbcbd3d4c9f2caff93f31e0ac406aec7e9b749be2b5346f87f8343d3"
+      "sha256": "c18f6219dde6a7f2d5a858b252ac653da6bb1a1dfb00bc4073cc667661434241"
     },
     {
       "mode": "100644",
@@ -2920,6 +2930,11 @@
       "mode": "100644",
       "path": "test/host-reconciliation-claim-transition.test.ts",
       "sha256": "72da29ade449857ae919b91b6ad540bf9e656e0e1564d9304548f9606f2bddea"
+    },
+    {
+      "mode": "100644",
+      "path": "test/host-result-progress-renewal.test.ts",
+      "sha256": "59f3ce37bd264b7957584021410113933ed564e52f386de1f12ba8646fecd3dd"
     },
     {
       "mode": "100644",
@@ -3889,7 +3904,7 @@
     {
       "mode": "100644",
       "path": "test/productive-check-budget.test.ts",
-      "sha256": "f6cee5103626f1a9322a69a7736b97d5fc8da80fb57ee4c6a9bc7c40aa354947"
+      "sha256": "bd2385b3189c213ec1c90b0247d791520872e31fb4f7ef670266a9658268ffe4"
     },
     {
       "mode": "100644",
@@ -3989,12 +4004,12 @@
     {
       "mode": "100644",
       "path": "test/repetition-budget.test.ts",
-      "sha256": "b2787cb8c0ef3464f72459b0410a628c59f3071ccff59ec33f97cd671b65ec88"
+      "sha256": "db7fb99297c975cf557737510681df67300d58e0e350437c9881b8e627545f2b"
     },
     {
       "mode": "100644",
       "path": "test/repetition-evidence.test.ts",
-      "sha256": "d3d7686d6ad9b7de2c7dbd6c9f11f2ac680f4291ac17aa684a3913c1affb1f92"
+      "sha256": "57d552eeccece7bf5c96ad7f22d1f88adc1d67d0cb136e9ab2700f5abb7c4e68"
     },
     {
       "mode": "100644",
@@ -4754,7 +4769,7 @@
     {
       "mode": "100644",
       "path": "test/typesafe-confidence-crosscheck.test.ts",
-      "sha256": "03ac2d18753ab8ae03e42a3adb25819548fbbe18e1537ede8898e7a526d25969"
+      "sha256": "f65c99a0d75758aad7706ac7041601cf822b0f03a495db6e3ccde3908f54804d"
     },
     {
       "mode": "100644",
@@ -5230,5 +5245,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "c219b958de7608aa3209677ee56d6281b933f487",
   "schema": 1,
-  "sourceSHA": "37d141b8a744074ea40f2127dfac2e2646ac7b2f"
+  "sourceSHA": "1e198c69a9e5149dedaf0d3f12e0e77b079d245e"
 }

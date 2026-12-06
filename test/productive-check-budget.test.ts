@@ -5,7 +5,7 @@ import { FakeRuntime, MemoryChannel, msg } from './fakes.js';
 import { assessCompletion } from './completion-default.js';
 import { accountRepetition, repetitions } from '../src/repetition-budget.js';
 
-test('milestone replay after restore, malformed assessment and full history fail closed', () => {
+test('milestone replay and malformed assessment fail closed; full history rolls forward', () => {
   const task = { depth: 0 };
   accountRepetition(task, undefined, undefined, { advanced: true, fingerprint: 'verified requirement' });
   const restored = JSON.parse(JSON.stringify(task));
@@ -15,7 +15,7 @@ test('milestone replay after restore, malformed assessment and full history fail
   assert.equal(repetitions(restored), 2);
   restored.repetition.evidence = Array.from({ length: 256 }, (_, i) => `seen-${i}`);
   accountRepetition(restored, undefined, undefined, { advanced: true, fingerprint: 'fresh' });
-  assert.equal(repetitions(restored), 3); assert.equal(restored.repetition.evidence.length, 256);
+  assert.equal(repetitions(restored), 0); assert.equal(restored.repetition.evidence.length, 256);
 });
 
 for (const progress of [null, { advanced: 'yes', fingerprint: 'milestone' }, { advanced: true, fingerprint: '\\ninvalid' }])

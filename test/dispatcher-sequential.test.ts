@@ -2056,6 +2056,30 @@ test("cross-agent: a long step whose turns keep producing new results continues 
   assert.match(env.calls.worker[0]!.prompt, /STEP-STATUS: progress: <remaining work>/, "workers can report unfinished progress");
 });
 
+test("verified milestones permit more than twelve corrections of the same step", async t => {
+  let turns = 0;
+  const env = await setup(t, {
+    plan: steps(["reconcile 40 distinct accepted outcomes", "simple"]),
+    toolEvents: () => [{ name: "bash", detail: "inspect outcome", result: `accepted outcome ${turns}` }],
+    worker: () => ++turns < 40 ? "more outcomes remain\nSTEP-STATUS: progress: continue" : "all verified\nSTEP-STATUS: complete",
+    verdict: () => turns < 40 ? JSON.stringify({ state: "continue", next: "Reconcile the next remaining outcome",
+      progress: { advanced: true, fingerprint: `accepted outcome ${turns}` } }) : '{"state":"completed"}',
+  });
+  const task = await env.run("Reconcile all 40 outcomes");
+  assert.equal(task.status, "completed");
+  assert.equal(turns, 40);
+});
+
+test("repeated milestone claims cannot bypass no-tool stagnation", async t => {
+  const env = await setup(t, {
+    worker: () => "unchanged analysis\nSTEP-STATUS: progress: continue",
+    verdict: () => '{"state":"continue","next":"Finish analysis","progress":{"advanced":true,"fingerprint":"same outcome"}}',
+  });
+  const task = await env.run("Analyze scoped evidence");
+  assert.equal(task.diagnosticCode, "assessment-stalled");
+  assert.ok(env.calls.worker.length <= 5);
+});
+
 test("changing test durations cannot buy hundreds of correction rounds in one admission", async t => {
   let turns = 0;
   const env = await setup(t, {
