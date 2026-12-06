@@ -41,7 +41,9 @@ for (const restart of [false, true]) test(`completed host result is reconciled w
   const input = { id: "receipt", executionTurnId: "receipt-turn", source: "host" as const,
     sessionKey: "mem:room1", text: "UI implementation retained", hostEvent: { executionId: finished.id } };
   if (restart) {
-    // Live failures retain a started host input with its task already resolved.
+    // The durable pre-effect marker proves the restored receipt never reached
+    // hooks/inference; a missing ledger record is deliberately not replayable.
+    await store.beginTurn(input.executionTurnId, input.sessionKey, undefined, dependency.taskId, true);
     h.restorePending([{ ...input, taskId: dependency.taskId, started: true }]); h.releaseRestored();
   } else await h.accept(input);
   await h.waitForSessionIdle("mem:room1");

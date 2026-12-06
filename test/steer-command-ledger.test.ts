@@ -72,14 +72,15 @@ test("/steer text is never consumed as a budget command", async t => {
   release.resolve(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 1500))]);
 });
 
-test("crash checkpoints during /steer (incl. topic labeling) keep the instruction exactly once", async t => {
+test("crash checkpoints during /steer preserve the instruction without unjournaled labeling", async t => {
   let h!: Harness; const checkpoints: Array<{ pending: string[]; seen: string[] }> = [];
   const snap = () => checkpoints.push({ pending: h.pendingInputs().map(input => input.id ?? ""), seen: h.seenIds() });
   let labeled = 0;
   const f = await fixture(t, false, async () => { labeled++; snap(); return ["x"]; }); h = f.h;
   h.onStateChange = async () => { snap(); };
   await h.accept({ ...msg("/steer Bitte jetzt den Test ausführen"), id: "w5" });
-  assert.ok(labeled > 0, "a checkpoint was taken during topic labeling");
+  assert.equal(labeled, 0, "steering does not invoke an unjournaled labeler");
+  assert.ok(f.h.sessions.get("mem:room1")!.steered?.some(item => item.text === "Bitte jetzt den Test ausführen"), "the instruction reaches the running prompt");
   assert.ok(checkpoints.some(cp => cp.pending.includes("w5")), "the steered copy was persisted");
   for (const cp of checkpoints) assert.equal(cp.seen.includes("w5"), cp.pending.includes("w5"), `exactly one of copy/redelivery survives a crash: ${JSON.stringify(cp)}`);
   f.release.resolve(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 1500))]);

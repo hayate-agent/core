@@ -2,6 +2,7 @@ import { classifyComplexity, resolveModelRole, resolveWorkerPin, type ModelRoles
 import { taskContextLabel } from "./builtin-plugins/execution-metadata.js";
 import { TurnActivity } from "./activity.js";
 import { labelOutput } from "./hashtags.js";
+import type { TurnEvent } from "./types.js";
 import { ExecutionWorkerFailure, executionTarget, ownsWorkerSession, type Execution, type ExecutionEvent } from "./execution.js";
 import { ToolGuardError } from "./tool-guard-error.js";
 import { childDeniedTools } from "./child-tools.js";
@@ -22,14 +23,14 @@ const activityAnchor = (task: Execution) => task.dependency?.anchor && { id: tas
  * declared replay-safe. Optional trusted policy may require operator resolution. */
 export class DispatcherRuntime {
   private reportOnly = new Set<string>();
-  private pending = new Map<string, { resolve(value: string): void; reject(error: Error): void }>();
+  private pending = new Map<string, { resolve(value: string): void; reject(error: Error): void; progress(event?: TurnEvent): void }>();
   /** Host-observed selection/tool count of the current worker turn, keyed by task:token. */
   private turns = new Map<string, { observed?: ModelPair; tools: number; evidence: Array<{ name: string; error: boolean; call?: string; result?: string; callId?: string }> }>();
   /** Host-owned operator swarm policy; set once by the CLI, never by workers. */
   swarmPolicy?: () => import("./dispatcher-config.js").DispatcherSwarmConfig | undefined;
   swarmEligible?: (task: Readonly<Execution>) => boolean;
   swarmWorkspace?: (task: Readonly<Execution>) => string | undefined;
-  constructor(private readonly harness: Harness, private readonly store: ExecutionStore, private readonly rules?: DispatchModelRule[] | (() => Promise<DispatchModelRule[] | undefined>), private readonly roleSettings?: () => { config?: ModelRoles; defaults: ModelPair; review?: ModelPair }, private readonly validators?: ValidatorRegistry, private readonly runtimeProvenance?: () => import("./dispatcher-sequential.js").WorkerRuntimeProvenance) {}
+  constructor(private readonly harness: Harness, private readonly store: ExecutionStore, private readonly rules?: DispatchModelRule[] | (() => Promise<DispatchModelRule[] | undefined>), private readonly roleSettings?: () => { config?: ModelRoles; defaults: ModelPair; review?: ModelPair }, private readonly validators?: ValidatorRegistry, private readonly runtimeProvenance?: () => import("./dispatcher-sequential.js").WorkerRuntimeProvenance, private readonly stallTimeoutMs = 30 * 60_000) {}
   eventText(event: ExecutionEvent): string {
     const task = this.store.list(event.parent).find(item => item.id === event.executionId);
     const question = event.type === "question" ? /^Question ([a-f0-9-]{36}): ([\s\S]*)$/.exec(event.text) : null;
@@ -270,19 +271,67 @@ export class DispatcherRuntime {
     const result = new Promise<string>((yes, no) => { resolve = yes; reject = no; });
     // Attach immediately so cancellation during accept cannot be unhandled.
     void result.catch(() => {});
-    this.pending.set(key, { resolve, reject });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let diagnosticTimer: ReturnType<typeof setTimeout> | undefined;
+    let cancellationTimer: ReturnType<typeof setTimeout> | undefined;
+    let diagnostics = Promise.resolve();
+    const diagnose = (message: string) => {
+      diagnostics = diagnostics.then(() => context.workerDiagnostic?.(message)).catch(error => {
+        console.error("Dispatcher worker diagnostic could not be persisted:", error);
+      });
+    };
+    let stalled = false;
+    // Scoped to this turn, not the validator's bounded evidence history. Match IDs
+    // when available; fall back to name for starts or ends without an ID.
+    const activeTools: Array<{ name: string; callId?: string }> = [];
+    const progress = (event?: TurnEvent) => {
+      if (event?.type === "tool") {
+        if (event.phase === "start") activeTools.push({ name: event.name, callId: event.callId });
+        else {
+          let index = event.callId ? activeTools.findIndex(tool => tool.callId === event.callId) : -1;
+          if (index < 0) index = activeTools.findIndex(tool => tool.name === event.name && (!event.callId || !tool.callId));
+          if (index >= 0) activeTools.splice(index, 1);
+        }
+      }
+      if (timer) clearTimeout(timer);
+      if (diagnosticTimer) clearTimeout(diagnosticTimer);
+      if (this.stallTimeoutMs > 0 && !stopping && activeTools.length > 0) {
+        diagnosticTimer = setTimeout(() => {
+          diagnose("Suspected worker inactivity: open tools have produced no observable progress; this does not prove a stall. The existing owner remains active.");
+        }, this.stallTimeoutMs);
+        diagnosticTimer.unref?.();
+      }
+      if (this.stallTimeoutMs > 0 && !stalled && activeTools.length === 0) {
+        timer = setTimeout(() => {
+          stalled = true;
+          diagnose("Worker inactivity detected: no observable progress; the existing owner remains active while cancellation settles.");
+          abort();
+        }, this.stallTimeoutMs);
+        timer.unref?.();
+      }
+    };
+    this.pending.set(key, { resolve, reject, progress });
     let stopping: Promise<void> | undefined;
     const abort = () => {
+      if (diagnosticTimer) clearTimeout(diagnosticTimer);
+      if (!stopping && this.stallTimeoutMs > 0) {
+        cancellationTimer = setTimeout(() => {
+          diagnose("Worker cancellation has not settled; the existing owner remains active and no replacement has been started.");
+        }, this.stallTimeoutMs);
+        cancellationTimer.unref?.();
+      }
       stopping ??= (async () => {
         try { await this.harness.stopConversation(sessionKey); }
         finally {
           await this.harness.waitForSessionIdle(sessionKey);
+          if (cancellationTimer) clearTimeout(cancellationTimer);
           reject(Error("Dispatcher worker interrupted"));
         }
       })();
       void stopping.catch(() => {});
     };
     context.signal.addEventListener("abort", abort, { once: true });
+    progress();
     try {
       if (context.signal.aborted) throw Error("Dispatcher worker interrupted");
       await this.harness.accept({
@@ -296,15 +345,21 @@ export class DispatcherRuntime {
       // slot until cancellation and the worker pump have both settled.
       await stopping?.catch(() => {});
       if (context.signal.aborted) await this.harness.waitForSessionIdle(sessionKey);
+      if (timer) clearTimeout(timer);
+      if (diagnosticTimer) clearTimeout(diagnosticTimer);
+      if (cancellationTimer) clearTimeout(cancellationTimer);
+      await diagnostics;
       context.signal.removeEventListener("abort", abort);
       this.pending.delete(key);
       this.reportOnly.delete(sessionKey);
+      if (stalled && !context.signal.aborted) throw Error("Dispatcher worker stalled without observable progress");
     }
   }
   readonly channel: Channel = {
     name: "dispatch", start: async () => {}, stop: async () => {},
     turnEvent: (to, event, input) => {
       if (input?.sessionKey !== `dispatch:${to.target}`) return;
+      this.pending.get(to.target)?.progress(event);
       const turn = this.turns.get(to.target);
       if (turn && event.type === "tool" && event.phase === "start") {
         turn.tools++;

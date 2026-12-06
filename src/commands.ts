@@ -501,6 +501,8 @@ export const COMMANDS: Command[] = [
     help: "Show installed versions, model and gateway configuration, session and operating settings",
     run: async (_a, input, ctx) => {
       const st = (await ctx.harness.sessionFor(input.sessionKey)).status();
+      const observation = ctx.harness.observeSession(input.sessionKey);
+      const inactivity = observation?.inactivityDiagnostic;
       return [
         `agent: ${ctx.agent} · runtime: ${ctx.harness.runtime.name}`,
         formatSoftwareVersions(readSoftwareVersions(BUILD_INFO, undefined, ctx.harness.channels.has("webui")), resolveLanguage(ctx.language?.get(), { kind: "system" })),
@@ -511,6 +513,10 @@ export const COMMANDS: Command[] = [
           return { ...safe(config), overrides: Object.fromEntries(Object.entries(config?.overrides ?? {}).map(([name, value]) => [name, safe(value)])) };
         })())}`,
         `session: ${st.sessionId}${st.busy ? " (busy)" : ""}`,
+        ...(observation?.topicLabelingUnknown
+          ? [`topic labeling: ${observation.topicLabelingUnknown} input(s) in flight or held with unknown outcome; not retried automatically`] : []),
+        ...(inactivity
+          ? [`last suspected inactivity: ${new Date(inactivity.observedAt).toISOString()} (silence is not proof; turn may have since settled)`] : []),
         `model: ${st.model ?? "default"} · reasoning: ${st.thinking ?? "default"}`,
         `messages: ${st.messages ?? "?"} · tokens in/out: ${st.tokens?.input ?? "?"}/${st.tokens?.output ?? "?"}`,
         `context: ${st.contextPercent !== undefined ? `${Math.round(st.contextPercent)}%` : "?"}`,
