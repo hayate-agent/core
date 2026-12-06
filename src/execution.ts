@@ -11,6 +11,43 @@ import { TaskBookStorage } from "./task-book-storage.js";
 import { recoveryBlock, type RecoveryStrategy, type ExecutionRecoveryPolicy } from "./execution-recovery.js";
 import { message, resolveLanguage } from "./language.js";
 import { swarmRevisionRef } from "./dispatcher-swarm.js";
+import { snapshotToolResult } from "./runtime/tool-result-recovery.js";
+
+// Reject JSON's lossy coercions rather than persisting arguments different from those dispatched.
+function exactToolInput(value: unknown): unknown {
+  const visiting = new Set<object>();
+  const validate = (v: unknown): void => {
+    if (v === null || typeof v === "string" || typeof v === "boolean") return;
+    if (typeof v === "number" && Number.isFinite(v) && !Object.is(v, -0)) return;
+    if (typeof v !== "object" || v === null || visiting.has(v)) throw Error("Non-serializable tool input");
+    const array = Array.isArray(v);
+    if (!array && Object.getPrototypeOf(v) !== Object.prototype && Object.getPrototypeOf(v) !== null) throw Error("Non-serializable tool input");
+    const keys = Reflect.ownKeys(v);
+    if (array && (Object.getPrototypeOf(v) !== Array.prototype || keys.length !== v.length + 1)) throw Error("Non-serializable tool input");
+    visiting.add(v);
+    for (const key of keys) {
+      if (array && key === "length") continue;
+      if (typeof key !== "string" || (array && (!/^(0|[1-9][0-9]*)$/.test(key) || Number(key) >= v.length))) throw Error("Non-serializable tool input");
+      const descriptor = Object.getOwnPropertyDescriptor(v, key)!;
+      if (!descriptor.enumerable || !("value" in descriptor)) throw Error("Non-serializable tool input");
+      validate(descriptor.value);
+    }
+    visiting.delete(v);
+  };
+  validate(value);
+  return JSON.parse(JSON.stringify(value));
+}
+
+/** A call still pending when its owner can no longer persist a result (turn settled, or a
+ * previous process) never reaches a durable result. Its effect is not provable either way:
+ * retain the call and its exact input as unknown evidence. Nothing is replayed or deleted. */
+function abandonPendingCalls(turn: DurableTurn): void {
+  for (const call of turn.toolEvidence?.calls ?? []) {
+    if (call.state !== "pending") continue;
+    call.state = "unknown";
+    delete call.awaitingDispatch;
+  }
+}
 
 /** Exact host state fence for evidence-backed parent continuation. */
 export function executionRecoveryHash(task: Readonly<Execution>): string {
@@ -184,7 +221,13 @@ export interface TurnSettlement {
   goal?: import("./harness.js").Goal;
   consumed: string[];
 }
-export interface DurableTurn { id: string; sessionKey: string; state: "running" | "settled"; stopped?: boolean; settlement?: TurnSettlement; scheduledOccurrence?: { taskId: string; ref: TaskRef }; takeoverTaskId?: string; takeoverExecutionIds?: string[] }
+export interface DurableTurn { id: string; sessionKey: string; state: "running" | "settled"; stopped?: boolean; runRejectedAt?: number;
+  /** Durable phase marker: set only when the record is created, cleared (write-ahead) before
+   * the first hook, channel effect or prompt of the turn. While set, no effect has started. */
+  preEffect?: true;
+  /** Durable count of retries admitted on preEffect evidence alone. */
+  orderRef?: TaskRef;
+  preEffectRetries?: number; toolEvidence?: { coverage: "unknown"; calls: Array<{ id: string; name: string; state: "pending" | "settled" | "unknown"; input?: unknown; awaitingDispatch?: string; parentToolCallId?: string; nestedFinished?: true; result?: { content: unknown; isError: boolean } }> };  settlement?: TurnSettlement; scheduledOccurrence?: { taskId: string; ref: TaskRef }; takeoverTaskId?: string; takeoverExecutionIds?: string[] }
 export type WaitAuthorityDenialReason = "ownership" | "cancelled" | "deadline" | "missing-task" | "stopped-task" | "sequence";
 export interface WaitAuthorityDenialReceipt {
   reason: WaitAuthorityDenialReason;
@@ -203,6 +246,7 @@ interface Ledger { version: 1; executions: Execution[]; events: ExecutionEvent[]
  * the same commit. No timers, model calls, or plugin code run inside transactions. */
 export class ExecutionStore {
   private data: Ledger = { version: 1, executions: [], events: [] };
+  private readonly dispatchEpoch = randomUUID();
   private queue: Promise<unknown> = Promise.resolve();
   private loaded = false;
   private seqFloor = 0;
@@ -369,6 +413,19 @@ export class ExecutionStore {
           if (!turn || typeof turn.id !== "string" || !turn.id || turnIds.has(turn.id) ||
               typeof turn.sessionKey !== "string" || !turn.sessionKey || !["running", "settled"].includes(turn.state)) throw Error("Invalid durable turn");
           if (turn.stopped !== undefined && typeof turn.stopped !== "boolean") throw Error("Invalid turn stop marker");
+          if (turn.runRejectedAt !== undefined && (!Number.isFinite(turn.runRejectedAt) || turn.runRejectedAt < 0)) throw Error("Invalid turn rejection marker");
+          if (turn.preEffect !== undefined && turn.preEffect !== true) throw Error("Invalid turn pre-effect marker");
+          if (turn.preEffectRetries !== undefined && (!Number.isSafeInteger(turn.preEffectRetries) || turn.preEffectRetries < 0)) throw Error("Invalid turn retry count");
+          if (turn.toolEvidence !== undefined && (turn.toolEvidence.coverage !== "unknown" || !Array.isArray(turn.toolEvidence.calls) || turn.toolEvidence.calls.length > 10000 || turn.toolEvidence.calls.some(call => !call || typeof call.id !== "string" || !call.id || typeof call.name !== "string" || !call.name || !["pending", "settled", "unknown"].includes(call.state)) || new Set(turn.toolEvidence.calls.map(call => call.id)).size !== turn.toolEvidence.calls.length)) throw Error("Invalid turn tool evidence");
+          for (const call of turn.toolEvidence?.calls ?? []) {
+            if (call.parentToolCallId !== undefined && (typeof call.parentToolCallId !== "string" || !call.parentToolCallId || call.parentToolCallId === call.id)) throw Error("Invalid nested tool parent");
+            if (call.nestedFinished !== undefined && (call.nestedFinished !== true || !call.parentToolCallId)) throw Error("Invalid nested tool completion");
+            if (call.result !== undefined) {
+              if (!call.result || typeof call.result !== "object" || typeof call.result.isError !== "boolean" || !Object.hasOwn(call.result, "content") || !Object.hasOwn(call, "input") || call.state !== "settled") throw Error("Invalid tool result evidence");
+              exactToolInput(call.result.content);
+            }
+          }
+          if (turn.orderRef !== undefined && (!turn.orderRef || typeof turn.orderRef.id !== "string" || !turn.orderRef.id || !Number.isSafeInteger(turn.orderRef.generation) || turn.orderRef.generation < 1)) throw Error("Invalid turn order binding");
           if (turn.takeoverTaskId !== undefined && (typeof turn.takeoverTaskId !== "string" || !turn.takeoverTaskId)) throw Error("Invalid takeover task");
           if (turn.takeoverExecutionIds !== undefined && (!Array.isArray(turn.takeoverExecutionIds) || turn.takeoverExecutionIds.some(id => typeof id !== "string" || !id))) throw Error("Invalid takeover executions");
           turnIds.add(turn.id);
@@ -526,18 +583,25 @@ export class ExecutionStore {
       if (draft.executions.some(task => task.token && task.intent &&
           ownsWorkerSession(task, sessionKey))) return;
       const consumed = new Set([id, ...(turn.settlement?.consumed ?? [])]);
-      draft.turns = draft.turns?.filter(item => item.sessionKey !== sessionKey || !consumed.has(item.id));
+      draft.turns = draft.turns?.filter(item => item.sessionKey !== sessionKey || !consumed.has(item.id) || item.toolEvidence?.calls.some(call => call.state !== "settled"));
     });
   }
   /** Startup-only: the persisted inbox is authoritative before any pumps run.
    * Reclaims a crash after completion save but before acknowledgeTurn. */
   reconcileSettledTurns(pendingIds: ReadonlySet<string>): Promise<void> {
     return this.mutate(draft => {
-      draft.turns = draft.turns?.filter(turn => pendingIds.has(turn.id) ||
+      // No previous process can still persist a result for its dispatched calls.
+      for (const turn of draft.turns ?? []) abandonPendingCalls(turn);
+      draft.turns = draft.turns?.filter(turn => pendingIds.has(turn.id) || turn.toolEvidence?.calls.some(call => call.state !== "settled") ||
         draft.executions.some(task => task.token && task.intent && ownsWorkerSession(task, turn.sessionKey)));
     });
   }
-  beginTurn(id: string, sessionKey: string, scheduledOccurrence?: { taskId: string; ref: TaskRef }, takeoverTaskId?: string, reconcileRunningChildren = false): Promise<void> {
+  unresolvedOrderActions(orderId: string): Array<{ turnId: string; id: string; name: string; state: "pending" | "unknown" }> {
+    return (this.data.turns ?? []).filter(turn => turn.orderRef?.id === orderId && !/^(dispatch|subagent):/.test(turn.sessionKey)).flatMap(turn =>
+      (turn.toolEvidence?.calls ?? []).filter((call): call is typeof call & { state: "pending" | "unknown" } => call.state !== "settled")
+        .map(call => ({ turnId: turn.id, id: call.id, name: call.name, state: call.state })));
+  }
+  beginTurn(id: string, sessionKey: string, scheduledOccurrence?: { taskId: string; ref: TaskRef }, takeoverTaskId?: string, reconcileRunningChildren = false, orderRef?: TaskRef): Promise<void> {
     return this.mutate(draft => {
       if (typeof id !== "string" || !id || typeof sessionKey !== "string" || !sessionKey) throw Error("Invalid turn identity");
       const turns = draft.turns ??= [];
@@ -548,13 +612,20 @@ export class ExecutionStore {
       if (takeoverTaskId && !reconcileRunningChildren && draft.executions.some(task => task.parent === sessionKey && task.dependency?.taskId === takeoverTaskId && task.status === "running" &&
           (!old?.takeoverExecutionIds || old.takeoverExecutionIds.includes(task.id))))
         throw new ExecutionClaimConflict("Worker currently executing this task");
+      if (orderRef && old?.orderRef && (old.orderRef.id !== orderRef.id || old.orderRef.generation !== orderRef.generation)) throw Error("Turn order identity conflict");
       if (takeoverTaskId && old?.takeoverTaskId && old.takeoverTaskId !== takeoverTaskId) throw Error("Turn takeover identity conflict");
       // Include running children too: their current token remains valid, but a
       // yield must not make their NEXT claim race this reconciliation turn.
       const takeoverExecutionIds = takeoverTaskId ? draft.executions.filter(task => task.parent === sessionKey && task.dependency?.taskId === takeoverTaskId && !["completed", "cancelled"].includes(task.status)).map(task => task.id) : undefined;
       if (!old) {
-        if (turns.length >= 10000) throw Error("Retained turn limit reached; reconcile before executing more work");
-        turns.push({ id, sessionKey, state: "running", ...(scheduledOccurrence ? { scheduledOccurrence: structuredClone(scheduledOccurrence) } : {}), ...(takeoverTaskId ? { takeoverTaskId, takeoverExecutionIds } : {}) });
+        // Unresolved evidence is retained until reconciled; it must not prevent
+        // unrelated turns from being recorded. Storage grows with that evidence,
+        // so only turns without unresolved tool evidence count toward the limit.
+        if (turns.filter(turn => !turn.toolEvidence?.calls.some(call => call.state !== "settled")).length >= 10000)
+          throw Error("Retained turn limit reached; reconcile before executing more work");
+        // Only a NEW record can assert that nothing has run yet. An existing record (restart,
+        // yield, legacy) keeps whatever phase evidence it already has.
+        turns.push({ id, sessionKey, state: "running", preEffect: true, ...(orderRef ? { orderRef: structuredClone(orderRef) } : {}), ...(scheduledOccurrence ? { scheduledOccurrence: structuredClone(scheduledOccurrence) } : {}), ...(takeoverTaskId ? { takeoverTaskId, takeoverExecutionIds } : {}) });
       } else if (takeoverTaskId && old.state === "running") {
         old.takeoverTaskId = takeoverTaskId;
         old.takeoverExecutionIds ??= takeoverExecutionIds;
@@ -575,6 +646,144 @@ export class ExecutionStore {
           (!old?.takeoverExecutionIds || old.takeoverExecutionIds.includes(task.id))))
         throw new ExecutionClaimConflict("Worker currently executing this task");
       return false;
+    });
+  }
+  /** Evidence only: runTurn rejected. This does not establish pump settlement,
+   * effect reconciliation, retry authority, or permission to clear a stop. */
+  recordTurnRunRejection(id: string, sessionKey: string, observedAt: number): Promise<void> {
+    return this.mutate(draft => {
+      if (!Number.isFinite(observedAt) || observedAt < 0) throw Error("Invalid turn rejection marker");
+      const turn = draft.turns?.find(item => item.id === id);
+      if (!turn || turn.sessionKey !== sessionKey || turn.state !== "running") throw Error("Unknown running turn");
+      turn.runRejectedAt = observedAt;
+    });
+  }
+  /** Write-ahead phase transition: must resolve before the first hook, channel effect or
+   * prompt of the turn. A failed or uncertain write leaves either state, both safe: a still
+   * set marker is true (nothing ran), a cleared one is merely conservative. Idempotent.
+   * Returns false when the turn was durably stopped (e.g. a stop landing between beginTurn
+   * and this transition): the caller must take its cancellation path. The marker is
+   * cleared either way; a stopped turn is never admitted for retry. */
+  markTurnEffectsBegun(id: string, sessionKey: string): Promise<boolean> {
+    return this.mutate(draft => {
+      const turn = draft.turns?.find(item => item.id === id && item.sessionKey === sessionKey);
+      if (!turn || turn.state !== "running") throw Error("Unknown running turn");
+      delete turn.preEffect;
+      return !turn.stopped;
+    });
+  }
+  /** Atomically decide how to handle a turn whose owner has stopped running.
+   * Only a retained pre-effect marker (no hook, channel effect, prompt or tool can have
+   * started) on an unstopped turn permits a bounded retry; everything else settles. */
+  resolveInterruptedTurn(id: string, sessionKey: string, maxRetries: number, settlement: TurnSettlement): Promise<"retry" | "settled"> {
+    return this.mutate(async draft => {
+      const turn = draft.turns?.find(item => item.id === id && item.sessionKey === sessionKey);
+      if (!turn || turn.state !== "running") throw Error("Unknown running turn");
+      if (!Number.isSafeInteger(maxRetries) || maxRetries < 0) throw Error("Invalid retry bound");
+      this.validateSettlement(sessionKey, settlement);
+      // The marker stays set across the retry: a crash before the retry's own write-ahead
+      // transition is again effect-free, and the durable counter bounds the attempts.
+      // Any contradicting evidence (rejection marker, tool record) means the phase is not
+      // provable; it settles conservatively.
+      if (!turn.stopped && turn.preEffect === true && turn.runRejectedAt === undefined && turn.toolEvidence === undefined &&
+          (turn.preEffectRetries ?? 0) < maxRetries) {
+        turn.preEffectRetries = (turn.preEffectRetries ?? 0) + 1;
+        return "retry" as const;
+      }
+      await this.commitTurnSettlement(draft, turn, id, sessionKey, settlement);
+      return "settled" as const;
+    });
+  }
+  /** A restored input was durably marked started but its turn has no ledger record (crash
+   * between the inbox save and beginTurn, or a lost ledger record). Absence of a record is
+   * not proof that nothing ran, so it is never replayed: one atomic write records the turn
+   * (without pre-effect phase) already settled with the supplied conservative settlement. */
+  settleUnrecordedTurn(id: string, sessionKey: string, settlement: TurnSettlement): Promise<void> {
+    return this.mutate(async draft => {
+      if (typeof id !== "string" || !id || typeof sessionKey !== "string" || !sessionKey) throw Error("Invalid turn identity");
+      const turns = draft.turns ??= [];
+      if (turns.some(item => item.id === id)) throw Error("Durable turn already recorded");
+      const turn: DurableTurn = { id, sessionKey, state: "running" };
+      turns.push(turn);
+      await this.commitTurnSettlement(draft, turn, id, sessionKey, settlement);
+    });
+  }
+  /** Event delivery is observational and not a write-ahead barrier. Coverage remains
+   * unknown even when all observed calls settled, including after a crash. */
+  recordTurnToolEvent(id: string, sessionKey: string, event?: { phase: "start" | "end"; callId?: string; name: string; parentToolCallId?: string }): Promise<void> {
+    return this.mutate(draft => {
+      const turn = draft.turns?.find(item => item.id === id);
+      if (!turn || turn.sessionKey !== sessionKey || turn.state !== "running") throw Error("Unknown running turn");
+      // Defensive: any tool observation contradicts the pre-effect phase.
+      delete turn.preEffect;
+      const evidence = turn.toolEvidence ??= { coverage: "unknown", calls: [] };
+      if (!event?.callId || !event.name) return;
+      const call = evidence.calls.find(item => item.id === event.callId);
+      if (event.phase === "start") {
+        if (!call && evidence.calls.length < 10000) evidence.calls.push({ id: event.callId, name: event.name, state: "pending", awaitingDispatch: this.dispatchEpoch, ...(event.parentToolCallId ? { parentToolCallId: event.parentToolCallId } : {}) });
+        else if (call) call.state = "unknown";
+      } else if (call && call.name === event.name && call.state === "pending") {
+        // An observational end is not a persisted result. A dispatched call must
+        // remain pending until its exact result has crossed the durable barrier.
+        if (!Object.hasOwn(call, "input")) { call.state = "settled"; delete call.awaitingDispatch; }
+        else if (call.parentToolCallId && event.parentToolCallId === call.parentToolCallId) call.nestedFinished = true;
+      }
+      else if (call && (call.name !== event.name || call.state !== "settled")) { call.state = "unknown"; delete call.awaitingDispatch; }
+      else if (!call && evidence.calls.length < 10000) evidence.calls.push({ id: event.callId, name: event.name, state: "unknown" });
+    });
+  }
+  /** Save a completed tool result against the already dispatched unique call.
+   * This alone does not establish complete turn coverage or authorize replay. */
+  recordTurnToolResult(id: string, sessionKey: string, callId: string, name: string, content: unknown, isError: boolean): Promise<void> {
+    if (typeof isError !== "boolean") return Promise.reject(Error("Invalid tool result"));
+    let snapshot: unknown;
+    try { snapshot = snapshotToolResult(content); } catch { return Promise.reject(Error("Non-serializable tool result")); }
+    return this.mutate(draft => {
+      const turn = draft.turns?.find(item => item.id === id);
+      if (!turn || turn.sessionKey !== sessionKey || turn.state !== "running") throw Error("Unknown running turn");
+      const call = turn.toolEvidence?.calls.find(item => item.id === callId);
+      if (!call || call.name !== name || !Object.hasOwn(call, "input") || call.state !== "pending" || call.result !== undefined) throw Error("Conflicting tool result identity");
+      call.result = { content: snapshot, isError };
+      call.state = "settled";
+      delete call.awaitingDispatch;
+      // A completed nested call has no independent transcript result. Its
+      // parent's durable result covers it only if the SDK observed its end.
+      // Follow explicit parent links, never infer ancestry from ID prefixes.
+      const covered = new Set([callId]);
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const nested of turn.toolEvidence?.calls ?? []) {
+          if (nested.state === "pending" && nested.nestedFinished && nested.parentToolCallId && covered.has(nested.parentToolCallId)) {
+            nested.state = "settled";
+            covered.add(nested.id);
+            changed = true;
+          }
+        }
+      }
+    });
+  }
+  /** Persist the unique call and exact input before allowing dispatch. */
+  recordTurnToolDispatch(id: string, sessionKey: string, callId: string, name: string, input: unknown, parentToolCallId?: string): Promise<void> {
+    if (typeof callId !== "string" || !callId.trim() || typeof name !== "string" || !name.trim() || (parentToolCallId !== undefined && (typeof parentToolCallId !== "string" || !parentToolCallId || parentToolCallId === callId))) return Promise.reject(Error("Missing tool identity"));
+    let snapshot: unknown;
+    try { snapshot = exactToolInput(input); } catch { return Promise.reject(Error("Non-serializable tool input")); }
+    return this.mutate(draft => {
+      const turn = draft.turns?.find(item => item.id === id);
+      if (!turn || turn.sessionKey !== sessionKey || turn.state !== "running") throw Error("Unknown running turn");
+      delete turn.preEffect;
+      const evidence = turn.toolEvidence ??= { coverage: "unknown", calls: [] };
+      const call = evidence.calls.find(item => item.id === callId);
+      // The SDK emits start before its validated tool_call hook. Claim only that
+      // unambiguous observation; a previously dispatched ID is never reused.
+      if (call) {
+        if (call.name !== name || call.state !== "pending" || call.awaitingDispatch !== this.dispatchEpoch || Object.hasOwn(call, "input") || call.parentToolCallId !== parentToolCallId) throw Error("Conflicting tool identity");
+        delete call.awaitingDispatch;
+        call.input = snapshot;
+      } else {
+        if (evidence.calls.length >= 10000) throw Error("Turn tool evidence limit reached");
+        evidence.calls.push({ id: callId, name, state: "pending", input: snapshot, ...(parentToolCallId ? { parentToolCallId } : {}) });
+      }
     });
   }
   /** Release only the execution fence after the runtime has actually exited.
@@ -611,8 +820,14 @@ export class ExecutionStore {
     return this.mutate(async draft => {
       const turn = draft.turns?.find(item => item.id === id && item.sessionKey === sessionKey);
       if (!turn) throw Error("Unknown durable turn");
+      return this.commitTurnSettlement(draft, turn, id, sessionKey, settlement);
+    });
+  }
+  private async commitTurnSettlement(draft: Ledger, turn: DurableTurn, id: string, sessionKey: string, settlement: TurnSettlement): Promise<TurnSettlement> {
       this.validateSettlement(sessionKey, settlement);
       if (turn.state === "settled") throw Error("Turn already settled");
+      // A settled turn can no longer persist any result: pending calls become unknown.
+      abandonPendingCalls(turn);
       const committed = structuredClone(turn.stopped ? this.stoppedSettlement(settlement) : settlement);
       if (settlement.taskOutcome && !turn.stopped) {
         if (!draft.taskBook || settlement.taskOutcome.eventId !== id) throw Error("Task book or outcome identity unavailable");
@@ -670,7 +885,6 @@ export class ExecutionStore {
       turn.state = "settled";
       turn.settlement = committed;
       return committed;
-    });
   }
   private taskReceiptDirectory(id: string): string { return path.join(`${this.file}.tasks`, createHash("sha256").update(id).digest("hex")); }
   private async archivedTaskReceipt(id: string, eventId: string): Promise<TaskReceipt | undefined> {
@@ -1054,6 +1268,17 @@ export class ExecutionStore {
       // Preserve the outcome independently of the strategy's next checkpoint.
       delete task.intent;
       task.restarts = 0;
+    });
+  }
+  /** Host-only observation for the exact retained worker, including a revoked claim. */
+  workerDiagnostic(id: string, token: string, text: string): Promise<void> {
+    return this.mutate(draft => {
+      const task = this.find(draft, id);
+      if (task.parentStopped) return; // Parent stop revokes all result/event delivery.
+      if (task.token !== token && (task.token || task.recoverySession !== `dispatch:${id}:${token}`)) throw Error("Stale worker diagnostic");
+      if (typeof text !== "string" || !text.trim() || text.length > 8000) throw Error("Invalid diagnostic message");
+      if (draft.events.filter(event => event.executionId === id).length >= 100) throw Error("Pending event limit reached");
+      this.event(draft, task, "status", text);
     });
   }
   report(id: string, token: string, text: string): Promise<void> {
@@ -1601,9 +1826,10 @@ export class ExecutionStore {
           }
         }
       }
-      // Dispatcher inboxes never replay independently; after claim recovery
-      // their orphan turn records carry no additional execution authority.
+      // Orphan dispatcher turns cannot replay independently, but unresolved
+      // tool evidence must survive for reconciliation and audit.
       draft.turns = draft.turns?.filter(turn => !turn.sessionKey.startsWith("dispatch:") ||
+        turn.toolEvidence?.calls.some(call => call.state !== "settled") ||
         draft.executions.some(task => task.token && task.intent && ownsWorkerSession(task, turn.sessionKey)));
     });
   }

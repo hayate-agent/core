@@ -15,6 +15,8 @@ export interface DispatchContext {
   yieldStep?(): Promise<void>;
   /** Optional only for source compatibility with existing strategy test adapters. */
   status?(text: string): Promise<void>;
+  /** Host observation only; does not change execution authority or ownership. */
+  workerDiagnostic?(text: string): Promise<void>;
   /** Persists a question and suspends this execution; never returns normally. */
   question?(text: string, retainedAssessment?: boolean, swarm?: boolean): Promise<never>;
   intent(key: string, replay: "safe" | "unsafe", route?: import("./model-roles.js").ModelPair, decisionRevision?: number): Promise<void>;
@@ -281,6 +283,11 @@ export class Dispatcher {
           await this.store.report(task.id, token, text);
           // Notification transport must not fail productive execution. The durable
           // event remains queued until a later delivery attempt succeeds.
+          void this.flushEvents().catch(this.report);
+        },
+        workerDiagnostic: async text => {
+          if (this.active.get(task.id)?.abort !== abort) return;
+          await this.store.workerDiagnostic(task.id, token, text);
           void this.flushEvents().catch(this.report);
         },
         question: async (text, retainedAssessment, swarm) => {

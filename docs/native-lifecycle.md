@@ -117,17 +117,12 @@ softwareUpdates:
     core: {repository: 'https://git.vanillacore.net/harness/core.git', branch: main}
     plugins: {repository: 'https://git.vanillacore.net/harness/plugins.git', branch: main}
     webui: {repository: 'https://git.vanillacore.net/harness/webui.git', branch: main}
-# Optional, informational. TOP-LEVEL key, never inside softwareUpdates.
-pairQualification:
-  api: https://git.vanillacore.net/api/v1/repos/harness/webui
-  publisher: harness-promotion
 ```
 
-**Pair qualification is informational and never blocks an update.** When configured,
-the owner reads the public Forgejo status `hayate-pair-v1/plugins-<Plugins SHA>` of the
-exact WebUI commit from the configured publisher. If it is missing, red, unreachable or
-not configured, the update is still prepared and activated; the status detail only adds
-"WebUI/Plugins pair not yet CI-qualified (informational …)".
+**There is no pair gate.** Updates are never blocked, delayed or annotated because of a
+CI status of the Plugins/WebUI pair. The former top-level `pairQualification` block is
+retired: it is still accepted so existing `hayate-agent.yaml` files load, but it is
+ignored and can be deleted.
 
 Compatibility between Core, Plugins and WebUI is negotiated at runtime: components
 announce their features and capabilities, and clients offer only what the other side

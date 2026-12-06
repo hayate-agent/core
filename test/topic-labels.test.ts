@@ -133,74 +133,83 @@ test("interleaved topics select semantic origin rather than latest topic; explic
   await until(() => h.isDrained()); assert.equal(channel.texts().at(-1), "answer"); assert.equal(calls, 1);
 });
 
-for (const failure of ["outage", "timeout"]) test(`${failure}: durable ingress survives restart, tick recovers without resend exactly once`, async t => {
+for (const failure of ["outage", "timeout"]) test(`${failure}: failed labeling falls back once and deduplication survives restart`, async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "topic-restart-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   const { writeFile, readFile } = await import("node:fs/promises");
   const file = path.join(home, "inbox.json");
-  let at = 1000, calls = 0, turns = 0, available = false;
-  const h = new Harness({ runtime: new FakeRuntime(() => { turns++; return "answer"; }), now: () => at, tickMs: 60000,
+  let calls = 0, turns = 0;
+  const h = new Harness({ runtime: new FakeRuntime(() => { turns++; return "answer"; }), tickMs: 60000,
     topicLabeler: semanticTopicLabeler({ review: async () => {
-      if (available) return '{"topic":null,"inherit":false,"tags":["status"]}';
       calls++; if (failure === "timeout") return new Promise(() => {}); throw Error("offline");
     } }, () => undefined, 5) });
-  h.onStateChange = async () => writeFile(file, JSON.stringify({ pending: h.pendingInputs(), seen: h.seenIds() }));
+  let savedWrite = Promise.resolve();
+  h.onStateChange = () => {
+    const snapshot = JSON.stringify({ pending: h.pendingInputs(), seen: h.seenIds() });
+    savedWrite = savedWrite.then(() => writeFile(file, snapshot));
+    return savedWrite;
+  };
   const channel = new MemoryChannel(); h.addChannel(channel); await h.start();
   const input = { ...msg("work"), id: "stable-message" };
-  await h.accept(input); // durable acknowledgement, no provider dependency
-  await until(() => (h.pendingInputs()[0]?.topicPending?.attempts ?? 0) === 1);
-  await until(() => calls === 1);
-  await h.accept({ ...msg("work"), id: "stable-message" });
-  assert.equal(calls, 1); assert.equal(turns, 0);
-  await h.accept({ ...msg("independent work #explicit"), id: "explicit-during-outage" });
-  await until(() => channel.texts().includes("#explicit · answer"));
-  assert.equal(turns, 1); assert.equal(calls, 1);
-  // A failed metadata head must not starve an unrelated untagged operator input.
-  available = true;
-  await h.accept({ ...msg("Independent Status: untouched original text"), id: "status-during-outage" });
-  await until(() => channel.texts().includes("#status · answer"));
-  assert.equal(turns, 2);
-  assert.equal(h.pendingInputs()[0]?.text, "work");
-  available = false;
-  h.commandHandler = async () => true; await h.accept(msg("/stop"));
+  await h.accept(input);
+  await until(() => h.isDrained());
+  assert.equal(calls, 1); assert.equal(turns, 1);
+  assert.deepEqual(channel.texts(), ["answer"]);
+  await h.accept(input); await h.tick();
+  assert.equal(calls, 1); assert.equal(turns, 1);
   await h.stop(1000);
+  await savedWrite;
   const saved = JSON.parse(await readFile(file, "utf8"));
-  assert.equal(saved.pending.length, 1); assert.equal(saved.pending[0].id, "stable-message");
   let recoveredCalls = 0;
-  const restored = new Harness({ runtime: new FakeRuntime(() => { turns++; return "answer"; }), now: () => at, tickMs: 60000,
+  const restored = new Harness({ runtime: new FakeRuntime(() => { turns++; return "answer"; }), tickMs: 60000,
     topicLabeler: async () => { recoveredCalls++; return ["recovery"]; } });
   restored.onStateChange = async () => writeFile(file, JSON.stringify({ pending: restored.pendingInputs(), seen: restored.seenIds() }));
   restored.restoreSeen(saved.seen); restored.restorePending(saved.pending);
   const output = new MemoryChannel(); restored.addChannel(output); await restored.start(); restored.releaseRestored();
-  await restored.tick(); assert.equal(recoveredCalls, 0, "persisted backoff survives restart");
-  at += 15000; await restored.tick(); await until(() => restored.isDrained());
-  await restored.accept({ ...msg("work"), id: "stable-message" }); await restored.tick();
-  assert.equal(recoveredCalls, 1); assert.equal(turns, 3);
-  assert.deepEqual(output.texts(), ["#recovery · answer"]);
+  await restored.accept(input); await restored.tick();
+  assert.equal(recoveredCalls, 0); assert.equal(turns, 1);
+  assert.deepEqual(output.texts(), []);
   await restored.stop(1000);
 });
 
-test("explicit catalog reload releases only queued topic metadata after a durable save", async () => {
-  let at = 1000, available = false, turns = 0, failSave = false;
-  const h = new Harness({ runtime: new FakeRuntime(() => { turns++; return "answer"; }), now: () => at, tickMs: 60000,
-    topicLabeler: async () => { if (!available) throw Error("provider unavailable"); return ["recovered"]; } });
-  h.onStateChange = async () => { if (failSave) throw Error("disk unavailable"); };
+test("a delayed topic input does not starve independent explicit or untagged inputs", async () => {
+  const labeled: string[] = [];
+  const h = new Harness({ runtime: new FakeRuntime(() => "answer"), now: () => 1000, tickMs: 60000,
+    topicLabeler: async text => { labeled.push(text); return ["status"]; } });
+  h.onStateChange = async () => {};
+  h.restorePending([{ ...msg("work"), id: "delayed", topicPending: { attempts: 1, nextAt: 16000 } }]);
+  const channel = new MemoryChannel(); h.addChannel(channel); await h.start(); h.releaseRestored();
+  try {
+    await h.accept({ ...msg("independent work #explicit"), id: "explicit-during-outage" });
+    await until(() => channel.texts().includes("#explicit · answer"));
+    assert.deepEqual(labeled, []);
+    await h.accept({ ...msg("Independent Status: untouched original text"), id: "status-during-outage" });
+    await until(() => channel.texts().includes("#status · answer"));
+    assert.deepEqual(labeled, ["Independent Status: untouched original text"]);
+    assert.equal(h.pendingInputs().find(input => input.id === "delayed")?.text, "work");
+  } finally { await h.stop(1000); }
+});
+
+test("catalog reload does not retry in-flight or failed topic labeling", async () => {
+  let calls = 0, turns = 0, rejectLabel!: (error: Error) => void, fallbackSaved = false;
+  const h = new Harness({ runtime: new FakeRuntime(() => { assert.equal(fallbackSaved, true); turns++; return "answer"; }), tickMs: 60000,
+    topicLabeler: async () => { calls++; return new Promise((_resolve, reject) => { rejectLabel = reject; }); } });
+  h.onStateChange = async () => {
+    const pending = h.pendingInputs()[0];
+    if (pending && !pending.topicPending && pending.completionAnchor) fallbackSaved = true;
+  };
   const channel = new MemoryChannel(); h.addChannel(channel); await h.start();
   try {
     await h.accept({ ...msg("unchanged original input"), id: "one-ingress" });
-    await until(() => h.pendingInputs()[0]?.topicPending?.attempts === 1);
-    const retry = h.pendingInputs()[0]!.topicPending!;
-    assert.ok(retry.nextAt > at);
-    failSave = true;
-    await assert.rejects(h.retryTopicLabels(), /disk unavailable/);
-    assert.equal(turns, 0);
-    available = true; failSave = false;
-    assert.equal(await h.retryTopicLabels(), 1);
-    await until(() => h.isDrained());
-    assert.equal(turns, 1);
-    assert.deepEqual(channel.texts(), ["#recovered · answer"]);
+    await until(() => calls === 1);
     assert.equal(await h.retryTopicLabels(), 0);
-  } finally { failSave = false; await h.stop(1000); }
+    assert.equal(turns, 0);
+    rejectLabel(Error("provider unavailable"));
+    await until(() => h.isDrained());
+    assert.equal(await h.retryTopicLabels(), 0);
+    assert.equal(calls, 1); assert.equal(turns, 1);
+    assert.deepEqual(channel.texts(), ["answer"]);
+  } finally { await h.stop(1000); }
 });
 
 test("metadata ambiguity retains original input for normal content clarification, deduplicates and leaves explicit input usable", async () => {
