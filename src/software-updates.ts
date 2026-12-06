@@ -333,10 +333,10 @@ export class NativeSoftwareUpdates {
         await writeFileDurable(path.join(root, "variant-recipe.json"), JSON.stringify(variant));
         await writeFileDurable(path.join(root, "variant-review.json"), JSON.stringify(review));
       }
-      if (await this.pairQualificationRequired()) {
-        component = "webui"; stage = "exact pair CI qualification";
-        await this.verifyPairPayload(root, plan);
-      }
+      // Advisory only: compatibility between Core, Plugins and WebUI is negotiated at runtime
+      // (announced features, capability checks). A missing or red pair qualification is
+      // reported, never a reason to stop delivering updates.
+      const pairNote = await this.pairAdvisory(root, plan);
       // Core's hash lock remains authoritative for bundled plugins, even if a
       // newer independent Plugins HEAD exists. Never silently rewrite that lock.
       component = "plugins"; stage = "locked plugin preparation";
@@ -425,13 +425,10 @@ export class NativeSoftwareUpdates {
       await this.verifySelection(selection, true);
       if (this.stopped) { await this.save({ phase: "available", detail: "Prepared source retained; process owner is stopping" }); return; }
       this.prepared = selection;
-      await this.save({ phase: "prepared", pendingSelection: selection, detail: selection.installation === "staged" ? "Validated update downloaded; run /update install to activate" : "Validated installation prepared; requesting bounded durable restart" });
+      await this.save({ phase: "prepared", pendingSelection: selection, detail: (selection.installation === "staged" ? "Validated update downloaded; run /update install to activate" : "Validated installation prepared; requesting bounded durable restart") + (pairNote ? `; ${pairNote}` : "") });
       if (selection.installation !== "staged") this.notify("prepared", `Core, Plugins, WebUI prepared (${id.slice(0, 12)})`);
     } catch (error) {
-      const unenrolled = stage === "exact pair CI qualification" && !this.policy.pairQualification;
-      await this.save({ phase: "failed", detail: unenrolled
-        ? "webui: exact pair qualification authority is not enrolled (pairQualification); previous installation untouched, updates stay blocked until the owner enrolls it"
-        : `${component}: ${stage} failed; previous installation untouched; next scheduled check retries preparation` }).catch(() => {});
+      await this.save({ phase: "failed", detail: `${component}: ${stage} failed; previous installation untouched; next scheduled check retries preparation` }).catch(() => {});
     }
   }
   private async verifySelection(selection: Selection, freshReview = false): Promise<void> {
@@ -465,10 +462,6 @@ export class NativeSoftwareUpdates {
         } finally { await rm(checkout, { recursive: true, force: true }); }
       }
     }
-    // Fresh evidence before explicit install and again before activation. Boot of
-    // the already selected last-good release stays independent of network CI.
-    if (freshReview && (await this.pairQualificationRequired()))
-      await this.verifyPairPayload(root, selection.plan);
     const prepared = JSON.parse(await readFile(path.join(root, "prepared.json"), "utf8"));
     if (JSON.stringify(prepared) !== JSON.stringify(selection) || !(await stat(path.join(root, "core/dist/cli.js"))).isFile()) throw Error("Unprepared source selection");
   }
@@ -478,6 +471,13 @@ export class NativeSoftwareUpdates {
     // Held observation (from the running child) AND a fresh read at every check: a later enable can only add the requirement.
     const now = await this.observeWebui(this.home);
     return (this.webuiState === undefined ? now : combineWebuiActivation(this.webuiState, now)) !== "inactive";
+  }
+  /** Pair qualification as information: undefined when qualified or not applicable, otherwise a short note. */
+  private async pairAdvisory(root: string, plan: Plan): Promise<string | undefined> {
+    if (!(await this.pairQualificationRequired())) return undefined;
+    if (!this.policy.pairQualification) return undefined;
+    try { await this.verifyPairPayload(root, plan); return undefined; }
+    catch { return "WebUI/Plugins pair not yet CI-qualified (informational; features are negotiated at runtime)"; }
   }
   private async verifyPairPayload(root: string, plan: Plan): Promise<void> {
     // Core may materialize a different locked/vendored Plugins tree than the
