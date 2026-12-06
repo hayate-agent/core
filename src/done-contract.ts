@@ -22,7 +22,9 @@ export function refineDoneContract(contract: DoneContract, criteria: DoneCriteri
     if (prior && (prior.outcome !== criterion.outcome || prior.evidence !== criterion.evidence)) throw Error("Acceptance criterion identity cannot be rewritten");
     retained.set(criterion.id, criterion);
   }
-  if (retained.size > 49) throw Error("Acceptance contract capacity exceeded; preserve existing criteria and reconcile the plan before adding more");
+  // A plan's per-update size is not a lifetime acceptance limit: reopened
+  // orders may add criteria after earlier plans settle. Preserve all identities;
+  // the existing serialized-state and prompt byte budgets bound actual storage.
   return createDoneContract(contract.request, contract.scope, [...retained.values()]);
 }
 export interface AcceptanceGap {
@@ -43,7 +45,7 @@ export function createDoneContract(request: string, scope: string, criteria?: Do
 export function validDoneContract(value: unknown): value is DoneContract {
   const c = value as DoneContract;
   return !!c && c.schema === 1 && typeof c.scope === "string" && typeof c.request === "string" && !!c.request.trim() &&
-    Array.isArray(c.criteria) && c.criteria.length > 0 && c.criteria.length <= 49 &&
+    Array.isArray(c.criteria) && c.criteria.length > 0 &&
     c.criteria.every(k => !!k && typeof k.id === "string" && !!k.id.trim() && k.id.length <= 160 &&
       typeof k.outcome === "string" && !!k.outcome.trim() && typeof k.evidence === "string" && !!k.evidence.trim()) &&
     new Set(c.criteria.map(k => k.id)).size === c.criteria.length &&

@@ -37,8 +37,10 @@ test('contract identity survives serialization; refinements preserve original cr
   assert.equal(acceptanceGap({ ...gap, contractVersion: refined.version }, contract), undefined);
   assert.equal(gapIdentity(gap), gapIdentity({ ...gap, missing: 'HAYATE   regression absent' }));
   const capacity = createDoneContract(contract.request, contract.scope, Array.from({ length: 49 }, (_, i) => ({ id: `K${i}`, outcome: `Required outcome ${i}`, evidence: 'Proof' })));
-  assert.throws(() => refineDoneContract(capacity, [{ id: 'overflow', outcome: 'Additional outcome', evidence: 'Proof' }]), /capacity exceeded/);
-  assert.ok(validDoneContract(capacity), 'rejected refinement leaves exact original contract intact');
+  const extended = refineDoneContract(capacity, [{ id: 'reopened', outcome: 'Additional authorized outcome', evidence: 'Proof' }]);
+  assert.equal(extended.criteria.length, 50);
+  assert.deepEqual(extended.criteria.slice(0, 49), capacity.criteria, 'earlier obligations remain intact');
+  assert.ok(validDoneContract(JSON.parse(JSON.stringify(extended))), 'reopened order remains serializable and valid beyond one plan capacity');
 });
 
 for (const lifecycle of [false, true]) test(`Main persists before execution; repeated criterion gap cannot turn fresh reads into more work (task lifecycle=${lifecycle})`, async () => {

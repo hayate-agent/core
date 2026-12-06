@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { ExecutionStore } from '../src/execution.js';
+import { Harness } from '../src/harness.js';
+import { FakeRuntime } from './fakes.js';
+import { createDoneContract, validDoneContract } from '../src/done-contract.js';
+import type { TaskTodo } from '../src/task-lifecycle.js';
+
+test('completed order can reopen and extend a smaller plan beyond lifetime 48 todo criteria', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'dod-reopen-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = new ExecutionStore(path.join(dir, 'executions.json')); await store.load();
+  let ref = await store.enrollTask('mem:room1', 'original', 'Repair the owned deliverable', 'operator', 'operator');
+  const plan: TaskTodo[] = [{ id: 'later', title: 'Verify the additional authorized outcome', kind: 'verification', status: 'done', outcome: 'Verified', sourceId: 'operator' }];
+  await store.beginTurn('seed', 'mem:room1');
+  await store.settleTurn('seed', 'mem:room1', {outbox: [], consumed: [], taskOutcome: {ref, expectedRevision: 1, eventId: 'seed', technical: {state: 'completed'}, plan}});
+  await store.decideTask(ref, store.coreTask(ref.id)!.revision, 'close', 'close', 'Verified completed outcome');
+  ref = await store.decideTask(ref, store.coreTask(ref.id)!.revision, 'reopen', 'reopen', 'Reopen and verify an additional authorized outcome');
+  const contract = createDoneContract('Repair the owned deliverable', 'original', Array.from({length: 49}, (_, i) => ({id: i ? `todo:old-${i}` : 'K0', outcome: `Original required outcome ${i}`, evidence: 'Verified evidence retained'})));
+  const h: any = new Harness({runtime: new FakeRuntime(), executionStore: store, taskLifecycle: {enabled: true}});
+  t.after(() => h.stop(0));
+  const task = {id: 'original', taskRef: ref, original: contract.request, state: 'active', depth: 0, doneContract: contract};
+  h.syncCommittedDoneContract(task);
+  assert.equal(task.doneContract.criteria.length, 50);
+  assert.deepEqual(task.doneContract.criteria.slice(0, 49), contract.criteria);
+  assert.ok(validDoneContract(JSON.parse(JSON.stringify(task.doneContract))));
+  h.syncCommittedDoneContract(task);
+  assert.equal(task.doneContract.criteria.length, 50, 'repeated settlement is idempotent');
+});
