@@ -1,5 +1,5 @@
 {
-  "contentDigest": "97f2d6c616c6513695257fd99298b3df3601b67b3b79c296ee96dada9e525e6c",
+  "contentDigest": "cb72e14f4fd9e72f9f5a3325e6850773f44648256e23389c65974ec8dfa89b2e",
   "files": [
     {
       "mode": "100644",
@@ -979,7 +979,7 @@
     {
       "mode": "100644",
       "path": "src/execution.ts",
-      "sha256": "4a3106df4b9800bde8bd0730fb485a3c589b23be3fb21bbde910b6b0f02f4784"
+      "sha256": "a962e8dee3689d3413f9150f28915b81d67227fc578164f4918b1f50fd2a2d1c"
     },
     {
       "mode": "100644",
@@ -3864,7 +3864,7 @@
     {
       "mode": "100644",
       "path": "test/parent-takeover-claim.test.ts",
-      "sha256": "78a21516c6f366f1d2027ed097316afe57fb1ef1277ab5e752316720c9c7481c"
+      "sha256": "3845a48b42e961150f1946de6e4340970d67f62415bb444610dec589d5873980"
     },
     {
       "mode": "100644",
@@ -5405,5 +5405,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "edb8e59d5411b2d2cda99e5395c08fd0bb66b857",
   "schema": 1,
-  "sourceSHA": "556a50e156cb0e411fb18163f48cec70ba2854d9"
+  "sourceSHA": "a07d12ce17bb8c0724b0beed347acb592014e1ad"
 }
