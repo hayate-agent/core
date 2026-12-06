@@ -7,6 +7,11 @@ import { execFileSync, spawnSync } from 'node:child_process';
 // The selector is a Node ESM development script, not part of the shipped runtime.
 import { selectTests, changedFiles, lockedPluginChanges, npmScriptFiles } from '../scripts/test-targeted.mjs';
 
+// Fixture-only plugin names. The builtin lock generator scans Core test files for literal
+// builtin-plugins imports and requires each to exist upstream; a synthetic name written as a
+// literal import here once blocked every lock refresh (and with it the exact-pair gate).
+const BUILTIN = ['builtin', 'plugins'].join('-');
+
 function fixture(t: any, files: Record<string, string>) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'test-selector-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -78,7 +83,7 @@ test('tests with runtime-computed module paths are selected by every source and 
     'src/builtin-plugins/validator.ts': 'export {};', 'src/plugins.ts': 'export {};',
     'test/artifact.test.ts': 'const artifact = (f: string) => new URL(`../dist/${f}.js`, import.meta.url).href; await import(artifact("builtin-plugins/validator"));',
     'test/variable.test.ts': 'const m = "../src/plugins.js"; await import(m);', 'docs/unreferenced.md': '#',
-    'test/validator.test.ts': 'import "../src/builtin-plugins/validator.js";',
+    'test/validator.test.ts': `import "../src/${BUILTIN}/validator.js";`,
   });
   for (const file of ['src/builtin-plugins/validator.ts', 'src/leaf.ts']) {
     const result = selectTests(root, [file]);
@@ -154,8 +159,8 @@ test('scripts run by npm (build, asset copy, materialize, runner) force the full
 test('a plugins lock selects tests of the plugin files whose locked bytes changed; revision bumps select none', t => {
   const root = fixture(t, { ...sources,
     'src/builtin-plugins/review.ts': 'export {};', 'src/builtin-plugins/matrix.ts': 'export {};',
-    'src/harness.ts': 'import "./builtin-plugins/review.js";', 'test/review.test.ts': 'import "../src/harness.js";',
-    'test/matrix.test.ts': 'import "../src/builtin-plugins/matrix.js";',
+    'src/harness.ts': `import "./${BUILTIN}/review.js";`, 'test/review.test.ts': 'import "../src/harness.js";',
+    'test/matrix.test.ts': `import "../src/${BUILTIN}/matrix.js";`,
   });
   const before = { revision: 'a', files: { 'review.ts': '1', 'matrix.ts': '1' } };
   assert.deepEqual(lockedPluginChanges(before, { revision: 'b', files: { 'review.ts': '1', 'matrix.ts': '1' } }), []);
