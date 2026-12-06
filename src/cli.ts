@@ -133,6 +133,7 @@ import { conversationPolicyPlugin } from "./conversation-policy-plugin.js";
 import { roleAwareReviewer, resolveModelRole } from "./model-roles.js";
 import { runtimeReviewer } from "./runtime/reviewer.js";
 import { validatorRole, crossCheckRole } from "./dispatcher-sequential.js";
+import { repetitions } from "./repetition-budget.js";
 import { typeSafeDecisionPlugin, createTypeSafeAPIPlugin } from "./typesafe-decisions.js";
 import { boundaryAssessor } from "./builtin-plugins/boundary-assessor.js";
 import { pruneToolResults } from "./builtin-plugins/tool-result-projector.js";
@@ -625,7 +626,8 @@ async function main(argv: string[]): Promise<void> {
         (input.completionAnchor ? { task: input.completionAnchor.task } : undefined);
       const grant = configured && { ...configured, timezone: config.timezone };
       return assessCompletion(supervisorReviewer(), input, reply, grant, signal, effectiveModels().reviewModel, Date.now, completion.current, diagnostic, completionTimeout(config.completionCheck?.timeoutMs), plugins.validators,
-        async () => { const judge = await crossCheckRole(runtime, validatorSettings()); return judge ? { backend: supervisorReviewer(), model: judge.model } : undefined; });
+        async () => { const judge = await crossCheckRole(runtime, validatorSettings()); return judge ? { backend: supervisorReviewer(), model: judge.model } : undefined; },
+        repetitions(harness.state(input.sessionKey).tasks?.find(task => task.id === input.taskId) ?? { depth: 0 }) >= 10);
     },
     afterTurn: async (input, reply, session, options, signal) => {
       await reloadRuntimeSettings();

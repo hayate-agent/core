@@ -1848,12 +1848,22 @@ export class Harness {
     return structuredClone({ taskId: task.id, taskRef: execution?.dependency?.taskRef ?? task.taskRef, original: task.original, depth: task.depth, expiresAt, anchor: task.anchor, ...(this.committedPriority(task) ? { priority: this.committedPriority(task) } : {}) });
   }
 
+  /** A genuine settled child result may justify fresh read-only progress assessment,
+   * never a timer/status poll, question, manual stop or arbitrary model proposal. */
+  private completedDependency(input: Inbound): boolean {
+    if (input.source !== "host" || input.hostEvent?.question || input.hostEvent?.assessmentStalled ||
+        this.hostExecution(input)?.status !== "completed" || !this.resultMandate(input)) return false;
+    const task = this.tasks(this.state(input.sessionKey)).find(t => t.id === input.taskId);
+    return !!task && !task.refusal && !task.closureOnly && !task.explicitBlocked && !task.evidenceStalled &&
+      (!task.termination || task.termination === "productive_budget_exhausted");
+  }
+
   /** Explicit scope selection uses stored original authority, never the short question. */
   private continuationTarget(s: SessionState, input: Inbound, id: string): DurableTask {
     const task = this.tasks(s).find(task => task.id === id);
     if (typeof id !== "string" || !id.trim() || id.length > 256 ||
         !task || !this.taskAllowed(task) || task.recoveryEnrollment === "held-legacy" || !task.original.trim() || !task.anchor?.id || !task.anchor.task.trim() || task.anchor.task !== task.original ||
-        !["active", "waiting", "blocked"].includes(task.state) || task.termination ||
+        !["active", "waiting", "blocked"].includes(task.state) || task.termination && !(id === input.taskId && this.completedDependency(input)) ||
         (task.expiresAt !== undefined && (!Number.isSafeInteger(task.expiresAt) || task.expiresAt <= this.now())) ||
         (task.wait && (!Number.isSafeInteger(task.wait.deadline) || task.wait.deadline <= this.now())) ||
         (id !== input.taskId && (input.source !== "channel" || this.hasPendingDependency(s.key, id) ||
@@ -1876,7 +1886,7 @@ export class Harness {
     if (input?.source === "host") {
       const mandate = this.resultMandate(input);
       if (!mandate) throw new ToolGuardError("parent_mandate_missing", "No live parent mandate for result continuation");
-      if (plan.state === "continue" && repetitions(this.tasks(this.state(key)).find(t => t.id === mandate.taskId)!) >= 20)
+      if (plan.state === "continue" && !this.completedDependency(input) && repetitions(this.tasks(this.state(key)).find(t => t.id === mandate.taskId)!) >= 20)
         throw new ToolGuardError("continuation_budget_exhausted", `Task ${mandate.taskId}: productive continuation budget exhausted; status rechecks only`);
     }
     if (!input || !this.sessions.get(key)?.prompting) throw Error("Continuation requires an active working turn");
@@ -1890,7 +1900,7 @@ export class Harness {
     if (plan.taskId !== undefined) {
       const s = this.sessions.get(key)!;
       const target = this.continuationTarget(s, input, plan.taskId);
-      if (plan.state === "continue" && repetitions(target) >= 20) throw Error("Continuation target budget exhausted");
+      if (plan.state === "continue" && !(target.id === input.taskId && this.completedDependency(input)) && repetitions(target) >= 20) throw Error("Continuation target has no verified advancement; await a completed child result or explicit operator continuation");
     }
     input.continuation = { ...(plan.taskId !== undefined ? { taskId: plan.taskId } : {}), state: plan.state, ...(plan.replyKind ? { replyKind: plan.replyKind } : {}), ...((plan.state === "continue" || plan.state === "blocked" || plan.wait) ? { next: plan.next } : {}),
       ...(plan.wait ? { wait: structuredClone(plan.wait) } : {}) };
@@ -3933,7 +3943,10 @@ export class Harness {
             const task = this.tasks(s).find(t => t.id === (input.continuation?.taskId ?? input.taskId));
             const evidenceAfter = await this.opts.progressEvidence?.(input).catch(() => undefined);
             if (task && !input.waitCheck && task.state !== "stopped" && s.cancelling !== input)
-              accountRepetition(task, evidenceExclusive && this.evidenceEpoch === evidenceEpoch ? evidenceBefore : undefined, evidenceAfter, this.assessedProgress.get(input));
+              accountRepetition(task, evidenceExclusive && this.evidenceEpoch === evidenceEpoch ? evidenceBefore : undefined, evidenceAfter, this.assessedProgress.get(input), this.completedDependency(input));
+            if (task?.termination === "productive_budget_exhausted" && this.completedDependency(input) && repetitions(task) < 20) {
+              task.termination = undefined; task.budgetAttentionId = undefined;
+            }
             this.assessedProgress.delete(input);
             const turnOutcome = this.activities.get(input)?.outcome;
             const plan = turnOutcome === "completed" ? this.taskPlans.get(input) : undefined;
@@ -4678,7 +4691,7 @@ export class Harness {
     let independentlyResolved = false;
     if (finalStatus !== "completed") input.continuation = undefined;
     else if ((input.source !== "host" || this.resultMandate(input)) && assessmentEligible() && this.opts.completionCheck && !this.paused && !this.stopping && !s.queue.length &&
-        input.source !== "api" && s.key !== "improvement:nightly" && repetitions(this.tasks(s).find(t => t.id === input.taskId) ?? { depth: input.taskId ? 20 : input.continuationDepth ?? 0 }) < 20 && !assessmentAbort.signal.aborted) {
+        input.source !== "api" && s.key !== "improvement:nightly" && (this.completedDependency(input) || repetitions(this.tasks(s).find(t => t.id === input.taskId) ?? { depth: input.taskId ? 20 : input.continuationDepth ?? 0 }) < 20) && !assessmentAbort.signal.aborted) {
       try {
         const assessmentInput = structuredClone(input);
         if (checkpoint?.taskId !== undefined) {

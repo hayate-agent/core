@@ -108,6 +108,22 @@ test("cross-check reuses the classifier's exact frozen prompt, not a second rend
   assert.equal(renders, 1); assert.equal(modelPrompt, classifierPrompt);
 });
 
+for (const state of ['continue', 'blocked', 'completed'] as const) test(`classifier stagnation check credits only independent continuing progress: ${state}`, async () => {
+  const registry = new ValidatorRegistry();
+  registry.register({ apiVersion: 1, name: 'classifier', version: 1, requiresModel: false,
+    async assess() { return { state: 'continue', next: 'Original permitted step' }; } });
+  registry.select('classifier');
+  let calls = 0;
+  const result = await assessCompletion({ review: async () => { throw Error('unused'); } }, input, 'report',
+    { task: 'scope' }, new AbortController().signal, undefined, Date.now, strategy, undefined, 2000, registry,
+    async () => ({ model: 'p/judge', backend: { review: async () => { calls++; return JSON.stringify({ state,
+      next: 'Different judge suggestion', progress: { advanced: true, fingerprint: 'verified outcome' } }); } } }), true);
+  assert.equal(calls, 1);
+  assert.equal(result?.state, 'continue');
+  assert.equal(result?.next, 'Original permitted step', 'progress enrichment cannot replace classifier admission');
+  assert.equal(result?.progress?.advanced, state === 'continue' ? true : undefined);
+});
+
 test("an uncertain cross-check reports the judge's own question, never the classifier's rationale", async t => {
   const env = await fixture(t, "done", 0.56);
   const diagnostics: unknown[] = [];

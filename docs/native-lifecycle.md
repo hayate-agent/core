@@ -217,6 +217,32 @@ old base, preventing an old self-update from pinning/downgrading that replacemen
 Source installs report the package version and exact Git revision; they do not
 invent a published release number for an untagged branch head.
 
+## Progress-based execution liveness
+
+Task depth and bounded evidence storage are not lifetime work limits. Main keeps
+256 recent progress identities and continues while tracked source bytes or an
+independently verified novel milestone advance. Repeated observations, timestamps,
+status polls and unchanged tests do not earn credit. Twenty consecutive stagnant
+turns still pause work visibly; restart alone does not reset that hold.
+
+A newly completed, task-bound worker result is independently assessed even if
+its parent previously reached that stagnation hold. Only a novel independently
+verified milestone renews that parent's progress allowance. Status polling,
+questions, failed workers, repeated receipts, refusals, explicit blocks, stops,
+expiry and operator holds do not renew it. No worker effect is replayed.
+
+Sequential workers can exceed twelve corrections of one step when the independent
+step assessor identifies new satisfied acceptance outcomes with stable progress
+fingerprints. Twelve consecutive corrections without such advancement still
+require parent reconciliation; differing tool output alone cannot sustain an
+unbounded loop. The short identical-result stall limit remains in force.
+
+Native `bash` operations default to **120 seconds per command**, not per task.
+Intentional longer builds can supply an explicit finite `timeout` in seconds.
+Timeout is a failed tool result, not task completion/cancellation or rollback:
+inspect actual effects before retrying and narrow recursive searches. SDK process
+group cleanup and normal approval/ownership/tool guards remain unchanged.
+
 ## Containers and existing deployment owners
 
 Containers keep native Git/npm installation disabled: their image belongs to
