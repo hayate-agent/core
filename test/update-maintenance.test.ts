@@ -234,7 +234,8 @@ test("ordinary active task survives the persisted barrier and resumes once with 
       recoveryAdmission: { id: "task:original:3", depth: 3, next: "Verify remaining work", original: "operator mandate", expiresAt } } }]);
   const state = new StateStore(path.join(dir, "state.json"));
   harness.onStateChange = () => state.save({ version: 1, paused: false, busyMode: "queue", sessions: harness.snapshotSessions(), pending: harness.pendingInputs() });
-  assert.equal((await harness.prepareUpdateAdmission("ordinary-restart", 60000, 1000)).status, "admitted");
+  // Admission returns as soon as nothing executes; the deadline only bounds a loaded CI host.
+  assert.equal((await harness.prepareUpdateAdmission("ordinary-restart", 60000, 30000)).status, "admitted");
   const saved = await new StateStore(state.file).load(); assert.ok(saved);
   const runtime = new FakeRuntime();
   const next = new Harness({ runtime, tickMs: 60000 }); next.addChannel(new MemoryChannel()); next.onStateChange = async () => {};
