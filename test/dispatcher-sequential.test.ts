@@ -1333,7 +1333,7 @@ test("correction is persisted before the corrected worker turn (restart-safe) an
   assert.ok(!again.calls.worker[0]!.prompt.includes("STEP 1/2:"));
 });
 
-test("identical correction wording permits five continuations with distinct observed batch receipts", async t => {
+test("identical correction wording permits five continuations with independently accepted batches", async t => {
   let assessments = 0;
   let turns = 0;
   const env = await setup(t, { plan: steps(["only", "simple"]),
@@ -2122,6 +2122,55 @@ test("changing test durations cannot buy hundreds of correction rounds in one ad
   const before = env.calls.worker.length;
   for (let i = 0; i < 10; i++) await env.dispatcher.kick();
   assert.equal(env.calls.worker.length, before, "ticks cannot reopen a bounded admission");
+});
+
+test("token drain: changing read output cannot buy corrections without an acceptance milestone", async t => {
+  let turns = 0;
+  const env = await setup(t, {
+    toolEvents: () => [{ name: "bash", detail: "read existing evidence", result: `same report; observed at ${++turns}` }],
+    worker: () => "The existing evidence has been reported again\nSTEP-STATUS: complete",
+    verdict: () => '{"state":"continue","next":"Read and report the same retained evidence"}',
+  });
+  const task = await env.run("Read-only verification of the retained report");
+  assert.equal(task.diagnosticCode, "assessment-stalled");
+  assert.equal(turns, 2, "repeated acceptance gap stops after one correction, before the stagnation ceiling");
+  assert.equal(task.workerRetry, undefined);
+  assert.equal(task.assessmentRetryAt, undefined);
+  assert.ok(task.intent, "unknown effects remain fenced; no fabricated completion");
+  const restored = await setup(t, { verdict: () => assert.fail("stalled work cannot revalidate on restart") },
+    { home: env.home, file: env.file });
+  await env.dispatcher.stop(); await env.harness.stop(1000);
+  await restored.dispatcher.start(); await restored.dispatcher.kick();
+  assert.equal(restored.calls.worker.length, 0);
+  assert.equal(restored.store.list()[0].checkpoint, task.checkpoint);
+});
+
+test("token drain: legacy receipt-only correction budget survives upgrade without a fresh batch", async t => {
+  const env = await setup(t, {
+    worker: () => "unchanged evidence\nSTEP-STATUS: complete",
+    verdict: '{"state":"continue","next":"Read the same report again"}',
+  }, { manualProgress: true });
+  let task = await env.run("Verify retained evidence");
+  await env.dispatcher.stop(); await env.harness.stop(1000);
+  const due = task.assessmentRetryAt!;
+  t.mock.method(Date, "now", () => due);
+  const claimed = await env.store.claim(task.id, { strategy: "sequential", version: 1, reconcile: true, replaySafe: false });
+  const legacy = state(task.checkpoint);
+  delete legacy.progress!.policy;
+  legacy.progress!.stalls = 0;
+  legacy.correction!.rounds = 316;
+  legacy.correction!.admissionRounds = 9;
+  await env.store.checkpoint(task.id, claimed.token!, JSON.stringify(legacy));
+  const restored = await setup(t, {
+    worker: () => assert.fail("upgrade must not buy another working correction"),
+    verdict: '{"state":"continue","next":"Read another timestamp"}',
+  }, { home: env.home, file: env.file, retainedTranscript: legacy.assessment!.reply });
+  await restored.dispatcher.start(); await restored.dispatcher.waitForExecution(task.id);
+  task = restored.store.list()[0];
+  if (task.status === "ready") task = await restored.retry(task.id);
+  assert.equal(task.diagnosticCode, "assessment-stalled");
+  assert.equal(restored.calls.worker.length, 0);
+  assert.ok(task.intent);
 });
 
 test("STEP-STATUS progress is unfinished work, never completion or a blocker", () => {

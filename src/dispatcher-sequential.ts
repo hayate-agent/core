@@ -55,9 +55,9 @@ export interface SequentialState {
   /** Last non-complete attempt of the current step; reconciled, never replayed blindly. */
   /** Bounded validator correction of the CURRENT step's retained worker; survives restart, binds the continuation budget. */
   correction?: { index: number; rounds: number; note: string; previousReport?: string; reportOnly?: boolean; decisionRevision?: number; admissionRounds?: number };
-  /** Host-observed successful tool-result receipts, not prose or validator notes.
+  /** Independently assessed acceptance milestones, never raw observation output.
    * Three consecutive no-progress corrections hold the step, never mark it complete. */
-  progress?: { index: number; stalls: number; receipts: string[]; gaps?: string[] };
+  progress?: { index: number; stalls: number; receipts: string[]; gaps?: string[]; policy?: 2 };
   prior?: { index: number; result: string; validation?: { diagnostic: CompletionDiagnostic; timeoutMs: number; failure?: CompletionFailureDetail } };
   /** Settled worker result and bounded inference budget; restart revalidates, never replays its effects. */
   assessment?: StepAssessment;
@@ -212,7 +212,7 @@ function readState(task: Readonly<Execution>): SequentialState | undefined | "in
         c.decisionRevision !== undefined && (!Number.isSafeInteger(c.decisionRevision) || c.decisionRevision < 0) || c.rounds < 1 || typeof c.note !== "string" || c.note.length > 1500 || c.previousReport !== undefined && (typeof c.previousReport !== "string" || c.previousReport.length > STEP_RESULT_LIMIT))) return "invalid";
     const p = state.progress;
     if (p !== undefined && (!p || p.index !== state.outcomes.length || !Number.isSafeInteger(p.stalls) || p.stalls < 0 ||
-        !Array.isArray(p.receipts) || p.receipts.length > 64 || p.receipts.some(r => typeof r !== "string" || !/^[a-f0-9]{64}$/.test(r)) || p.gaps !== undefined &&
+        !Array.isArray(p.receipts) || p.receipts.length > 64 || p.receipts.some(r => typeof r !== "string" || !/^[a-f0-9]{64}$/.test(r)) || (p.policy !== undefined && p.policy !== 2) || p.gaps !== undefined &&
         (!Array.isArray(p.gaps) || p.gaps.length > 64 || p.gaps.some(r => typeof r !== "string" || !/^[a-f0-9]{64}$/.test(r))))) return "invalid";
     const a = state.assessment;
     if (a !== undefined && (!a || typeof a !== "object" || a.index !== state.outcomes.length ||
@@ -762,11 +762,15 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
           await context.checkpoint(JSON.stringify(retained), notice);
           state = retained;
         };
-        // Seed the receipt set once from the already-settled initial worker.
-        // Arguments, tool counts, errors and prose are not progress receipts.
-        const receipts = (entries: StepEvidence) => [...new Set(entries.filter(e => !e.error && e.result?.trim()).map(e =>
-          createHash("sha256").update(JSON.stringify([e.name, e.result])).digest("hex")))];
-        if (!state.progress) state.progress = { index, stalls: 0, receipts: receipts(evidence).slice(0, 64) };
+        // A successful read/test is an observation, not an accepted outcome.
+        // Old policy reset stalls on changing timestamps, excerpts and durations;
+        // retain its evidence but do not grant another batch after a restart.
+        if (!state.progress) state.progress = { index, stalls: 0, receipts: [], policy: 2 };
+        if (state.progress.policy !== 2) {
+          state.progress.stalls = Math.max(state.progress.stalls,
+            Math.min(MAX_STALLED_CORRECTIONS, state.correction?.admissionRounds ?? state.correction?.rounds ?? 0));
+          state.progress.policy = 2;
+        }
         if (!state.assessment) await retain(0);
         let status = stepStatus(reply);
         // A retained effect-bearing inadequacy hold is also independently
@@ -985,13 +989,8 @@ ${STEP_STATUS_CONTRACT}`, route, { reportOnly });
           observed = more.observed ?? observed; tools += more.tools;
           evidence = [...evidence, ...more.evidence ?? []].slice(-STEP_EVIDENCE_LIMIT);
           const progress = state.progress!;
-          const novel = receipts(more.evidence ?? []).filter(receipt => !progress.receipts.includes(receipt));
-          // Retain a bounded recent receipt window, not a lifetime progress cap.
-          // Repeated observations inside this window (including A/B cycles) do
-          // not count again; an empty/no-tool response never advances it.
-          // New output is observation, never advancement credit. Only the next
-          // independent criterion-based judgment can reset semantic stagnation.
-          progress.receipts = [...progress.receipts, ...novel].slice(-64);
+          // Only the NEXT independent assessment can credit this correction.
+          // Raw tool-result novelty cannot reset stalls or evict milestone history.
           progress.stalls = Math.min(Number.MAX_SAFE_INTEGER, progress.stalls + 1);
           const nextAt = milestoneAdvanced || reportOnly ? undefined : Date.now() + assessmentRetryDelay(progress.stalls);
           // Persist the settled correction, progress history and due time together
