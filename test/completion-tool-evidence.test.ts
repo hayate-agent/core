@@ -30,6 +30,11 @@ test("tool evidence marks content blocks beyond its block bound", async () => {
   assert.match(out, /host omitted 8 later content blocks/);
 });
 
+test("PI tool updates expose progress without partial result or arguments", () => {
+  const event = toTurnEvent({ type: "tool_execution_update", toolName: "bash", toolCallId: "call-1", args: { secret: "private" }, partialResult: { content: "private" } } as any);
+  assert.deepEqual(event, { type: "tool_progress", name: "bash", callId: "call-1" });
+});
+
 test("PI tool events expose the result text (not getters) as bounded assessor evidence", () => {
   let inspected = false;
   const result = { content: [{ type: "text", text: book }], get details() { inspected = true; return {}; } };

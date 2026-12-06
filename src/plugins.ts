@@ -154,6 +154,8 @@ export interface OrderView {
   /** Open orders only: current runtime state (e.g. "läuft", "gestoppt", "angehalten (Rückfrage offen)") and the operator
    * commands that apply (`/orders start|stop <id>`, sent by the operator through the chat; the view itself grants nothing). */
   runtime?: string; actions?: Array<"start" | "stop">;
+  /** Retained unresolved main-turn calls; display only, never arguments or results. */
+  unresolvedActions?: Array<{ turnId: string; id: string; name: string; state: "pending" | "unknown" }>;
   steps: Array<{ id: string; title: string; status: "open" | "running" | "waiting" | "done" | "omitted" }>;
 }
 export interface HostOrders { list(sessionKey: string): OrderView[] }

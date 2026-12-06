@@ -6,7 +6,8 @@ const clip = (value: unknown, length: number): string => String(value ?? "").rep
 
 /** What a plugin may see of the operator's orders: the orders bound to ONE conversation, as plain bounded data (no sources, receipts or
  * authority). Read-only; closing or reopening an order stays with the operator command. */
-export function orderViews(store: Pick<ExecutionStore, "tasks" | "sessionTaskIds">, runtime: (id: string) => string | undefined = () => undefined): HostOrders {
+export function orderViews(store: Pick<ExecutionStore, "tasks" | "sessionTaskIds">, runtime: (id: string) => string | undefined = () => undefined,
+  unresolved: (id: string) => NonNullable<OrderView["unresolvedActions"]> = () => []): HostOrders {
   return {
     list(sessionKey: string): OrderView[] {
       const own = store.sessionTaskIds(sessionKey);
@@ -14,6 +15,7 @@ export function orderViews(store: Pick<ExecutionStore, "tasks" | "sessionTaskIds
         id: clip(task.id, 80), status: task.operatorStatus, original: clip(task.original, MAX_TEXT), at: task.lastOperatorAt,
         // What the agent is doing with an open order right now, and which operator command (/orders start|stop) applies.
         ...(task.operatorStatus === "open" ? orderState(safe(runtime, task.id)) : {}),
+        unresolvedActions: unresolved(task.id).slice(0, MAX_STEPS).map(action => ({ turnId: clip(action.turnId, 128), id: clip(action.id, 128), name: clip(action.name, 128), state: action.state })),
         steps: (task.plan ?? []).slice(0, MAX_STEPS).map(step => ({ id: clip(step.id, 80), title: clip(step.title, MAX_TEXT), status: step.status })),
       }));
     },

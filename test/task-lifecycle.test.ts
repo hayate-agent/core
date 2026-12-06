@@ -31,6 +31,98 @@ async function storeFixture(t: import("node:test").TestContext) {
   return { home, file, store };
 }
 
+test("interrupted settlement commits task outcome with the turn", async t => {
+  const { store, file } = await storeFixture(t);
+  const ref = await store.enrollTask("room", "operator", "Original", "operator", "operator");
+  await store.beginTurn("interrupted", "room");
+  assert.equal(await store.resolveInterruptedTurn("interrupted", "room", 0, {
+    consumed: [], outbox: [], taskOutcome: { ref, expectedRevision: 1, eventId: "interrupted", technical: { state: "blocked", evidence: "Interrupted" } },
+  }), "settled");
+  const reload = new ExecutionStore(file); await reload.load();
+  assert.equal(reload.coreTask(ref.id)!.technical.state, "blocked");
+  assert.equal(reload.coreTask(ref.id)!.revision, 2);
+  assert.equal(reload.snapshot().turns!.find(turn => turn.id === "interrupted")!.state, "settled");
+});
+
+test("stale interrupted outcome settles without changing a closed task", async t => {
+  const { store, file } = await storeFixture(t);
+  const ref = await store.enrollTask("room", "operator", "Original", "operator", "operator");
+  await store.beginTurn("interrupted", "room");
+  await store.decideTask(ref, 1, "human", "close", "Done");
+  assert.equal(await store.resolveInterruptedTurn("interrupted", "room", 0, {
+    consumed: [], outbox: [], taskOutcome: { ref, expectedRevision: 1, eventId: "interrupted", technical: { state: "blocked" } },
+  }), "settled");
+  const reload = new ExecutionStore(file); await reload.load();
+  assert.equal(reload.coreTask(ref.id)!.operatorStatus, "done");
+  assert.equal(reload.coreTask(ref.id)!.revision, 2);
+  assert.equal(reload.snapshot().turns!.find(turn => turn.id === "interrupted")!.state, "settled");
+});
+
+test("stopped interrupted turn cannot change the task outcome", async t => {
+  const { store, file } = await storeFixture(t);
+  const ref = await store.enrollTask("room", "operator", "Original", "operator", "operator");
+  await store.beginTurn("interrupted", "room");
+  await store.stopTurn("interrupted", "room");
+  assert.equal(await store.resolveInterruptedTurn("interrupted", "room", 1, {
+    consumed: [], outbox: [], taskOutcome: { ref, expectedRevision: 1, eventId: "interrupted", technical: { state: "blocked" } },
+  }), "settled");
+  const reload = new ExecutionStore(file); await reload.load();
+  assert.equal(reload.coreTask(ref.id)!.revision, 1);
+  const turn = reload.snapshot().turns!.find(item => item.id === "interrupted")!;
+  assert.equal(turn.state, "settled");
+  assert.equal(turn.settlement!.taskOutcome!.eventId, "interrupted", "outcome remains recorded as evidence without changing the task");
+});
+
+test("duplicate interrupted outcome preserves the existing task receipt", async t => {
+  const { store, file } = await storeFixture(t);
+  const ref = await store.enrollTask("room", "operator", "Original", "operator", "operator");
+  const data = store.snapshot();
+  const outcome = { ref, expectedRevision: 1, eventId: "interrupted", technical: { state: "open" as const } };
+  commitTaskOutcome(data.taskBook!, outcome, 1000);
+  await writeFile(file, JSON.stringify(data));
+  const reload = new ExecutionStore(file); await reload.load();
+  await reload.beginTurn("interrupted", "room");
+  assert.equal(await reload.resolveInterruptedTurn("interrupted", "room", 0, { consumed: [], outbox: [], taskOutcome: outcome }), "settled");
+  const after = new ExecutionStore(file); await after.load();
+  assert.equal(after.coreTask(ref.id)!.revision, 2);
+  assert.equal(after.snapshot().turns!.find(item => item.id === "interrupted")!.state, "settled");
+});
+
+test("conflicting interrupted outcome rolls back the turn settlement", async t => {
+  const { store, file } = await storeFixture(t);
+  const ref = await store.enrollTask("room", "operator", "Original", "operator", "operator");
+  const data = store.snapshot();
+  commitTaskOutcome(data.taskBook!, { ref, expectedRevision: 1, eventId: "interrupted", technical: { state: "open" } }, 1000);
+  await writeFile(file, JSON.stringify(data));
+  const reload = new ExecutionStore(file); await reload.load();
+  await reload.beginTurn("interrupted", "room");
+  await assert.rejects(reload.resolveInterruptedTurn("interrupted", "room", 0, {
+    consumed: [], outbox: [], taskOutcome: { ref, expectedRevision: 1, eventId: "interrupted", technical: { state: "blocked" } },
+  }), /Outcome identity conflict/);
+  const after = new ExecutionStore(file); await after.load();
+  assert.equal(after.coreTask(ref.id)!.revision, 2);
+  assert.equal(after.snapshot().turns!.find(item => item.id === "interrupted")!.state, "running");
+});
+
+test("failed durable interrupted settlement rolls back the task and turn", async t => {
+  const { store, file } = await storeFixture(t);
+  const ref = await store.enrollTask("room", "operator", "Original", "operator", "operator");
+  await store.beginTurn("interrupted", "room");
+  const storage = (store as unknown as { storage: { save: (...args: any[]) => Promise<void> } }).storage;
+  const save = storage.save;
+  storage.save = async () => { throw Error("simulated ledger write failure"); };
+  const settlement = { consumed: [], outbox: [], taskOutcome: { ref, expectedRevision: 1, eventId: "interrupted", technical: { state: "blocked" as const } } };
+  await assert.rejects(store.resolveInterruptedTurn("interrupted", "room", 0, settlement), /simulated ledger write failure/);
+  assert.equal(store.coreTask(ref.id)!.revision, 1);
+  assert.equal(store.turn("interrupted", "room")!.state, "running");
+  const reload = new ExecutionStore(file); await reload.load();
+  assert.equal(reload.coreTask(ref.id)!.revision, 1);
+  assert.equal(reload.turn("interrupted", "room")!.state, "running");
+  storage.save = save;
+  assert.equal(await store.resolveInterruptedTurn("interrupted", "room", 0, settlement), "settled");
+  assert.equal(store.coreTask(ref.id)!.revision, 2);
+});
+
 test("operator completion is independent of failed validation, idempotent, and permanent for its generation", () => {
   const { book, ref, task } = fixture();
   commitTaskOutcome(book, { ref, expectedRevision: 1, eventId: "turn", technical: { state: "blocked", evidence: "Approval still missing" } }, 1100);
@@ -413,7 +505,9 @@ test("receipt capacity archives exact originals and cannot block operator closur
   assert.equal(reload.coreTask(ref.id)!.operatorStatus, "done");
   assert.ok(reload.coreTask(ref.id)!.receiptArchive!.count > 0); assert.ok(reload.coreTask(ref.id)!.receipts.length < 480);
   await reload.beginTurn("progress-1", "room");
-  await reload.settleTurn("progress-1", "room", { consumed: [], outbox: [], taskOutcome: { ref, expectedRevision: 1, eventId: "progress-1", technical: { state: "open" } } });
+  await assert.rejects(reload.resolveInterruptedTurn("progress-1", "room", 0, { consumed: [], outbox: [], taskOutcome: { ref, expectedRevision: 1, eventId: "progress-1", technical: { state: "blocked" } } }), /Archived outcome identity conflict/);
+  assert.equal(reload.snapshot().turns!.find(turn => turn.id === "progress-1")!.state, "running");
+  assert.equal(await reload.resolveInterruptedTurn("progress-1", "room", 0, { consumed: [], outbox: [], taskOutcome: { ref, expectedRevision: 1, eventId: "progress-1", technical: { state: "open" } } }), "settled");
   assert.equal(reload.coreTask(ref.id)!.operatorStatus, "done"); assert.equal(reload.coreTask(ref.id)!.revision, 513);
 });
 

@@ -615,6 +615,17 @@ async function main(argv: string[]): Promise<void> {
       await improvement?.before(input);
       await plugins.policies.prepare(cwdFor(input.sessionKey), input);
     },
+    // Same turn after a verified crash recovery: fresh authority and integrity
+    // checks only. The turn's improvement reservation and review preparation
+    // already completed in beforeTurn and are not repeated.
+    beforeRecoveryContinuation: async (input) => {
+      subagents.beforeTurn(input.sessionKey);
+      dispatchRuntime?.beforeTurn(input.sessionKey);
+      await protectedContent.verify();
+      // Required/quarantined policy readiness stays a fresh gate; per-tool
+      // policies.beforeTool still runs for every new call of the continuation.
+      plugins.policies.assertReady();
+    },
     reportOutput: (input, output) => plugins.reportProcessing.record(input, output),
     reportContext: input => plugins.reportProcessing.context(input),
     turnCommitted: async (input) => { await improvement?.committed(input); },
@@ -857,7 +868,7 @@ async function main(argv: string[]): Promise<void> {
   const componentPlugins = await components.startupPlugins(config.plugins ?? []).catch(error => {
     log(`components unavailable: ${error instanceof Error ? error.message : error}`); return [] as string[];
   });
-  await plugins.load([...(config.plugins ?? []), ...componentPlugins], { agent: config.agent, home: config.home, cwd: config.cwd, executionContexts: executionContextCapability, foregroundWork: work => harness.withForegroundWork(work), mcpTools: mcp.dashboardHost(config.cwd), orders: orderViews(executions, id => harness.orderRuntime(id)), cron: { list: key => scheduler.view(key) }, models: { list: async () => (await runtime.modelChoices?.()) ?? [], selection: () => operatorSelection.get(), defaults: async (cwd) => runtime.newChatDefaults?.(cwd) ?? effectiveModels() }, config: hostConfig(configOverlays) }, [...builtinCommandNames, "sessions", "resume", ...skills.map((s) => s.name)], ["console", "api", "dispatch", ...Object.keys(bundledGatewayModules()), ...harness.channels.keys()], [agentLifecycle.plugin(), ...(config.typeSafeDecisions ? [typeSafeDecisionPlugin, createTypeSafeAPIPlugin(config.typeSafeDecisions)] : []), languageService(() => settings.effective().language ?? {}), configOverlayPlugin(configOverlays), hashtag.plugin, cronCheckpointPlugin(harness), operatorRulesPlugin(harness, operatorRules, key => {
+  await plugins.load([...(config.plugins ?? []), ...componentPlugins], { agent: config.agent, home: config.home, cwd: config.cwd, executionContexts: executionContextCapability, foregroundWork: work => harness.withForegroundWork(work), mcpTools: mcp.dashboardHost(config.cwd), orders: orderViews(executions, id => harness.orderRuntime(id), id => harness.orderUnresolvedActions(id)), cron: { list: key => scheduler.view(key) }, models: { list: async () => (await runtime.modelChoices?.()) ?? [], selection: () => operatorSelection.get(), defaults: async (cwd) => runtime.newChatDefaults?.(cwd) ?? effectiveModels() }, config: hostConfig(configOverlays) }, [...builtinCommandNames, "sessions", "resume", ...skills.map((s) => s.name)], ["console", "api", "dispatch", ...Object.keys(bundledGatewayModules()), ...harness.channels.keys()], [agentLifecycle.plugin(), ...(config.typeSafeDecisions ? [typeSafeDecisionPlugin, createTypeSafeAPIPlugin(config.typeSafeDecisions)] : []), languageService(() => settings.effective().language ?? {}), configOverlayPlugin(configOverlays), hashtag.plugin, cronCheckpointPlugin(harness), operatorRulesPlugin(harness, operatorRules, key => {
     const input = harness.sessions.get(key)?.current;
     return !!input && (input.source === "api" && input.operatorIngress === true || input.source === "channel" &&
       isOperatorInput(input, admins));
