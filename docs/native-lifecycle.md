@@ -117,45 +117,22 @@ softwareUpdates:
     core: {repository: 'https://git.vanillacore.net/harness/core.git', branch: main}
     plugins: {repository: 'https://git.vanillacore.net/harness/plugins.git', branch: main}
     webui: {repository: 'https://git.vanillacore.net/harness/webui.git', branch: main}
-# Required for NEW preparation/activation when the agent WebUI is enabled.
-# TOP-LEVEL key, never inside softwareUpdates (see rollout order below).
+# Optional, informational. TOP-LEVEL key, never inside softwareUpdates.
 pairQualification:
   api: https://git.vanillacore.net/api/v1/repos/harness/webui
   publisher: harness-promotion
 ```
 
-The installed owner reads the public Forgejo status for the exact WebUI commit,
-requiring context `hayate-pair-v1/plugins-<full Plugins SHA>` and the configured
-publisher. Both source repository URLs must match that authority's namespace;
-there is no candidate-chosen verifier or self-certified `prepared.json` evidence.
-The configured publisher is trusted to run exact-pair acceptance in release CI;
-a syntactically matching Actions link is not an independent workflow attestation.
-The central integrator additionally checks private workflow metadata. No publisher
-credential or browser suite is installed on native agents. Forks/other providers
-need their own supported qualification authority; GitHub defaults alone do not
-supply one. Composed variants are refused until payload-specific qualification exists.
-Core's Plugins lock must also equal the qualified external Plugins revision;
-vendored payloads are refused by this source-only gate. Neither an older locked
-revision nor vendored bytes may borrow evidence for the latest external checkout.
-Align Core's lock through its normal reviewed refresh before activation. A separate
-qualification for multiple/composed payloads is not implemented by this verifier.
+**Pair qualification is informational and never blocks an update.** When configured,
+the owner reads the public Forgejo status `hayate-pair-v1/plugins-<Plugins SHA>` of the
+exact WebUI commit from the configured publisher. If it is missing, red, unreachable or
+not configured, the update is still prepared and activated; the status detail only adds
+"WebUI/Plugins pair not yet CI-qualified (informational …)".
 
-Missing policy, unavailable evidence, wrong sources/revisions or a non-success
-latest status block preparation and fresh activation. The owner checks again at
-explicit install and after the old child exits. If that final check fails, it
-retains and resumes the last-good selection; already-selected boot remains offline
-and does not require CI.
-
-**Rollout order (bootstrap limitation).** The `pairQualification` block is a top-level
-configuration key because launchers that predate this change reject unknown keys inside
-`softwareUpdates` before they delegate to the selected installation, which would stop the
-agent from starting. They ignore unknown top-level keys, so the block may be added at any
-time without affecting an older launcher or runtime; do not nest it under
-`softwareUpdates`. The first activation of the enforcing Core is performed by the old
-owner, i.e. **it is not covered by this gate**; verify that one release by hand. Until the
-enforcing Core runs and the block is present, every further update of a WebUI-enabled
-agent stops in status `failed` with an explicit "authority is not enrolled" detail and
-keeps the current installation. Agents without an enabled WebUI are unaffected.
+Compatibility between Core, Plugins and WebUI is negotiated at runtime: components
+announce their features and capabilities, and clients offer only what the other side
+announces (older agents simply get no panel or control for a feature they lack).
+A red CI on the newest commit must never freeze a fleet on an old release.
 
 The external foreground owner does the source/build work, not a Main or Dispatcher
 turn. Commands return a durable scheduling receipt before installation can stop
