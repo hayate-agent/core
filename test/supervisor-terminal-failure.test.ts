@@ -20,10 +20,10 @@ for (const state of ["waiting", "blocked", "completed"] as const) {
         completionCheck: (input, reply, signal, diagnostic) => assessCompletion({ review: async () => {
           if (++checks === 1) {
             if (failure === "missing") options.completionCheck = undefined;
-            return JSON.stringify({ state: "continue", next: "Run the authorized isolated test" });
+            return JSON.stringify({ state: "continue", next: "Run the authorized isolated test", acceptance: {contractVersion:input.doneContract!.version,criterionId:"K0",observed:"Initial result retained",missing:"Authorized isolated test proof"} });
           }
           if (failure === "error") throw Error("backend unavailable");
-          if (failure === "invalid") return '{"state":"continue","next":""}';
+          if (failure === "invalid") return JSON.stringify({state:"continue",next:"",acceptance:{contractVersion:input.doneContract!.version,criterionId:"K0",observed:"Prior result",missing:"Test result"}});
           return "";
         } }, input, reply, { task: input.completionAnchor!.task }, signal, undefined, Date.now, completionPrompt, diagnostic) };
       h = new Harness(options);

@@ -126,7 +126,7 @@ for (const failure of [false, true]) {
     const h = new Harness({ runtime, tickMs: 60000, contextMaintenance: maintenance,
       completionCheck: (input, reply, signal) => assessCompletion({ review: async () => {
         events.push("check");
-        return JSON.stringify(turns === 1 ? { state: "continue", next: "Run remaining authorized regression", contextPreparation: preparation } : { state: "completed" });
+        return JSON.stringify(turns === 1 ? { state: "continue", next: "Run remaining authorized regression", contextPreparation: preparation, acceptance: {contractVersion:input.doneContract!.version,criterionId:"K0",observed:"Update verified; context exhausted",missing:"Regression verification evidence"} } : { state: "completed" });
       } }, input, reply, input.completionAnchor ? { task: input.completionAnchor.task } : undefined, signal) });
     h.addChannel(new MemoryChannel()); h.onStateChange = async () => {};
     try {

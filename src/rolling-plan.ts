@@ -17,6 +17,9 @@ export async function archiveCompletedPrefix(state: SequentialState, context: Di
   next.planHistory = history;
   next.nextStepId ??= Math.max(...ids) + 1;
   next.plan = next.plan.slice(count); next.stepIds = ids.slice(count); next.outcomes = [];
+  // Completed criteria are retained by the exact archived step/evidence. Do not
+  // accumulate another lifetime-sized contract map in the active checkpoint.
+  if (next.contracts) for (const id of ids.slice(0, count)) delete next.contracts[String(id)];
   const move = <T extends { index: number }>(value: T | undefined): T | undefined => value ? { ...value, index: value.index - count } : undefined;
   next.assessment = move(next.assessment); next.correction = move(next.correction); next.progress = move(next.progress);
   next.prior = move(next.prior); next.escalation = move(next.escalation);

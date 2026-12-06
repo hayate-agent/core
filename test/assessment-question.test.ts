@@ -56,7 +56,7 @@ test("relative operator times are resolved against the agent timezone and the ta
   assert.doesNotMatch(facts, /return continue/, "host time facts never steer the assessor toward productive admission");
   assert.equal(hostTimeContext(input, { task: "x" }, received), "", "no configured timezone, no invented facts");
   const rendered = renderCompletionPrompt(() => "BASE", input, "reply", { task: "x", timezone: "Europe/Berlin" }, () => received);
-  assert.match(rendered!, /^BASE\nHOST TIME FACTS/);
+  assert.match(rendered!, /\nBASE\nHOST TIME FACTS/);
 });
 
 test("relative times get a reference date only from their own message's host timestamp", () => {

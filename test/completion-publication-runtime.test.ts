@@ -21,7 +21,7 @@ for (const checkpoint of ["blocked", "completed", "waiting"] as const) test(`pub
       checks++;
       const data = JSON.parse(prompt.slice(prompt.indexOf("DATA: ") + 6));
       assert.equal(data.task, original);
-      return JSON.stringify(checks === 1 ? { state: "continue", next: "Verify required CI, then merge only if green within the original mandate" } : { state: "completed" });
+      return JSON.stringify(checks === 1 ? { state: "continue", next: "Verify required CI, then merge only if green within the original mandate", acceptance: { contractVersion: input.doneContract!.version, criterionId: "K0", observed: "PR published; integration not verified", missing: "Required green CI and integration proof" } } : { state: "completed" });
     } }, input, reply, { task: input.completionAnchor!.task }, signal, undefined, () => 1000) });
   h.addChannel(new MemoryChannel()); h.onStateChange = async () => {
     if (h.pendingInputs().some(i => i.continuationDepth === 1)) saved = true;

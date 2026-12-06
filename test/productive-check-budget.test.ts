@@ -58,7 +58,7 @@ for (const kind of ['checks', 'analysis'] as const) test(`productive ${kind} wit
     completionCheck: (input, reply, signal) => assessCompletion({ review: async prompt => {
       if (kind === 'checks') assert.match(prompt, new RegExp(`Verified distinct regression ${turns}: PASS`));
       return JSON.stringify({ state: turns < 35 ? 'continue' : 'completed',
-        next: 'Verify the next authorized requirement', progress: { fingerprint: `requirement-${turns}`, advanced: true } });
+        next: 'Verify the next authorized requirement', acceptance: {contractVersion:input.doneContract!.version,criterionId:'K0',observed:`Verified requirement ${turns}`,missing:'Remaining approved requirements'}, progress: { fingerprint: `requirement-${turns}`, advanced: true } });
     } }, input, reply, { task: input.completionAnchor!.task }, signal) });
   h.addChannel(new MemoryChannel()); h.onStateChange = async () => {};
   try {

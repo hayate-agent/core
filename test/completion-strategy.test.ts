@@ -12,7 +12,7 @@ test("custom advisory prompt is selected but host still rejects expiry and inval
   const prompt = await completionStrategy(home, "strategy.mjs", { apiVersion: 1, prompt() { throw Error("not selected"); } });
   const input = { sessionKey: "test", text: "finish approved work", source: "channel" as const };
   let calls = 0;
-  const backend = { async review(text: string) { calls++; assert.equal(text, "custom"); return '{"state":"continue","next":"verify approved result"}'; } };
+  const backend = { async review(text: string) { calls++; assert.ok(text.startsWith("Definition-of-Done")); assert.ok(text.endsWith("\ncustom")); return '{"state":"continue","next":"verify approved result"}'; } };
   assert.deepEqual(await assessCompletion(backend, input, "unfinished", { task: input.text, expiresAt: 2000 }, new AbortController().signal, undefined, () => 1000, prompt), { state: "continue", next: "verify approved result", expiresAt: 2000 });
   assert.equal(await assessCompletion(backend, input, "unfinished", { task: input.text, expiresAt: 1000 }, new AbortController().signal, undefined, () => 1000, prompt), undefined);
   assert.equal(calls, 1);
