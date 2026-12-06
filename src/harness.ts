@@ -4522,12 +4522,12 @@ export class Harness {
   private readonly exactToolReceipts = new Map<string, string[]>();
   private readonly assessedProgress = new WeakMap<Inbound, { fingerprint?: string; advanced?: boolean; normal?: boolean; receipt?: string }>();
 
-  private readonly mainTurnProgress = new WeakMap<Inbound, () => void>();
+  private readonly mainTurnProgress = new WeakMap<Inbound, (event?: TurnEvent) => void>();
   private readonly mainTurnToolEvidence = new WeakMap<Inbound, (event: Extract<TurnEvent, { type: "tool" }>) => void>();
   private readonly mainTurnToolDispatch = new WeakMap<Inbound, NonNullable<PromptOptions["beforeToolDispatch"]>>();
   private readonly mainTurnToolResult = new WeakMap<Inbound, NonNullable<PromptOptions["afterToolExecution"]>>();
 
-  /** Observe silence only: never cancel, release ownership, or retry the live turn. */
+  /** Diagnose silence; only escalate when no unresolved tool owns an effect. */
   private async runMonitoredMainTurn(s: SessionState, input: Inbound, selectedHistory: string): Promise<void> {
     if (s.key.startsWith("dispatch:")) return this.runTurn(s, input, selectedHistory);
     const turnId = input.executionTurnId ?? input.id ?? randomUUID();
@@ -4539,18 +4539,29 @@ export class Harness {
     // owns any retry. Progress after the diagnostic re-arms this timer.
     const abortDelay = this.opts.mainTurnStallAbortMs ?? delay;
     let abortTimer: ReturnType<typeof setTimeout> | undefined;
+    const activeTools: Array<{ name: string; callId?: string }> = [];
     const armAbort = () => {
       if (abortTimer) clearTimeout(abortTimer);
-      if (!(abortDelay > 0)) return;
+      if (!(abortDelay > 0) || activeTools.length) return;
       abortTimer = setTimeout(() => {
+        if (activeTools.length) return;
         this.log(`stalled main turn ${turnId} in ${s.key}: no progress for ${Math.round((delay + abortDelay) / 1000)}s; aborting`);
         this.turnAbort.get(s.key)?.abort();
         void Promise.resolve(s.session?.abort()).catch(error => this.log(`stalled turn abort failed: ${error instanceof Error ? error.message : error}`));
       }, abortDelay);
       abortTimer.unref?.();
     };
-    const progress = () => {
+    const progress = (event?: TurnEvent) => {
+      if (event?.type === "tool") {
+        if (event.phase === "start") activeTools.push({ name: event.name, callId: event.callId });
+        else {
+          let index = event.callId ? activeTools.findIndex(tool => tool.callId === event.callId) : -1;
+          if (index < 0) index = activeTools.findIndex(tool => tool.name === event.name && (!event.callId || !tool.callId));
+          if (index >= 0) activeTools.splice(index, 1);
+        }
+      }
       if (timer) clearTimeout(timer);
+      if (abortTimer) clearTimeout(abortTimer);
       if (reported) { armAbort(); return; }
       timer = setTimeout(() => {
         armAbort();
@@ -4647,7 +4658,7 @@ export class Harness {
     let exactComplete = true;
     await typingCh?.typing?.(to!, true).catch(() => undefined);
     const onEvent = (event: TurnEvent) => {
-          this.mainTurnProgress.get(input)?.();
+          this.mainTurnProgress.get(input)?.(event);
           if (event.type === "tool") this.mainTurnToolEvidence.get(input)?.(event);
           activity.event(event);
           // Control-plane nudges are not work results; keep bounded assessor context below.
