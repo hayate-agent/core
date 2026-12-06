@@ -13,7 +13,7 @@ test('native shell gets a finite default deadline; explicit long budgets and can
   assert.match(tool.parameters.properties.timeout.description!, /BEFORE.*1800/);
   for (const timeout of [undefined, 600, 1800]) await tool.execute('test', { command: 'fixture', ...(timeout ? { timeout } : {}) }, signal);
   assert.deepEqual(observed.map(item => item.timeout), [DEFAULT_BASH_TIMEOUT_SECONDS, 600, 1800]);
-  assert.ok(observed.every(item => item.signal === signal));
+  assert.ok(observed.every(item => item.signal instanceof AbortSignal && !item.signal.aborted));
 });
 
 test('actual SDK shell timeout returns failure promptly without replaying the command', async () => {

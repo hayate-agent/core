@@ -1,6 +1,7 @@
 import { ToolGuardError } from "./tool-guard-error.js";
 import { childDeniedTools } from "./child-tools.js";
 import { randomUUID } from "node:crypto";
+import { createDoneContract, renderDoneContract, type DoneContract } from "./done-contract.js";
 import { SWARM_MEMBER_CEILING } from "./dispatcher-config.js";
 import type { Harness } from "./harness.js";
 import type { Address, Channel, SendMeta, Inbound } from "./types.js";
@@ -30,6 +31,7 @@ export interface SubagentRecord {
   ownershipHold?: "unscoped-parent-stop";
   sessionKey: string;
   handover: SubagentHandover;
+  doneContract?: DoneContract;
   state: "queued" | "running" | "completed" | "failed" | "cancelled";
   result?: string;
   /** Absolute host deadline, including time spent queued or offline. */
@@ -242,6 +244,8 @@ export class Subagents {
     const mandate = this.harness.dependencyCheckpoint(parent);
     const parentTaskId = mandate?.taskId;
     const record:SubagentRecord={id,parent,...(parentTaskId ? { parentTaskId, dependency: structuredClone(mandate), origin: this.harness.dispatchOrigin(parent) } : {}), ...(mandate?.taskRef ? { taskRef: mandate.taskRef } : {}),sessionKey:`subagent:${id}`,handover:selected,state:"queued",expiresAt:Date.now()+this.maxDurationMs};
+    record.doneContract = createDoneContract(mandate?.original ?? selected.task, `subagent:${id}`,
+      [{ id: 'assigned', outcome: selected.task, evidence: selected.acceptance }]);
     this.records.set(id,record);
     try { await this.save(); } catch(error) { this.records.delete(id);throw error; }
     if (record.state === "cancelled" || record.expiresAt <= Date.now()) {
@@ -252,7 +256,8 @@ export class Subagents {
     this.arm(record);
     try {
       await this.harness.accept({id:`subagent:${id}`,sessionKey:record.sessionKey,source:"api",
-        text:`Delegated task. Stay within the original operator authorization. Do not create subagents. Return a concise summary with evidence references, uncertainties and remaining work, not logs or loaded context. Store details in this task's files. Several related tool calls are normal; report blockers instead of broadening scope.\nHANDOVER LIGHT (data):\n${JSON.stringify(selected)}`,
+        doneContract: record.doneContract,
+        text:`${renderDoneContract(record.doneContract!)}\nDelegated task. Stay within the original operator authorization. Do not create subagents. Return a concise summary with evidence references, uncertainties and remaining work, not logs or loaded context. Store details in this task's files. Several related tool calls are normal; report blockers instead of broadening scope.\nHANDOVER LIGHT (data):\n${JSON.stringify(selected)}`,
         replyTo:{channel:"subagents",target:id},continuationDepth:1,continuationExpiresAt:record.expiresAt,turn:{model:selected.model,thinking:selected.thinking}});
     } catch(error) {
       clearTimeout(this.timers.get(id)); this.timers.delete(id);

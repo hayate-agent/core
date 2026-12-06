@@ -7,7 +7,7 @@ import { ExecutionStore } from "../src/execution.js";
 import { Harness, type DurableTask } from "../src/harness.js";
 import { FakeRuntime } from "./fakes.js";
 
-test("exhausted scheduled occurrence is held without closing it or affecting a later occurrence", async t => {
+test("exhausted scheduled assessment is held without closing the mandate or affecting later occurrences", async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "scheduled-recovery-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const store = new ExecutionStore(path.join(dir, "executions.json")); await store.load();
@@ -26,12 +26,13 @@ test("exhausted scheduled occurrence is held without closing it or affecting a l
     const saved = h.snapshotSessions()[0]!.task!;
     assert.equal(checks, 0); assert.equal(runtime.opened.length, 0);
     assert.equal(saved.state, "blocked"); assert.equal(saved.termination, "recovery_assessment_failed");
-    assert.equal(saved.recoveryRetry?.attempts, 6);
+    assert.equal(saved.recoveryRetry?.attempts, 6, "exhaustion retains evidence and cannot reset its own budget");
+    assert.equal(h.pendingInputs().length, 0, "an absent verdict never admits productive work");
     assert.equal(store.coreTask(ref.id)!.operatorStatus, "open");
     assert.equal(store.coreTask(next.id)!.operatorStatus, "open");
     const reloaded = new Harness({ runtime: new FakeRuntime(), executionStore: store, taskLifecycle: { enabled: true }, completionCheck: async () => { checks++; return undefined; } });
     reloaded.restoreSessions(JSON.parse(JSON.stringify(h.snapshotSessions()))); reloaded.onStateChange = async () => {};
-    try { await reloaded.recoverTasks(); assert.equal(checks, 0); assert.equal(reloaded.state(key).task!.state, "blocked"); }
+    try { await reloaded.recoverTasks(); assert.equal(checks, 0); assert.equal(reloaded.state(key).task!.state, "blocked"); assert.equal(reloaded.pendingInputs().length, 0); }
     finally { await reloaded.stop(0); }
   } finally { await h.stop(0); }
 });

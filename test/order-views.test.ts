@@ -11,7 +11,7 @@ test("a plugin sees only the orders bound to the conversation it asks for, as bo
   assert.deepEqual(views.list("chat2").map(order => order.id), ["b"]);
   assert.deepEqual(views.list("nobody"), []); assert.deepEqual(views.list(""), []); assert.deepEqual(views.list(undefined as never), []);
   const [first] = views.list("chat1");
-  assert.deepEqual(first.steps, [{ id: "p1", title: "Read the code", status: "done" }, { id: "p2", title: "Fix it [31m now", status: "running" }], "control characters and line breaks become single spaces");
+  assert.deepEqual(first.steps, [{ id: "p1", title: "Read the code", status: "done" }, { id: "p2", title: "Fix it [31m now", status: "open" }], "control characters are sanitized; a stored running claim without live ownership is not live work");
   assert.equal(JSON.stringify(views.list("chat1")).includes("secret source text"), false, "sources are not exposed");
   assert.equal("receipts" in first || "sources" in first || "generation" in first, false, "no receipts, sources or authority fields");
 });
@@ -27,6 +27,26 @@ test("open orders carry their runtime state and the applicable operator command;
   const states: Record<string, string> = { a: "angehalten (Rückfrage offen) – /orders start", b: "läuft", c: "läuft" };
   const views = orderViews(store([task("a"), task("b"), task("c", { operatorStatus: "done" }), task("d")], { k: ["a", "b", "c", "d"] }), id => states[id]).list("k");
   assert.deepEqual(views.map(v => [v.id, v.runtime, v.actions]), [["a", "angehalten (Rückfrage offen)", ["start"]], ["b", "läuft", ["stop"]], ["c", undefined, undefined], ["d", undefined, undefined]]);
+});
+
+test("stored running steps reflect execution ownership, not stale plan claims", () => {
+  for (const runtime of ["läuft", "Worker aktiv", "wartet", "angehalten (Wartebedingung fehlt) – /orders start", "Prüfung ausstehend"]) {
+    const data = task("a", { plan: [{ id: "p", title: "Dashboard", kind: "delivery", status: "running", sourceId: "s" }] });
+    const view = orderViews(store([data], { k: ["a"] }), () => runtime).list("k")[0];
+    assert.equal(view.steps[0].status, ["läuft", "Worker aktiv"].includes(runtime) ? "running" : runtime === "Prüfung ausstehend" ? "open" : "waiting");
+    assert.equal(data.plan[0].status, "running", "presentation never rewrites acceptance evidence");
+  }
+});
+
+test("orphaned running claims retain upstream unresolved-action evidence without probing twice", () => {
+  const data = task("a", { plan: [{ id: "p", title: "Reconcile interrupted effect", kind: "work", status: "running", sourceId: "s" }] });
+  let probes = 0;
+  const unresolved = [{ turnId: "turn-1", id: "effect-1", name: "write", state: "unknown" as const }];
+  const view = orderViews(store([data], { k: ["a"] }), () => { probes++; return "angehalten (ungeklärte Wirkung)"; }, () => unresolved).list("k")[0];
+  assert.equal(probes, 1, "one coherent runtime snapshot per order");
+  assert.equal(view.steps[0].status, "waiting");
+  assert.deepEqual(view.unresolvedActions, unresolved, "unknown effects remain visible while the stale running claim is corrected");
+  assert.equal(data.plan[0].status, "running", "presentation does not mutate the durable plan");
 });
 
 test("a failing runtime probe hides only that order's state", () => {

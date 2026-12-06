@@ -43,9 +43,9 @@ async function pausedLikeD2494ffb(home: string) {
       o.onEvent?.({ type: "execution", selection: { model: o.model ?? "p/default", thinking: o.thinking ?? "high" } } as never);
       if (options.assessmentPurpose === "supervisor") {
         if (text.startsWith("Select at most ONE")) return '{"state":"blocked"}';
+        const version = /"version":"(dod-[^"]+)"/.exec(text)![1];
         return ++continues <= 5
-          ? JSON.stringify({ state: "continue", next: `inventory the remaining legacy executions (${continues})`,
-            progress: { advanced: true, fingerprint: `independently accepted inventory batch ${continues}` } })
+          ? JSON.stringify({state:'continue',next:`inventory the remaining legacy executions (${continues})`,acceptance:{contractVersion:version,criterionId:'step:0',observed:`Distinct inventory segment ${continues} verified`,missing:'Remaining legacy inventory segments'},progress:{advanced:true,fingerprint:`inventory-segment-${continues}`}})
           : "technical validator failure";
       }
       await prompt(text, o);

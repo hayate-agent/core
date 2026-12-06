@@ -19,7 +19,7 @@ test("transport-specific budget is honored without truncating original authority
   const before = JSON.stringify(i), scope = "Exact original authorized scope; never deploy";
   assert.equal((await assessCompletion({ review: async () => { throw Error("No fallback"); } }, i, "settled worker result", { task: scope }, new AbortController().signal,
     undefined, Date.now, prompt, undefined, 1000, registry))?.state, "completed");
-  assert.equal(calls, 1); assert.equal(JSON.parse(actual.slice(6)).task, scope); assert.equal(JSON.stringify(i), before);
+  assert.equal(calls, 1); assert.equal(JSON.parse(actual.slice(actual.indexOf("DATA: ") + 6)).task, scope); assert.equal(JSON.stringify(i), before);
   assert.equal(renderCompletionPrompt(prompt, input(), "reply", { task: "x".repeat(25000) }, Date.now, 24000), undefined);
   for (const value of [0, NaN, 56001]) assert.throws(() => new ValidatorRegistry().register({ apiVersion: 1, name: "invalid", version: 1, maxPromptBytes: value, assess: async () => ({ state: "completed" }) }));
 });
