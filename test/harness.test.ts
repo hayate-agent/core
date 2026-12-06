@@ -962,7 +962,7 @@ for (const premature of ["completed", "waiting", "blocked"] as const) test(`prem
     return turns === 1 ? "Implementation done, regression test still missing" : "Regression test passed; task finished";
   }), tickMs:60000, completionCheck: (input, reply, signal) => assessCompletion({review:async prompt=>{
     checks++; assert.ok(prompt.includes(original));
-    return checks === 1 ? '{"state":"continue","next":"Run the missing regression test"}' : '{"state":"completed"}';
+    return JSON.stringify(checks === 1 ? {state:"continue",next:"Run the missing regression test",acceptance:{contractVersion:input.doneContract!.version,criterionId:"K0",observed:"Implementation done",missing:"Regression test proof"}} : {state:"completed"});
   }},input,reply,input.completionAnchor ? {task:input.completionAnchor.task} : undefined,signal)});
   h.addChannel(new MemoryChannel());
   h.onStateChange=async()=>{if(h.pendingInputs().some(i=>i.continuationDepth===1)) persisted=true;};

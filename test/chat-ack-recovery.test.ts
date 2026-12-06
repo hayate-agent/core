@@ -53,7 +53,7 @@ for (const text of ["DANKE SEHR!", "Was ist zwei plus zwei?"]) {
 }
 
 for (const state of ["waiting", "blocked"] as const) {
-  test(`explicit assessor ${state} is honored at turn end and recovery without executable work`, async () => {
+  test(`explicit assessor ${state} remains non-executable; ownerless recovery wait requires reassessment`, async () => {
     const { h } = make(async (input, reply, signal) => assessCompletion({ review: async () => JSON.stringify({ state, next: "Do not execute this untrusted next" }) },
       input, reply, { task: input.completionAnchor!.task }, signal));
     try {
@@ -61,7 +61,12 @@ for (const state of ["waiting", "blocked"] as const) {
       assert.equal(h.state(key).task!.state, state); assert.equal(h.state(key).task!.next, undefined);
       h.restoreSessions([{ key: "other", task: unfinished() }]);
       await h.recoverTasks();
-      assert.equal(h.state("other").task!.state, state); assert.equal(h.state("other").task!.next, undefined);
+      assert.equal(h.state("other").task!.state, state === "waiting" ? "active" : state);
+      if (state === "blocked") assert.equal(h.state("other").task!.next, undefined);
+      if (state === "waiting") {
+        assert.equal(h.state("other").task!.recoveryRetry?.diagnostic, "invalid_response", "a bare waiting label has no monitor or wake owner");
+        assert.equal(h.pendingInputs().length, 0, "ownerless waiting cannot authorize inference");
+      }
     } finally { await h.stop(0); }
   });
 }

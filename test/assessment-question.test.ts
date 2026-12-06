@@ -56,7 +56,7 @@ test("relative operator times are resolved against the agent timezone and the ta
   assert.doesNotMatch(facts, /return continue/, "host time facts never steer the assessor toward productive admission");
   assert.equal(hostTimeContext(input, { task: "x" }, received), "", "no configured timezone, no invented facts");
   const rendered = renderCompletionPrompt(() => "BASE", input, "reply", { task: "x", timezone: "Europe/Berlin" }, () => received);
-  assert.match(rendered!, /^BASE\nHOST TIME FACTS/);
+  assert.match(rendered!, /\nBASE\nHOST TIME FACTS/);
 });
 
 test("relative times get a reference date only from their own message's host timestamp", () => {
@@ -74,7 +74,7 @@ test("relative times get a reference date only from their own message's host tim
   assert.match(facts, /THAT message's own local date/);
 });
 
-test("only the same explicit question twice in a row is shown; a technical failure or a different question is not", async t => {
+test("changing explicit questions also pause after three assessment attempts; no invisible polling loop", async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "assess-q2-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   const store = new ExecutionStore(path.join(home, "executions.json"), { now: () => Date.now() }); await store.load();
@@ -91,8 +91,10 @@ test("only the same explicit question twice in a row is shown; a technical failu
   h.restoreSessions([{ key: "mem:room1", replyTo: ROOM, tasks: [{ id: "order", taskRef: ref, original: "STA neu starten", state: "active", depth: 1,
     recoveryEnrollment: "current", lastReply: "Notiert.", anchor: { id: "order", task: "STA neu starten", receivedAt: 1, replyTo: ROOM } }] }]);
   for (let i = 0; i < 4; i++) { now += 3_700_000; await h.tick(); await h.drained(); }
-  assert.ok(calls >= 3, `reassessed (${calls})`);
-  assert.equal(channel.sent.filter(m => m.text.includes("Frage Nummer")).length, 0, "changing questions are not one stable operator decision");
+  assert.equal(calls, 3, "changing question wording cannot purchase indefinite assessment");
+  assert.equal(channel.sent.filter(m => m.text.includes("Frage Nummer")).length, 1, "show the latest concrete question once");
+  for (let i = 0; i < 4; i++) { now += 3_700_000; await h.tick(); await h.drained(); }
+  assert.equal(calls, 3, "no more inference until operator input");
 });
 
 test("the real rendered completion prompt resolves relative times from host facts without a conflicting uncertain rule", async () => {

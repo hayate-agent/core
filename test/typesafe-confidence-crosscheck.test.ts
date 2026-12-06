@@ -58,7 +58,7 @@ test("below the floor the configured model validator cross-checks once instead o
   const verdict = await run(env.registry, async () => ({ model: "p/validator", backend: { review: async (prompt, model) => {
     prompts.push(`${model}:${prompt}`); return '{"state":"continue","next":"Post the missing summary comment on the issue."}'; } } }), diagnostics);
   assert.deepEqual(verdict && { state: verdict.state, next: verdict.next }, { state: "continue", next: "Post the missing summary comment on the issue." });
-  assert.equal(prompts.length, 1); assert.match(prompts[0]!, /^p\/validator:bounded synthetic evidence/);
+  assert.equal(prompts.length, 1); assert.match(prompts[0]!, /^p\/validator:Definition-of-Done/); assert.match(prompts[0]!, /bounded synthetic evidence/);
   assert.deepEqual(diagnostics, [], "a decided cross-check is not reported as inconclusive");
 });
 
@@ -108,7 +108,7 @@ test("cross-check reuses the classifier's exact frozen prompt, not a second rend
   assert.equal(renders, 1); assert.equal(modelPrompt, classifierPrompt);
 });
 
-for (const state of ['continue', 'blocked', 'completed'] as const) test(`classifier stagnation check credits only independent continuing progress: ${state}`, async () => {
+for (const state of ['continue', 'blocked', 'waiting', 'completed'] as const) test(`classifier stagnation check respects independent terminal/wait verdict: ${state}`, async () => {
   const registry = new ValidatorRegistry();
   registry.register({ apiVersion: 1, name: 'classifier', version: 1, requiresModel: false,
     async assess() { return { state: 'continue', next: 'Original permitted step' }; } });
@@ -119,9 +119,10 @@ for (const state of ['continue', 'blocked', 'completed'] as const) test(`classif
     async () => ({ model: 'p/judge', backend: { review: async () => { calls++; return JSON.stringify({ state,
       next: 'Different judge suggestion', progress: { advanced: true, fingerprint: 'verified outcome' } }); } } }), true);
   assert.equal(calls, 1);
-  assert.equal(result?.state, 'continue');
-  assert.equal(result?.next, 'Original permitted step', 'progress enrichment cannot replace classifier admission');
-  assert.equal(result?.progress?.advanced, state === 'continue' ? true : undefined);
+  assert.equal(result?.state, state);
+  assert.equal(result?.next, state === 'continue' ? 'Original permitted step' : undefined,
+    'independent stop is respected; a continuing progress check cannot invent a new operation');
+  assert.equal(result?.progress?.advanced, true);
 });
 
 test("an uncertain cross-check reports the judge's own question, never the classifier's rationale", async t => {

@@ -23,7 +23,7 @@ for (const verdict of ["blocked", "waiting", "completed", "replace", "exception"
           assert.ok(prompt.includes("MODEL proposal"));
           assert.ok(prompt.includes("Retained progress"));
           return verdict === "invalid" ? "null" : JSON.stringify(verdict === "replace" ?
-            { state: "continue", next: "INDEPENDENT test" } : { state: verdict });
+            { state: "continue", next: "INDEPENDENT test", acceptance: {contractVersion:input.doneContract!.version,criterionId:"K0",observed:"Implementation result retained",missing:"Independent test evidence"} } : { state: verdict });
         } }, input, reply, { task: input.completionAnchor!.task }, signal, undefined, Date.now,
         verdict === "disabled" ? undefined : completionPrompt, diagnostic);
       },
@@ -64,7 +64,7 @@ test("deployment wait may be replaced by independent test; genuine timed wait re
         assert.match(prompt, /Deployment pending/);
         assert.match(prompt, /HOST recorded read call/);
         assert.match(prompt, /HOST recorded test-ready result/);
-        return JSON.stringify(turns === 1 ? replace ? { state: "continue", next: "Run independent tests" } : { state: "waiting" } : { state: "completed" });
+        return JSON.stringify(turns === 1 ? replace ? { state: "continue", next: "Run independent tests", acceptance: {contractVersion:input.doneContract!.version,criterionId:"K0",observed:"Deployment wait retained; tests ready",missing:"Independent test evidence"} } : { state: "waiting" } : { state: "completed" });
       } }, input, reply, { task: input.completionAnchor!.task }, signal, undefined, Date.now, completionPrompt) });
     h.addChannel(new MemoryChannel()); h.onStateChange = async () => {};
     try {
