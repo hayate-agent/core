@@ -34,6 +34,7 @@ test("takeover fence survives restart and releases when its turn settles", async
   const child = await store.submit("room", "worker", "work", "direct", 1, { taskId: "task", original: "work", depth: 0 });
   await store.beginTurn("turn", "room", undefined, "task");
   const restored = new ExecutionStore(file); await restored.load();
+  await restored.recordTurnToolDispatch("turn", "room", "call", "write", {});
   await restored.reconcileSettledTurns(new Set(["turn"]));
   assert.equal(restored.parentTakeoverActive(restored.list()[0]!), true);
   assert.equal(restored.assessmentDue(restored.list()[0]!), false);
@@ -41,6 +42,54 @@ test("takeover fence survives restart and releases when its turn settles", async
   await restored.settleTurn("turn", "room", { outbox: [], consumed: [] });
   assert.equal(restored.assessmentDue(restored.list()[0]!), true);
   assert.equal((await restored.claim(child.id)).status, "running");
+});
+
+test("restart retains unresolved evidence without retaining an orphan takeover fence", async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "takeover-unresolved-restart-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "executions.json");
+  const store = new ExecutionStore(file); await store.load();
+  const order = await store.enrollTask("room", "order", "work", "order", "operator");
+  const child = await store.submit("room", "worker", "work", "direct", 1, { taskId: order.id, original: "work", depth: 0 });
+  await store.beginTurn("turn", "room", undefined, order.id, false, order);
+  await store.recordTurnToolDispatch("turn", "room", "call", "write", {});
+  await assert.rejects(store.claim(child.id), /Parent is executing/);
+  const restored = new ExecutionStore(file); await restored.load();
+  await restored.reconcileSettledTurns(new Set());
+  assert.deepEqual(restored.unresolvedOrderActions(order.id), [{ turnId: "turn", id: "call", name: "write", state: "unknown" }]);
+  assert.equal(restored.parentTakeoverActive(restored.list()[0]!), false);
+  assert.equal(restored.assessmentDue(restored.list()[0]!), true);
+  const reopened = new ExecutionStore(file); await reopened.load();
+  assert.deepEqual(reopened.unresolvedOrderActions(order.id), [{ turnId: "turn", id: "call", name: "write", state: "unknown" }]);
+  assert.equal((await reopened.claim(child.id)).status, "running");
+});
+
+for (const pending of [false, true]) test(`worker-owned nested takeover after recovery (pending=${pending})`, async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "nested-takeover-restart-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "executions.json");
+  const store = new ExecutionStore(file); await store.load();
+  const owner = await store.submit("room", "owner", "work", "direct");
+  const claimed = await store.claim(owner.id);
+  await store.intent(owner.id, claimed.token!, "effect", "unsafe");
+  const session = `dispatch:${owner.id}:${claimed.token}`;
+  const child = await store.submit(session, "child", "work", "direct", 1, { taskId: "nested", original: "work", depth: 1 });
+  await store.beginTurn("nested-turn", session, undefined, "nested");
+  await store.recordTurnToolDispatch("nested-turn", session, "call", "write", {});
+
+  const restored = new ExecutionStore(file); await restored.load();
+  await restored.reconcileSettledTurns(new Set(pending ? ["nested-turn"] : []));
+  assert.equal(restored.parentTakeoverActive(restored.list().find(task => task.id === child.id)!), true);
+  await restored.recover(new Map(), undefined, undefined, task => task.id === owner.id);
+  const reopened = new ExecutionStore(file); await reopened.load();
+  const turn = reopened.turn("nested-turn", session)!;
+  assert.equal(turn.toolEvidence?.calls[0]?.state, "unknown");
+  assert.equal(reopened.list().find(task => task.id === owner.id)?.intent?.key, "effect");
+  const nested = reopened.list().find(task => task.id === child.id)!;
+  assert.equal(reopened.parentTakeoverActive(nested), pending);
+  assert.equal(reopened.assessmentDue(nested), !pending);
+  if (pending) await assert.rejects(reopened.claim(child.id), /Parent is executing/);
+  else assert.equal((await reopened.claim(child.id)).status, "running");
 });
 
 test("a stopped takeover remains fenced until restart removes its orphaned turn", async t => {
