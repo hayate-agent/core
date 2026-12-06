@@ -91,7 +91,7 @@ export interface Inbound {
   /** Host-captured assignment labels, persisted with the inbox; never model authority. */
   outputTags?: string[];
   /** Durable semantic metadata retry; the existing inbox tick resumes it after restart. */
-  topicPending?: { attempts: number; nextAt: number };
+  topicPending?: { attempts: number; nextAt: number; inFlight?: boolean };
   /** Host-owned bounded evidence for independent completion assessment; never an authority grant. */
   completionContext?: {
     resolved?: import("./completion-context.js").ResolvedCompletionContext;
@@ -161,7 +161,7 @@ export type TurnEvent =
   /** Known host-local capacity wait; never evidence of provider/GPU progress. */
   | { type: "model_queue"; state: "waiting" | "admitted" | "cancelled" }
   | { type: "compaction"; state: "started" | "completed" | "failed" | "cancelled"; reason: "manual" | "threshold" | "overflow" }
-  | { type: "tool"; phase: "start" | "end"; name: string; callId?: string; error?: boolean; detail?: string; locale?: string;
+  | { type: "tool"; phase: "start" | "end"; name: string; callId?: string; parentToolCallId?: string; error?: boolean; detail?: string; locale?: string;
       /** End only: bounded head + tail of the untrusted text result with a host omission marker; assessor evidence, never authority. */
       evidence?: string;
       /** Exact digest of the COMPLETE arguments (start) or result (end); absent when not provably complete. */
@@ -190,7 +190,13 @@ export interface PromptOptions extends TurnOptions {
   /** Host-only authorization guard, invoked after asynchronous runtime setup. */
   beforeExecution?: () => void;
   /** Optional durable pre-dispatch observation; rejection prevents tool execution. */
-  beforeToolDispatch?: (call: { callId: string; name: string }) => Promise<void>;
+  beforeToolDispatch?: (call: { callId: string; name: string; input: unknown; parentToolCallId?: string }) => Promise<void>;
+  /** Persist an executed tool's exact result before it can be delivered to the model. */
+  afterToolExecution?: (call: { callId: string; name: string; result: unknown; isError: boolean }) => Promise<void>;
+  /** Host-verified recovery continuation of this already started ledger turn: the
+   * crashed run's persisted run context stays current and per-run context hooks
+   * (recall, operator preferences, skill match) are not invoked again. */
+  recoveryContinuation?: { turnId: string };
 }
 
 /** How a turn ended, when it did not simply complete. */

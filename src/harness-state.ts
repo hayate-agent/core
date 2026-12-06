@@ -154,6 +154,8 @@ export interface SessionObservation {
   running: boolean;
   prompting: boolean;
   queued: number;
+  /** Inputs with a durable topic-labeling intent, active or held after an unknown outcome. */
+  topicLabelingUnknown: number;
   paused: boolean;
   /** Most recent suspected inactivity, not proof of a stalled or still-running turn. */
   inactivityDiagnostic?: { observedAt: number };

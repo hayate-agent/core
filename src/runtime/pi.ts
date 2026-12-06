@@ -37,6 +37,9 @@ import { prepareStructuredToolArgs } from "../tool-args.js";
 import { mkdir, readFile, readdir, open } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
 import { writeFileDurable, writeFileDurableExclusive } from "../durable.js";
+import type { DurableTurn } from "../execution.js";
+import { decideTranscriptRecovery, type RecoveryDecision, type RecoveryOwnership } from "./recovery-decision.js";
+import { applyTranscriptRecovery } from "./transcript-result-recovery.js";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import {
@@ -175,6 +178,12 @@ interface TurnSlot {
   active?: boolean;
   beforeExecution?: () => void;
   beforeToolDispatch?: PromptOptions["beforeToolDispatch"];
+  afterToolExecution?: PromptOptions["afterToolExecution"];
+  /** Set only for a verified recovery continuation run (see PiSession.prompt). The
+   * inline run-start handlers then neither recall nor match nor append a new run
+   * snapshot; `reuseRunContext` = the crashed run's snapshot is still current. */
+  recoveryContinuation?: { reuseRunContext: boolean };
+  resultPersistenceFailed?: boolean;
   onEvent?: PromptOptions["onEvent"];
   locale?: string;
   modelWork?: "interactive" | "background";
@@ -182,11 +191,110 @@ interface TurnSlot {
   mcpInstructions?: string;
 }
 
+/** Extension events every SDK-supported run start re-emits (see recoveryHookBoundaryProven). */
+export const RECOVERY_RUN_START_EVENTS = ["input", "before_agent_start", "agent_start", "turn_start"] as const;
+/** Exact inline run-start handler inventory (upper bounds) whose re-emission on a
+ * recovery continuation was inspected. Anything else, including an additional
+ * handler on these extensions, leaves the hook boundary unproven.
+ * - `<inline:1>` (unnamed factory): SDK MCP extension when MCP is enabled.
+ *   before_agent_start waits once per process for configured direct servers and
+ *   rewrites the mcp_servers prompt section; turn_start reconnects only connections
+ *   whose OAuth sign-in tokens changed. Codemode/tool-search register no run-start hooks.
+ * - `<inline:hayate-agent-turn>`: run-context snapshot (read-only working-memory and
+ *   operator-preference recall, resource telemetry, a fresh harness-run-context
+ *   message that supersedes the prior one) and adaptive skill match (in-memory run
+ *   state, read-only skill reads, content-addressed catalog file).
+ * `<inline:hayate-agent-plugin-tools>` and `<inline:hayate-agent-approvals>` register none. */
+export const RECOVERY_INLINE_RUN_START_HANDLERS: Readonly<Record<string, Readonly<Partial<Record<typeof RECOVERY_RUN_START_EVENTS[number], number>>>>> = {
+  "<inline:1>": { before_agent_start: 1, turn_start: 1 },
+  "<inline:hayate-agent-turn>": { before_agent_start: 2 },
+};
+
+/** Gate disk/package run-start hooks on every loader refresh, including reloads. */
+const recoveryGatedHandlers = new WeakSet<Function>();
+export function gateRecoveryRunStartHandlers<T extends { extensions: { path: string; handlers: Map<string, ((...args: any[]) => any)[]> }[] }>(result: T, slot: Pick<TurnSlot, "recoveryContinuation">): T {
+  for (const extension of result.extensions) {
+    if (extension.path.startsWith("<inline:")) continue;
+    for (const event of RECOVERY_RUN_START_EVENTS) {
+      const handlers = extension.handlers.get(event);
+      if (!handlers) continue;
+      for (let i = 0; i < handlers.length; i++) {
+        const original = handlers[i];
+        if (recoveryGatedHandlers.has(original)) continue;
+        const gated: typeof original = (...args) => slot.recoveryContinuation ? undefined : original(...args);
+        recoveryGatedHandlers.add(gated);
+        handlers[i] = gated;
+      }
+    }
+  }
+  return result;
+}
+
 /** The SDK awaits this hook before dispatch; failed evidence blocks execution. */
-export async function persistToolDispatch(slot: Pick<TurnSlot, "active" | "beforeToolDispatch">, call: { callId: string; name: string }): Promise<{ block: true; reason: string } | undefined> {
-  if (!slot.active || !slot.beforeToolDispatch) return;
+export async function persistToolDispatch(slot: Pick<TurnSlot, "active" | "beforeToolDispatch" | "resultPersistenceFailed">, call: { callId: string; name: string; input: unknown; parentToolCallId?: string }): Promise<{ block: true; reason: string } | undefined> {
+  if (!slot.active) return;
+  if (slot.resultPersistenceFailed) return { block: true, reason: "Tool result persistence failed; execution fenced" };
+  if (!slot.beforeToolDispatch) return;
   try { await slot.beforeToolDispatch(call); }
   catch { return { block: true, reason: "Tool dispatch evidence could not be persisted" }; }
+  // Another parallel result may have failed while the dispatch write awaited.
+  if (slot.resultPersistenceFailed) return { block: true, reason: "Tool result persistence failed; execution fenced" };
+}
+
+/** A blocked call never runs, and the SDK skips its afterToolCall hook. */
+export async function blockDispatched(slot: Pick<TurnSlot, "active" | "afterToolExecution">, call: { callId: string; name: string }, reason: string): Promise<{ block: true; reason: string }> {
+  if (slot.active && slot.afterToolExecution) {
+    try {
+      await slot.afterToolExecution({ ...call, result: { content: [{ type: "text", text: reason || "Tool execution was blocked" }], details: {} }, isError: true });
+    } catch { /* Leave pending for conservative unknown reconciliation. */ }
+  }
+  return { block: true, reason };
+}
+
+export function installDurableResultHook(agent: AgentSession["agent"], slot: Pick<TurnSlot, "active" | "afterToolExecution" | "resultPersistenceFailed">): void {
+  const afterToolCall = agent.afterToolCall;
+  agent.afterToolCall = async (context, signal) => {
+      let override: Awaited<ReturnType<NonNullable<typeof afterToolCall>>>;
+      try {
+        override = await afterToolCall?.(context, signal);
+      } catch (error) {
+        // The SDK turns a failed extension hook into a tool error. The tool has
+        // already run, so without a durable result that conversion must not
+        // allow a subsequent model request or make the action replayable.
+        if (slot.active && slot.afterToolExecution) {
+          slot.resultPersistenceFailed = true;
+          agent.abort();
+        }
+        throw error;
+      }
+      if (slot.active && slot.afterToolExecution) {
+        // Match agent-core's nullish override rules; isError is stored separately.
+        const result = { ...context.result,
+          content: override?.content ?? context.result.content,
+          details: override?.details ?? context.result.details,
+          usage: override?.usage ?? context.result.usage,
+          terminate: override?.terminate ?? context.result.terminate,
+        };
+        const structuredContent = override?.structuredContent ?? (override?.content ? undefined : context.result.structuredContent);
+        if (structuredContent === undefined) delete result.structuredContent;
+        else result.structuredContent = structuredContent;
+        // Optional absent fields are not JSON values and have no SDK meaning.
+        for (const key of ["details", "usage", "terminate"] as const) if (result[key] === undefined) delete result[key];
+        try {
+          await slot.afterToolExecution({ callId: context.toolCall.id, name: context.toolCall.name, result, isError: override?.isError ?? context.isError });
+        } catch {
+          slot.resultPersistenceFailed = true;
+          agent.abort();
+          throw Error("Tool result persistence failed");
+        }
+      }
+      return override;
+    };
+}
+
+/** A fresh SDK run can follow an abort (for example for queued steering). */
+export function assertDurableResultFence(slot: Pick<TurnSlot, "active" | "resultPersistenceFailed">): void {
+  if (slot.active && slot.resultPersistenceFailed) throw Error("Tool result persistence failed; execution fenced");
 }
 
 /** Only inspect bounded own data properties; omit images and never invoke getters. */
@@ -297,9 +405,9 @@ export function toTurnEvent(event: AgentSessionEvent): TurnEvent | undefined {
     return { type: "text", delta: event.assistantMessageEvent.delta };
   }
   if (event.type === "tool_execution_update") return { type: "tool_progress", name: event.toolName, ...(event.toolCallId ? { callId: event.toolCallId } : {}) };
-  if (event.type === "tool_execution_start") return withDetail({ type: "tool", phase: "start", name: event.toolName, ...(event.toolCallId ? { callId: event.toolCallId } : {}) } as const, event.args);
+  if (event.type === "tool_execution_start") return withDetail({ type: "tool", phase: "start", name: event.toolName, ...(event.toolCallId ? { callId: event.toolCallId } : {}), ...(event.parentToolCallId ? { parentToolCallId: event.parentToolCallId } : {}) } as const, event.args);
   if (event.type === "tool_execution_end") {
-    return withDetail({ type: "tool", phase: "end", name: event.toolName, ...(event.toolCallId ? { callId: event.toolCallId } : {}), ...(event.isError ? { error: true } : {}) } as const, event.result, true);
+    return withDetail({ type: "tool", phase: "end", name: event.toolName, ...(event.toolCallId ? { callId: event.toolCallId } : {}), ...(event.parentToolCallId ? { parentToolCallId: event.parentToolCallId } : {}), ...(event.isError ? { error: true } : {}) } as const, event.result, true);
   }
   if (event.type === "message_end" && event.message.role === "assistant") {
     const m = event.message;
@@ -407,9 +515,12 @@ export class PiSession implements RuntimeSession {
     let prevModel: AgentSession["model"];
     let prevThinking: AgentSession["thinkingLevel"] | undefined;
     try {
+      // A recovery continuation resumes the SAME run: its bound transcript already
+      // carries that run's context snapshot, which stays current (never re-derived).
+      const continuation = options.recoveryContinuation ? this.recoveryContinuationContext(options.recoveryContinuation.turnId) : undefined;
       // Retire the prior run before SDK pre-run native compaction can consume
       // it. This is append-only; exact originals and task evidence stay intact.
-      if (retireRunContexts(this.session, false)) {
+      if (retireRunContexts(this.session, continuation?.reuseRunContext === true)) {
         await checkpointNativeSession(this.session.sessionManager);
         await this.checkpoint?.();
       }
@@ -465,8 +576,11 @@ export class PiSession implements RuntimeSession {
         await this.setThinking("off");
       }
       this.slot.active = true;
+      this.slot.recoveryContinuation = continuation;
       this.slot.beforeExecution = options.beforeExecution;
       this.slot.beforeToolDispatch = options.beforeToolDispatch;
+      this.slot.afterToolExecution = options.afterToolExecution;
+      this.slot.resultPersistenceFailed = false;
       this.slot.onEvent = onEvent;
       this.slot.locale = options.presentationLocale;
       this.slot.modelWork = options.modelWork;
@@ -483,12 +597,22 @@ export class PiSession implements RuntimeSession {
       }) }); } catch { /* Telemetry cannot fail execution. */ }
       if (options.images?.length && !this.session.model?.input?.includes("image")) throw Error("Selected model does not support inbound images");
       this.prepareCompaction?.();
-      await this.session.prompt(text, { source: "rpc", images: options.images });
-      await this.session.waitForIdle();
+      // A rejected prompt is not itself proof that the underlying agent has stopped.
+      // Keep the turn slot and its dispatch fence alive until PI reaches idle even
+      // on failure, so an outstanding tool cannot outlive its recorded owner.
+      try {
+        await this.session.prompt(text, { source: "rpc", images: options.images });
+      } finally {
+        await this.session.waitForIdle();
+        if (this.slot.resultPersistenceFailed) throw Error("Tool result persistence failed; execution fenced");
+      }
     } finally {
       this.slot.active = false;
+      this.slot.recoveryContinuation = undefined;
       this.slot.beforeExecution = undefined;
       this.slot.beforeToolDispatch = undefined;
+      this.slot.afterToolExecution = undefined;
+      this.slot.resultPersistenceFailed = false;
       this.slot.onEvent = undefined;
       this.slot.locale = undefined;
       this.slot.modelWork = undefined;
@@ -571,6 +695,98 @@ export class PiSession implements RuntimeSession {
 
   archiveEntries(): import("../session-archive.js").ArchiveEntry[] {
     return archiveBranch(this.session.sessionManager);
+  }
+
+  /** Record the identity on the native transcript itself before its prompt. This
+   * does not establish a safe hook boundary or identify the session after restart;
+   * the harness must separately retain and verify that identity. */
+  async bindRecoveryTurn(turnId: string, sessionKey: string): Promise<{ sessionId: string; sessionFile: string } | undefined> {
+    if (this.busy || this.prompting) throw Error("Cannot bind an active session");
+    if (!turnId || !sessionKey) throw Error("Invalid recovery turn identity");
+    if (this.record) return undefined;
+    const manager = this.session.sessionManager;
+    const sessionFile = manager.getSessionFile();
+    const sessionId = manager.getSessionId();
+    if (!sessionFile || !sessionId) return undefined;
+    const existing = manager.getEntries().filter(entry => entry.type === "custom" && entry.customType === "harness-turn-binding-v1" &&
+      (entry.data as { turnId?: unknown } | undefined)?.turnId === turnId);
+    if (existing.length) {
+      if (existing.length !== 1 || JSON.stringify((existing[0] as { data?: unknown }).data) !== JSON.stringify({ turnId, sessionKey, sessionId, sessionFile }))
+        throw Error("Conflicting recovery turn binding");
+    } else manager.appendCustomEntry("harness-turn-binding-v1", { turnId, sessionKey, sessionId, sessionFile });
+    await checkpointNativeSession(manager);
+    return { sessionId, sessionFile };
+  }
+
+  /** Verify both the caller's retained locator and the native immutable turn marker.
+   * Missing, duplicate or contradictory entries never establish ownership. */
+  verifyRecoveryTurn(turnId: string, sessionKey: string, binding: { sessionId: string; sessionFile: string }): boolean {
+    if (this.record || !turnId || !sessionKey) return false;
+    const manager = this.session.sessionManager;
+    if (manager.getSessionId() !== binding.sessionId || manager.getSessionFile() !== binding.sessionFile) return false;
+    const entries = manager.getEntries().filter(entry => entry.type === "custom" && entry.customType === "harness-turn-binding-v1" &&
+      (entry.data as { turnId?: unknown } | undefined)?.turnId === turnId);
+    if (entries.length !== 1) return false;
+    const data = (entries[0] as { data?: unknown }).data as Record<string, unknown> | undefined;
+    return !!data && data.turnId === turnId && data.sessionKey === sessionKey && data.sessionId === binding.sessionId && data.sessionFile === binding.sessionFile;
+  }
+
+  /** A continuation must run on the exact transcript bound to its ledger turn
+   * (single immutable harness-turn-binding-v1 marker for this session id/file).
+   * Reuse the crashed run's snapshot only if one was appended after that marker
+   * and is still in the live projection; otherwise a fresh snapshot is built
+   * from current host instructions without repeating recall. */
+  private recoveryContinuationContext(turnId: string): { reuseRunContext: boolean } {
+    if (this.record || !turnId) throw Error("Recovery continuation requires a native bound session");
+    const manager = this.session.sessionManager;
+    const branch = manager.getBranch();
+    const markers = branch.flatMap((entry, index) => entry.type === "custom" && entry.customType === "harness-turn-binding-v1" &&
+      (entry.data as { turnId?: unknown } | undefined)?.turnId === turnId ? [index] : []);
+    const data = markers.length === 1 ? (branch[markers[0]!] as { data?: Record<string, unknown> }).data : undefined;
+    if (!data || data.sessionId !== manager.getSessionId() || data.sessionFile !== manager.getSessionFile())
+      throw Error("Recovery continuation is not bound to this session");
+    const live = new Set(manager.buildSessionProjection().entries.filter(entry =>
+      entry.messages.some(message => message.role === "custom" && message.customType === "harness-run-context")).map(entry => entry.sourceEntry.id));
+    const snapshot = branch.slice(markers[0]! + 1).findLast(entry => entry.type === "custom_message" && entry.customType === "harness-run-context");
+    return { reuseRunContext: !!snapshot && live.has(snapshot.id) };
+  }
+
+  /** Hook-boundary proof for continuing a restored turn after its durable results
+   * were attached. Every SDK-supported run start (prompt / custom triggerTurn,
+   * agent-session _startRun -> _prepareRun) re-emits `input`, `before_agent_start`,
+   * `agent_start` and `turn_start`; agent.continue() bypasses the SDK run bookkeeping
+   * (isStreaming, waitForIdle, agent_settled) and is not used. Settled calls never
+   * re-run `tool_call`/`tool_result`: their durable result is persisted only after
+   * those hooks ran (installDurableResultHook) and is attached without execution.
+   * Only the exact inspected inline inventory (RECOVERY_INLINE_RUN_START_HANDLERS)
+   * is accepted: per-run context providers that write no external effect. Disk and
+   * package run-start handlers must have been gated; any unwrapped handler or extra
+   * inline handler leaves the boundary unproven. */
+  recoveryHookBoundaryProven(): boolean {
+    if (this.record || this.busy || this.prompting) return false;
+    let extensions: ReturnType<AgentSession["resourceLoader"]["getExtensions"]>["extensions"];
+    try { extensions = this.session.resourceLoader.getExtensions().extensions; } catch { return false; }
+    return extensions.every(extension => RECOVERY_RUN_START_EVENTS.every(event =>
+      (extension.handlers.get(event)?.filter(handler => !recoveryGatedHandlers.has(handler)).length ?? 0) <=
+        ((Object.hasOwn(RECOVERY_INLINE_RUN_START_HANDLERS, extension.path) ? RECOVERY_INLINE_RUN_START_HANDLERS[extension.path][event] : undefined) ?? 0)));
+  }
+
+  /** Attach a restored turn's durable tool results that never reached the native
+   * transcript (crash between the ledger result write and the SDK toolResult
+   * message_end). Evidence only: no tool, extension hook or inference runs here;
+   * every ambiguity is held without writing. Ownership, session binding and the
+   * hook boundary are caller facts (see RecoveryOwnership), never defaulted. */
+  async recoverInterruptedResults(turn: Readonly<DurableTurn> | undefined, owner: Readonly<RecoveryOwnership>): Promise<RecoveryDecision> {
+    if (this.busy || this.prompting) throw Error("Cannot recover tool results into an active session");
+    // A provider record is not the native file planTranscriptRecovery binds to.
+    if (this.record) return { action: "hold", reason: "session-unbound" };
+    const manager = this.session.sessionManager;
+    const decision = decideTranscriptRecovery(turn, owner, manager);
+    if (decision.action !== "attach") return decision;
+    if (decision.plan.append.length) await applyTranscriptRecovery(manager, decision.plan, decision.evidence);
+    // Public SDK projection refresh; emits no agent or extension event.
+    this.session.refreshContext();
+    return decision;
   }
 
   async seedHandover(text: string): Promise<void> {
@@ -1013,6 +1229,7 @@ export class PiRuntime implements AgentRuntime {
       cwd,
       agentDir: getAgentDir(),
       settingsManager,
+      extensionsOverride: options.ephemeral ? undefined : base => gateRecoveryRunStartHandlers(base, slot),
       additionalSkillPaths: options.ephemeral ? [] : this.opts.skillPaths,
       noExtensions: options.ephemeral,
       noContextFiles: options.ephemeral,
@@ -1080,8 +1297,11 @@ export class PiRuntime implements AgentRuntime {
             // The context hook excludes obsolete run snapshots from requests;
             // native history still retains all of them for exact recovery.
             pi.on("before_agent_start", async () => {
+              // Recovery continuation of the same run: recall already ran for it and
+              // its snapshot (when still current) is reused, not appended again.
+              if (slot.recoveryContinuation?.reuseRunContext) return undefined;
               let workingMemory = "";
-              if (!options.ephemeral && !childSession && this.opts.recallStep) {
+              if (!slot.recoveryContinuation && !options.ephemeral && !childSession && this.opts.recallStep) {
                 try { workingMemory = (await this.opts.recallStep(sessionKey)).slice(0, 2600); }
                 catch { /* Optional recall cannot suppress current host instructions. */ }
               }
@@ -1154,8 +1374,10 @@ export class PiRuntime implements AgentRuntime {
             pi.on("before_agent_start", async (event) => {
               let reference = "";
               if (adaptive) {
+                // Per-process run state for tool hooks; the continuation keeps the
+                // crashed run's persisted skill reference instead of matching again.
                 adaptive.begin(sessionKey);
-                reference = await adaptive.match(sessionKey, "prompt" in event ? event.prompt : "", name => reportResource("skill", "loaded", name));
+                if (!slot.recoveryContinuation) reference = await adaptive.match(sessionKey, "prompt" in event ? event.prompt : "", name => reportResource("skill", "loaded", name));
               }
               // A delegated worktree has its own SDK skill discovery. Do not
               // substitute the primary-cwd catalog (or discard project skills).
@@ -1203,18 +1425,19 @@ export class PiRuntime implements AgentRuntime {
           name: "hayate-agent-approvals",
           factory: (pi) => {
             pi.on("tool_call", async (event) => {
-              const evidenceDenial = await persistToolDispatch(slot, { callId: event.toolCallId, name: event.toolName });
+              const evidenceDenial = await persistToolDispatch(slot, { callId: event.toolCallId, name: event.toolName, input: event.input, ...(event.parentToolCallId ? { parentToolCallId: event.parentToolCallId } : {}) });
               if (evidenceDenial) return evidenceDenial;
+              const block = (reason: string) => blockDispatched(slot, { callId: event.toolCallId, name: event.toolName }, reason);
               try { await this.opts.toolGuard?.(sessionKey, event.toolName, event.input); }
-              catch (error) { return { block: true, reason: toolGuardDenialReason(error) }; }
+              catch (error) { return block(toolGuardDenialReason(error)); }
               const final = () => {
                 try { this.opts.finalToolGuard?.(sessionKey, event.toolName, event.input); return undefined; }
-                catch (error) { return { block: true, reason: toolGuardDenialReason(error) }; }
+                catch (error) { return block(toolGuardDenialReason(error)); }
               };
               if (approvals.mode !== "manual" || !requestApproval) return final();
               if (approvals.tools.length && !approvals.tools.includes(event.toolName)) return final();
               const ok = await requestApproval(sessionKey, event.toolName, event.input);
-              return ok ? final() : { block: true, reason: `${event.toolName} was denied by the operator` };
+              return ok ? final() : block(`${event.toolName} was denied by the operator`);
             });
           },
         },
@@ -1237,6 +1460,11 @@ export class PiRuntime implements AgentRuntime {
       excludeTools: childDeniedTools(sessionKey).length ? [...childDeniedTools(sessionKey)] : undefined,
     });
     unownedSession = session;
+    // The agent-core hook is awaited before result messages and the next model
+    // request. Extension result transforms run first; persist exactly what PI
+    // will expose. Aborting is essential: agent-core converts thrown hook errors
+    // into normal tool errors, which otherwise allows the model to continue.
+    installDurableResultHook(session.agent, slot);
     // The public next-turn hook precedes PI's prompt diff. Mutate the options
     // PI owns, keeping session.systemPrompt and the actual provider in step.
     const prepareNext = session.agent.prepareNextTurnWithContext;
@@ -1249,6 +1477,7 @@ export class PiRuntime implements AgentRuntime {
     // that triggers compaction. No history or tool result is truncated here.
     const stream = session.agent.streamFunction;
     session.agent.streamFunction = async (model, context, requestOptions) => {
+      assertDurableResultFence(slot);
       const local = localModel(this.opts.contextBudgets?.(), `${model.provider}/${model.id}`);
       const background = !!options.ephemeral || !slot.active || requestOptions?.sessionId !== session.sessionManager.getSessionId();
       let queued = false, release: (() => void) | undefined;
@@ -1259,6 +1488,7 @@ export class PiRuntime implements AgentRuntime {
         release = await this.admitModel(model, modelWorkClass(sessionKey, background || requestOptions?.maxTokens === 1, slot.modelWork) === "interactive", requestOptions?.signal,
           () => { queued = true; queueEvent("waiting"); });
         requestOptions?.signal?.throwIfAborted();
+        assertDurableResultFence(slot);
         if (queued) queueEvent("admitted");
         // A permit is capacity, not renewed ownership/expiry authorization.
         if (this.opts.localModelScheduling?.length) slot.beforeExecution?.();

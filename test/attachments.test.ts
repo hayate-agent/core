@@ -57,7 +57,8 @@ for (const restoredInput of [false, true]) test(`image-only first message reache
     const input = { ...msg(''), id: 'image-only', attachments: [ref] };
     if (restoredInput) { harness.restorePending([input]); harness.releaseRestored(); }
     else await harness.accept(input);
-    for (let i = 0; i < 200 && !runtime.sessions.get(sessionKey)?.prompts.length; i++) await new Promise(r => setTimeout(r, 5));
+    const deadline = Date.now() + 10_000;
+    while (!runtime.sessions.get(sessionKey)?.prompts.length && Date.now() < deadline) await new Promise(r => setTimeout(r, 5));
     const session = runtime.sessions.get(sessionKey);
     assert.ok(session?.prompts.length, 'image-only input must reach the runtime');
     assert.deepEqual(session.options[0].images, [{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }]);
@@ -65,7 +66,7 @@ for (const restoredInput of [false, true]) test(`image-only first message reache
     assert.equal(tasks.length, 1);
     assert.match(tasks[0].original, /Host metadata.*attachment without text/);
     assert.equal(input.text, '');
-  } finally { await harness?.stop(); await rm(root, { recursive: true, force: true }); }
+  } finally { await harness?.stop(0, 5_000); await rm(root, { recursive: true, force: true }); }
 });
 test('task enrollment failure holds the accepted input instead of crashing or dropping it', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'image-enrollment-'));

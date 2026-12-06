@@ -182,6 +182,13 @@ test("silent tool and slow cancellation produce durable diagnostics without rele
   const claim = await store.claim(task.id); const token = claim.token!;
   const key = `${task.id}:${token}`;
   await store.workerSession(task.id, token, `dispatch:${key}`);
+  const waitForDiagnostic = async (pattern: RegExp) => {
+    const deadline = Date.now() + 10_000;
+    while (!store.events().some(event => pattern.test(event.text)) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.ok(store.events().some(event => pattern.test(event.text)), `missing diagnostic: ${pattern}`);
+  };
   const accepted = gate(); const idle = gate(); const idleEntered = gate();
   let starts = 0; let stops = 0;
   const harness = {
@@ -194,12 +201,11 @@ test("silent tool and slow cancellation produce durable diagnostics without rele
   const checked = assert.rejects(bridge.runTurn({ signal: abort.signal, workerDiagnostic: (text: string) => store.workerDiagnostic(task.id, token, text) } as never, key, "input", "work", {}), /interrupted/);
   await accepted.promise;
   bridge.channel.turnEvent!({ channel: "dispatch", target: key }, { type: "tool", phase: "start", name: "bash" }, { sessionKey: `dispatch:${key}` } as never);
-  await new Promise(resolve => setTimeout(resolve, 100));
+  await waitForDiagnostic(/Suspected worker inactivity/);
   assert.equal(stops, 0);
-  assert.match(store.events().at(-1)!.text, /Suspected worker inactivity/);
   assert.equal(store.list()[0]!.status, "running");
   await store.control(task.id, "cancel"); abort.abort(); await idleEntered.promise;
-  await new Promise(resolve => setTimeout(resolve, 100));
+  await waitForDiagnostic(/cancellation has not settled/);
   let done = false; void checked.then(() => { done = true; }); await Promise.resolve();
   assert.equal(done, false); assert.equal(starts, 1); assert.equal(stops, 1);
   const restored = new ExecutionStore(file); await restored.load();

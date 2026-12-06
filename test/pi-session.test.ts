@@ -53,6 +53,26 @@ function fakeAgentSession() {
 }
 const models = { getModel: (_p: string, id: string) => (id === "a" ? A : id === "b" ? B : undefined) };
 
+test("PiSession retains the dispatch fence until idle after prompt rejection", async () => {
+  const agent = fakeAgentSession();
+  const slot: { active?: boolean; beforeToolDispatch?: unknown } = {};
+  let release!: () => void;
+  let idleEntered!: () => void;
+  const entered = new Promise<void>(resolve => { idleEntered = resolve; });
+  const idle = new Promise<void>(resolve => { release = resolve; });
+  agent.prompt = async () => { throw new Error("prompt failed"); };
+  agent.waitForIdle = async () => { idleEntered(); await idle; };
+  const session = new PiSession(agent as never, models as never, slot, undefined, undefined, undefined, undefined, undefined);
+  const turn = session.prompt("hello", { beforeToolDispatch: async () => {} });
+  await entered;
+  assert.equal(slot.active, true);
+  assert.equal(typeof slot.beforeToolDispatch, "function");
+  release();
+  await assert.rejects(turn, /prompt failed/);
+  assert.equal(slot.active, false);
+  assert.equal(slot.beforeToolDispatch, undefined);
+});
+
 test("MCP language policy is captured once per main/worker turn, cleared and refreshed at the next boundary", async () => {
   for (const role of ["main", "worker"]) {
     const agent = fakeAgentSession(), slot: { instructions?: string; mcpInstructions?: string } = {};
