@@ -196,6 +196,16 @@ invent a published release number for an untagged branch head.
 
 ## Progress-based execution liveness
 
+Retained-task semantic uncertainty is not a provider outage. After three assessment
+attempts ending in an explicit unresolved question, automatic inference pauses even
+if the question is rephrased. Task-bound orders ask once through the existing
+operator-question path; the operator's answer re-arms assessment. Legacy exhausted
+uncertainty is held before another model call, with evidence retained. Technical
+failures and generated placeholder uncertainty retain their backoff, but pause after
+twelve failed retained-task assessments rather than polling indefinitely. The
+operator can explicitly restart the still-open order; no result is discarded or
+promoted to completion. Scheduled occurrences retain their stricter existing limit.
+
 Task depth and bounded evidence storage are not lifetime work limits. Main keeps
 256 recent progress identities and continues while tracked source bytes or an
 independently verified novel milestone advance. Repeated observations, timestamps,

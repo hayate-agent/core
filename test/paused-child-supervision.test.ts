@@ -44,7 +44,8 @@ async function pausedLikeD2494ffb(home: string) {
       if (options.assessmentPurpose === "supervisor") {
         if (text.startsWith("Select at most ONE")) return '{"state":"blocked"}';
         return ++continues <= 5
-          ? `{"state":"continue","next":"inventory the remaining legacy executions (${continues})"}`
+          ? JSON.stringify({ state: "continue", next: `inventory the remaining legacy executions (${continues})`,
+            progress: { advanced: true, fingerprint: `independently accepted inventory batch ${continues}` } })
           : "technical validator failure";
       }
       await prompt(text, o);
