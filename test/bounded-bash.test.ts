@@ -9,8 +9,10 @@ test('native shell gets a finite default deadline; explicit long budgets and can
     options.onData(Buffer.from('done\n')); return { exitCode: 0 };
   } } });
   const signal = new AbortController().signal;
-  for (const timeout of [undefined, 600]) await tool.execute('test', { command: 'fixture', ...(timeout ? { timeout } : {}) }, signal);
-  assert.deepEqual(observed.map(item => item.timeout), [DEFAULT_BASH_TIMEOUT_SECONDS, 600]);
+  assert.match(tool.description, /not a hard 120-second cap/);
+  assert.match(tool.parameters.properties.timeout.description!, /BEFORE.*1800/);
+  for (const timeout of [undefined, 600, 1800]) await tool.execute('test', { command: 'fixture', ...(timeout ? { timeout } : {}) }, signal);
+  assert.deepEqual(observed.map(item => item.timeout), [DEFAULT_BASH_TIMEOUT_SECONDS, 600, 1800]);
   assert.ok(observed.every(item => item.signal === signal));
 });
 
