@@ -59,13 +59,8 @@ async function fixture(options: { vendored?: boolean; tags?: string; history?: s
     return "";
   };
   const pairPolicy = options.webuiEnabled ? {
-    pairQualification: { api: "https://forge.example/api/v1/repos/harness/webui", publisher: "harness-promotion" },
     sources: Object.fromEntries(["core", "plugins", "webui"].map(repo => [repo, { repository: `https://forge.example/harness/${repo}.git` }])),
   } : {};
-  const proof = options.webuiEnabled ? mock.method(globalThis, "fetch", async () => Response.json([{
-    context: "hayate-pair-v1/plugins-" + revisions.plugins, status: "success", creator: { login: "harness-promotion" },
-    target_url: "https://forge.example/harness/overlays/actions/runs/123",
-  }])) : undefined;
   const policy = softwareUpdatePolicy({ ...pairPolicy, ...(options.webuiRestart ? { webuiRestart: options.webuiRestart } : {}) });
   const owner = new NativeSoftwareUpdates(home, policy, (event, detail) => events.push(event + ":" + detail), command, false, undefined, options.webuiEnabled ?? false);
   await owner.open();
@@ -77,49 +72,8 @@ async function fixture(options: { vendored?: boolean; tags?: string; history?: s
     }
     throw Error("preparation did not settle");
   };
-  return { home, owner, events, commands, command, settled, fail: (value: string) => { fail = value; }, advanceCore: () => { heads.core = "d".repeat(40); }, cleanup: async () => { await owner.close(); proof?.mock.restore(); await rm(home, { recursive: true, force: true }); } };
+  return { home, owner, events, commands, command, settled, fail: (value: string) => { fail = value; }, advanceCore: () => { heads.core = "d".repeat(40); }, cleanup: async () => { await owner.close(); await rm(home, { recursive: true, force: true }); } };
 }
-
-test("an unqualified WebUI/Plugins pair never blocks an update; it is only reported", async () => {
-  // Operator decision: updates must keep flowing. Compatibility is negotiated at runtime, not by a CI gate.
-  const f = await fixture({ webuiEnabled: true });
-  const originalFetch = globalThis.fetch;
-  try {
-    globalThis.fetch = async () => Response.json([]);
-    await f.owner.request("update");
-    const prepared = await f.settled();
-    assert.equal(prepared.phase, "prepared");
-    assert.match(prepared.detail, /not yet CI-qualified \(informational/);
-    await f.owner.afterExit();
-    assert.notEqual(f.owner.snapshot().phase, "failed");
-    assert.ok(JSON.parse(await readFile(path.join(f.home, "software-updates/selected.json"), "utf8")).release);
-  } finally { globalThis.fetch = originalFetch; await f.cleanup(); }
-});
-
-test("a locked or vendored Plugins payload different from the pair is installed and only reported", async () => {
-  for (const options of [{ mismatchedPairLock: true }, { vendored: true }]) {
-    const f = await fixture({ webuiEnabled: true, ...options });
-    try {
-      await f.owner.request("update");
-      const prepared = await f.settled();
-      assert.equal(prepared.phase, "prepared");
-      assert.match(prepared.detail, /not yet CI-qualified/);
-    } finally { await f.cleanup(); }
-  }
-});
-
-test("without an enrolled pair authority WebUI agents still update (regression: Peter blocked for a day)", async () => {
-  const f = await fixture({ webuiEnabled: true });
-  try {
-    const bare = new NativeSoftwareUpdates(f.home, softwareUpdatePolicy({ sources: f.owner.policy.sources }), () => {}, f.command, false, undefined, true);
-    await bare.open();
-    await bare.request("update");
-    for (const deadline = Date.now() + 20_000; Date.now() < deadline && !["failed", "prepared"].includes(bare.snapshot().phase);) await new Promise(r => setTimeout(r, 5));
-    assert.equal(bare.snapshot().phase, "prepared");
-    assert.doesNotMatch(bare.snapshot().detail, /not enrolled|blocked/);
-    await bare.close();
-  } finally { await f.cleanup(); }
-});
 
 test("disabling WebUI next to an invalid unrelated setting is unknown, because the runtime keeps its last active settings", async () => {
   const { webuiActivation } = await import("../src/software-updates.js");
@@ -137,36 +91,31 @@ test("disabling WebUI next to an invalid unrelated setting is unknown, because t
   } finally { await rm(home, { recursive: true, force: true }); }
 });
 
-test("qualification is re-evaluated against a fresh WebUI observation at every check", async () => {
-  const f = await fixture({ webuiEnabled: false });
+test("updates never consult a CI status of the pair; a leftover pairQualification key is ignored (regression: Peter blocked for a day)", async () => {
+  const f = await fixture({ webuiEnabled: true });
+  const originalFetch = globalThis.fetch;
   try {
-    let disk: "active" | "inactive" | "unknown" = "inactive";
-    const owner = new NativeSoftwareUpdates(f.home, softwareUpdatePolicy({ sources: f.owner.policy.sources }), () => {}, f.command, false, undefined, false, "inactive", async () => disk);
-    const required = () => (owner as unknown as { pairQualificationRequired(): Promise<boolean> }).pairQualificationRequired();
-    assert.equal(await required(), false, "held inactive and fresh inactive: not required");
-    disk = "active"; assert.equal(await required(), true, "WebUI enabled after the owner was created (race): required");
-    disk = "unknown"; assert.equal(await required(), true, "unreadable now: required");
-    disk = "inactive"; assert.equal(await required(), false, "certainly inactive again");
-  } finally { await f.cleanup(); }
-});
-
-test("an owner created while WebUI was inactive still requires qualification after a live enable and a pending on-disk disable", async () => {
-  const { RunningWebui } = await import("../src/launcher.js");
-  const f = await fixture({ webuiEnabled: false });
-  try {
-    let disk: "active" | "inactive" | "unknown" = "inactive";
-    const running = new RunningWebui(async () => disk);
-    running.begin(); running.report(false);
-    const owner = new NativeSoftwareUpdates(f.home, softwareUpdatePolicy({ sources: f.owner.policy.sources }), () => {}, f.command, false, undefined, false, await running.current(), () => running.current());
-    const required = () => (owner as unknown as { pairQualificationRequired(): Promise<boolean> }).pairQualificationRequired();
-    assert.equal(await required(), false, "WebUI certainly inactive");
-    running.report(true); disk = "active";                 // enabled live; the owner object itself is NOT recreated
-    assert.equal(await required(), true);
-    disk = "inactive";                                     // disabled on disk, live deactivation still pending
-    assert.equal(await required(), true, "stale owner snapshot cannot skip qualification before the child reports deactivation");
-    running.report(false);                                 // deactivation completed
-    assert.equal(await required(), false);
-  } finally { await f.cleanup(); }
+    // Any network access during preparation/activation fails the test: no forge status is asked for.
+    globalThis.fetch = async () => { throw Error("update must not ask a CI authority"); };
+    const policy = softwareUpdatePolicy({ sources: f.owner.policy.sources, pairQualification: { api: "https://forge.example/api/v1/repos/harness/webui", publisher: "x" } } as never);
+    assert.equal((policy as unknown as Record<string, unknown>).pairQualification, undefined, "retired key is dropped");
+    const { defaultConfig } = await import("../src/config.js");
+    assert.equal((defaultConfig({ pairQualification: { api: "x", publisher: "y" } } as never).softwareUpdates as unknown as Record<string, unknown>).pairQualification, undefined);
+    await f.owner.request("update");
+    const prepared = await f.settled();
+    assert.equal(prepared.phase, "prepared");
+    assert.doesNotMatch(prepared.detail, /qualif|CI/i);
+    await f.owner.afterExit();
+    assert.ok(JSON.parse(await readFile(path.join(f.home, "software-updates/selected.json"), "utf8")).release, "activated");
+    // Also for a Core whose lock differs from the Plugins head or that vendors its payload, and for an explicit staged install.
+    for (const options of [{ mismatchedPairLock: true }, { vendored: true }]) {
+      const g = await fixture({ webuiEnabled: true, ...options });
+      try { await g.owner.request("update"); assert.equal((await g.settled()).phase, "prepared"); } finally { await g.cleanup(); }
+    }
+    const h = await fixture({ webuiEnabled: true });
+    try { await h.owner.request("check"); assert.equal((await h.settled()).phase, "prepared"); await h.owner.request("install"); await h.owner.afterExit();
+      assert.ok(JSON.parse(await readFile(path.join(h.home, "software-updates/selected.json"), "utf8")).release); } finally { await h.cleanup(); }
+  } finally { globalThis.fetch = originalFetch; await f.cleanup(); }
 });
 
 test("an unreadable settings overlay never blocks an update", async () => {
@@ -183,36 +132,6 @@ test("an unreadable settings overlay never blocks an update", async () => {
     await bare.close();
   } finally { await f.cleanup(); }
 });
-test("an offline pair authority neither blocks preparation nor activation", async () => {
-  const f = await fixture({ webuiEnabled: true });
-  const qualifiedFetch = globalThis.fetch;
-  try {
-    await f.owner.request("update");
-    assert.equal((await f.settled()).phase, "prepared");
-    await f.owner.afterExit();
-    const first = await readFile(path.join(f.home, "software-updates/selected.json"), "utf8");
-    f.advanceCore();
-    globalThis.fetch = async () => { throw Error("authority offline"); };
-    await f.owner.request("update");
-    assert.equal((await f.settled()).phase, "prepared");
-    await f.owner.afterExit();
-    assert.notEqual(await readFile(path.join(f.home, "software-updates/selected.json"), "utf8"), first, "newer release activated");
-  } finally { globalThis.fetch = qualifiedFetch; await f.cleanup(); }
-});
-
-test("explicit install of a staged update is not refused for missing pair evidence", async () => {
-  const f = await fixture({ webuiEnabled: true });
-  const qualifiedFetch = globalThis.fetch;
-  try {
-    await f.owner.request("check");
-    assert.equal((await f.settled()).phase, "prepared");
-    globalThis.fetch = async () => Response.json([]);
-    await f.owner.request("install");
-    await f.owner.afterExit();
-    assert.ok(JSON.parse(await readFile(path.join(f.home, "software-updates/selected.json"), "utf8")).release);
-  } finally { globalThis.fetch = qualifiedFetch; await f.cleanup(); }
-});
-
 test("update command preserves large tag listings and fails rather than silently truncating", async () => {
   const result = await updateCommand(process.execPath, ["-e", "process.stdout.write('x'.repeat(30000))"], process.cwd());
   assert.equal(result.length, 30000);

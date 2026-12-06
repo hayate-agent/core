@@ -81,7 +81,7 @@ export async function runForeground(entrypoint: string, args: string[], nodeArgs
   const ack = (id: string) => { clearTimeout(receipts.get(id)); receipts.delete(id); flush(); };
   const clearReceipts = () => { for (const timer of receipts.values()) clearTimeout(timer); receipts.clear(); };
   // A running child keeps the WebUI it started with until it exits: a valid on-disk disable only takes effect
-  // at lifecycle activation/restart, so the owner must not stop requiring pair qualification before then.
+  // at lifecycle activation/restart.
   const runningWebui = new RunningWebui(() => webuiActivation(options.updates!.home));
   const makeOwner = async (policy: SoftwareUpdatePolicy) => {
     const webui = await runningWebui.current();
