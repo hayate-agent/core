@@ -24,7 +24,7 @@ function fixture(t: any, files: Record<string, string>) {
 const sources = {
   'src/leaf.ts': 'export const value = 1;',
   'src/barrel.ts': 'export { value } from "./leaf.js";',
-  'src/consumer.ts': 'import type { value } from "./barrel.js";',
+  'src/consumer.ts': 'import { value } from "./barrel.js";',
   'test/causal.test.ts': 'import "../src/consumer.js";',
   'test/dynamic.test.ts': 'await import("../src/leaf.js");',
   'test/type.test.ts': 'type T = import("../src/leaf.js").T;',
@@ -40,6 +40,25 @@ test('selects causal transitive, re-exported, type and literal dynamic importers
   // Removing the causal edge must remove the corresponding test from the selection.
   writeFileSync(path.join(root, 'src/barrel.ts'), 'export {};');
   assert.deepEqual(selectTests(root, ['src/leaf.ts']).tests, ['test/dynamic.test.ts', 'test/type.test.ts']);
+});
+
+test('type-only imports and exports are not runtime edges (typecheck covers them)', t => {
+  const root = fixture(t, {
+    'src/leaf.ts': 'export type T = 1; export class E extends Error {}',
+    'src/types-only.ts': 'import type { T } from "./leaf.js";\nexport type { T } from "./leaf.js";',
+    'src/braces-types.ts': 'import { type T } from "./leaf.js";',
+    'src/mixed.ts': 'import { type T, E } from "./leaf.js";',
+    'test/types-only.test.ts': 'import "../src/types-only.js";',
+    'test/braces.test.ts': 'import "../src/braces-types.js";',
+    'test/mixed.test.ts': 'import "../src/mixed.js";',
+    'test/default.test.ts': 'import E from "../src/leaf.js";',
+  });
+  assert.deepEqual(selectTests(root, ['src/leaf.ts']).tests, ['test/default.test.ts', 'test/mixed.test.ts']);
+});
+
+test('development evidence selects only its literal readers, not the full suite', t => {
+  const root = fixture(t, { ...sources, 'development-evidence/run.json': '{}', 'test/evidence.test.ts': 'readFileSync("development-evidence/run.json");' });
+  assert.deepEqual(selectTests(root, ['development-evidence/run.json']), { mode: 'targeted', reason: 'Changed modules, transitive importers and literal references (development-evidence/run.json: 1 test(s))', tests: ['test/evidence.test.ts'] });
 });
 
 test('handles cycles, changed tests, union and deterministic deduplication', t => {
