@@ -21,6 +21,7 @@ export interface PersistedSession {
   completionRecent?: NonNullable<Inbound["completionContext"]>["recent"];
   /** Last successfully displayed routine status; persisted to deduplicate retries/restarts. */
   statusDelivered?: Record<string, string>;
+  inactivityDiagnostic?: { turnId: string; observedAt: number };
   replyTo?: Address;
   heartbeat?: Recurring;
   heartbeatDisabled?: boolean;

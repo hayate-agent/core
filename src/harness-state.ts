@@ -154,7 +154,11 @@ export interface SessionObservation {
   running: boolean;
   prompting: boolean;
   queued: number;
+  /** Inputs with a durable topic-labeling intent, active or held after an unknown outcome. */
+  topicLabelingUnknown: number;
   paused: boolean;
+  /** Most recent suspected inactivity, not proof of a stalled or still-running turn. */
+  inactivityDiagnostic?: { observedAt: number };
   tasks: Record<DurableTask["state"], number>;
 }
 
@@ -167,6 +171,8 @@ export interface SessionState {
   heldRecoveryInputs?: Inbound[];
   completionRecent?: NonNullable<Inbound["completionContext"]>["recent"];
   statusDelivered?: Record<string, string>;
+  /** Most recent main-turn silence observation; not a failure or a stop. */
+  inactivityDiagnostic?: { turnId: string; observedAt: number };
   hashtags?: import("./hashtags.js").HashtagReference[];
   operatorBudgetGrants?: OperatorBudgetGrant[];
   session?: RuntimeSession;
