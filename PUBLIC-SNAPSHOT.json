@@ -1,5 +1,5 @@
 {
-  "contentDigest": "335a16f555a6a3abb91b0b5a8d52d12aa54e32c77d225c76183e18ff7168cd26",
+  "contentDigest": "7c321d762ee85f9347e4a1b94b0742b1b5934c0cfdec039fb224f80ec1189cbf",
   "files": [
     {
       "mode": "100644",
@@ -334,7 +334,7 @@
     {
       "mode": "100644",
       "path": "docs/native-lifecycle.md",
-      "sha256": "f029ac968ea3a0d54fd5071cecd29fccd2192285ef21977f3cd0290ad76c9c50"
+      "sha256": "c9ba06621e577ac2d45377846ae2f5f3242934950d0ffd0bd736e86ca8745a0c"
     },
     {
       "mode": "100644",
@@ -554,7 +554,7 @@
     {
       "mode": "100644",
       "path": "plugins.lock.json",
-      "sha256": "a2a8aa7c5295cfd4a46ba3d56fe9c2bc4de6c60893cb84adb0a26e6ecf767ba0"
+      "sha256": "b4871c270783685668f0d870a8ca2c32f66faf07316bfb78367f858d25f57002"
     },
     {
       "mode": "100644",
@@ -614,7 +614,7 @@
     {
       "mode": "100644",
       "path": "scripts/test-targeted.mjs",
-      "sha256": "67483a1d9423b83df324764f6b17601492b7de3d406684cdbb44334d44d5f0dd"
+      "sha256": "1e33995502f875d1250ce5c66631eb5fe5bcfa2b03d4745ba4d6cab8107aa4d7"
     },
     {
       "mode": "100644",
@@ -829,7 +829,7 @@
     {
       "mode": "100644",
       "path": "src/config.ts",
-      "sha256": "22302a0ba22a96a46d4615178f30f66e57ac5a686496f3f38984e9ee2147ebe1"
+      "sha256": "147137a50034815349d64f0ce5f7b95e4cb569d9625346b67f768a2c5e6437da"
     },
     {
       "mode": "100644",
@@ -1069,7 +1069,7 @@
     {
       "mode": "100644",
       "path": "src/launcher.ts",
-      "sha256": "e37171d5ff183d1f9a20f0cd5bf55604bc91cc270f446756e8e98d15b4c940d7"
+      "sha256": "aa7bfe4d34a5352fa586f58484d5a1e831bbe045da99953880952e3cd801436e"
     },
     {
       "mode": "100644",
@@ -1260,11 +1260,6 @@
       "mode": "100644",
       "path": "src/outbound-files.ts",
       "sha256": "5a1e7cc0ce04f3ee390abd4695c87efd6fa9d374a6eac9108d46753b286d3d26"
-    },
-    {
-      "mode": "100644",
-      "path": "src/pair-qualification.ts",
-      "sha256": "ba9b31b069d4c24c103212cc4f3688c0d883eb68380632507d863e313c0ea874"
     },
     {
       "mode": "100644",
@@ -1529,7 +1524,7 @@
     {
       "mode": "100644",
       "path": "src/software-updates.ts",
-      "sha256": "e3689589f9658a138a54a8ba6848f9a060d27c7426f64154dbacdd1952fe9d6e"
+      "sha256": "b79235ed50e518653a0fed59b00880a537737279cfa39cac4f9280d929d595ae"
     },
     {
       "mode": "100644",
@@ -3748,11 +3743,6 @@
     },
     {
       "mode": "100644",
-      "path": "test/pair-qualification.test.ts",
-      "sha256": "c9c86e3d8e5df31d772442cdf2bc04694e8bfa62361199d08520d73b97189bd9"
-    },
-    {
-      "mode": "100644",
       "path": "test/parallel-admission.test.ts",
       "sha256": "54953341b5055c7517fcc9850828dd7cb0a6c3d3e79b606fdc706db468ae54b9"
     },
@@ -4454,7 +4444,7 @@
     {
       "mode": "100644",
       "path": "test/software-updates.test.ts",
-      "sha256": "e954008e392caa417a397afe2ba368c8999d3da554711050b1785a620e1dcc7b"
+      "sha256": "2290f2d44d51a25aa6fb6a66faec137c7a389a79de9924ce714ae240aaf555e3"
     },
     {
       "mode": "100644",
@@ -4539,7 +4529,7 @@
     {
       "mode": "100644",
       "path": "test/steer-command-ledger.test.ts",
-      "sha256": "9fc7fe4d53c8a87e191252d6931fd99c6cf2425717adea73cd33d53449622889"
+      "sha256": "2fac9aba2602a501d8ebecaa7629ad7c0d83f2f51173e98ca4f15b5f087f98e0"
     },
     {
       "mode": "100644",
@@ -4679,7 +4669,7 @@
     {
       "mode": "100644",
       "path": "test/test-targeted.test.ts",
-      "sha256": "617f39ac51233f0b1e90165bd8261e04e19e6c9bacbfa1a865ad18efe775036c"
+      "sha256": "daaaf193a0ee1b8a49f982d04c658f57575e3f838f33c1f9a48f97a355ec9743"
     },
     {
       "mode": "100644",
@@ -4799,7 +4789,7 @@
     {
       "mode": "100644",
       "path": "test/update-maintenance.test.ts",
-      "sha256": "e3a30f88ab6e78962f3a8f1a5c0a3663ad709fa4ef4b15aaa79720daf2736d9d"
+      "sha256": "d2a294149fd0fb22745d862da77f482d706d199f722487ce8b011c744c4fa7b6"
     },
     {
       "mode": "100644",
@@ -5243,7 +5233,7 @@
     }
   ],
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
-  "pluginSHA": "c219b958de7608aa3209677ee56d6281b933f487",
+  "pluginSHA": "a08f12c99dcdf782cd954330780035009fc8962e",
   "schema": 1,
-  "sourceSHA": "1e198c69a9e5149dedaf0d3f12e0e77b079d245e"
+  "sourceSHA": "5d5daa0ecb379887ccc29a7ee15e064a14f7026c"
 }
