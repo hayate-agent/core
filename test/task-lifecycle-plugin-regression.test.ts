@@ -8,7 +8,7 @@ test("current open order remains visible during a generated continuation without
   const task = { id: "order", generation: 1, revision: 1, operatorStatus: "open", original: "Fix it", sources: [{ id: "source" }], technical: { state: "open" } };
   const input = { source: "cron", text: "continue", taskRef: { id: "order", generation: 1 } };
   const session = { current: input, tasks: [] };
-  const store = { tasks: () => [task], taskIsOpen: (ref: any) => ref.id === "order" && ref.generation === 1, coreTask: () => task };
+  const store = { sessionTaskIds: () => new Set(["order"]), tasks: () => [task], taskIsOpen: (ref: any) => ref.id === "order" && ref.generation === 1, coreTask: () => task };
   let staged: unknown;
   const harness: any = { opts: { executionStore: store }, sessions: new Map([["session", session]]), taskPlanEvidence: () => ({}), proposeTaskPlan: (_: string, plan: unknown) => { staged = plan; } };
   let tool: any;
@@ -24,7 +24,7 @@ test("current open order remains visible during a generated continuation without
 test("legacy boolean denial is not attributed to the supervisor", async () => {
   const task = { id: "order", generation: 1, revision: 1, operatorStatus: "open" };
   const input = { source: "cron", text: "continue", taskRef: { id: "order", generation: 1 } };
-  const store = { tasks: () => [task], taskIsOpen: () => true, coreTask: () => task };
+  const store = { sessionTaskIds: () => new Set(["order"]), tasks: () => [task], taskIsOpen: () => true, coreTask: () => task };
   const harness: any = { opts: { executionStore: store }, sessions: new Map([["session", { current: input }]]), taskPlanEvidence: () => ({}) };
   let tool: any;
   await taskLifecyclePlugin(harness, async () => false).activate({ registerCommand() {}, registerTool(value: unknown) { tool = value; } } as any);
@@ -37,7 +37,7 @@ test("a delayed verdict cannot stage or misclassify a plan after task revision o
     const input = { source: "cron", text: "continue", taskRef: { id: "order", generation: 1 } };
     const session = { current: input, tasks: [] };
     let currentTask = task;
-    const store = { tasks: () => [task], taskIsOpen: () => true, coreTask: () => currentTask };
+    const store = { sessionTaskIds: () => new Set(["order"]), tasks: () => [task], taskIsOpen: () => true, coreTask: () => currentTask };
     let staged = 0;
     const harness: any = { opts: { executionStore: store }, sessions: new Map([["session", session]]), taskPlanEvidence: () => ({}), proposeTaskPlan: () => { staged++; } };
     let approve!: (value: boolean) => void;
@@ -58,7 +58,7 @@ test("deferred supervisor verdict distinguishes stale input from rejection throu
     const task = { id: "order", generation: 1, revision: 1, operatorStatus: "open", original: "Fix it", sources: [{ id: "source" }], technical: { state: "open" } };
     const input = { source: "cron", text: "continue", taskRef: { id: "order", generation: 1 } };
     const session = { current: input, tasks: [] };
-    const store = { tasks: () => [task], taskIsOpen: () => true, coreTask: () => task };
+    const store = { sessionTaskIds: () => new Set(["order"]), tasks: () => [task], taskIsOpen: () => true, coreTask: () => task };
     let staged = 0;
     const harness: any = { opts: { executionStore: store }, sessions: new Map([["session", session]]), taskPlanEvidence: () => ({}), proposeTaskPlan: () => { staged++; } };
     let resolveReview!: (answer: string) => void;
@@ -84,7 +84,7 @@ test("plan proposal passes through supervisor and distinguishes rejection from r
   const task = { id: "order", generation: 1, revision: 1, operatorStatus: "open", original: "Fix the dashboard", sources: [{ id: "source" }], technical: { state: "open" } };
   const input = { source: "cron", text: "continue", taskRef: { id: "order", generation: 1 } };
   const session = { current: input, tasks: [] };
-  const store = { tasks: () => [task], taskIsOpen: () => true, coreTask: () => task };
+  const store = { sessionTaskIds: () => new Set(["order"]), tasks: () => [task], taskIsOpen: () => true, coreTask: () => task };
   const staged: unknown[] = [];
   const harness: any = { opts: { executionStore: store }, sessions: new Map([["session", session]]), taskPlanEvidence: () => ({ tools: [] }), proposeTaskPlan: (_: string, plan: any) => { validatePlan(task as any, plan); staged.push(plan); } };
   let response = '{"allowed":true}';

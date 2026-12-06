@@ -49,6 +49,8 @@ export interface Inbound {
     original: string; authorization?: string; maxTasks: number; output?: string; completedOutput?: string };
   /** Stable core ledger identity, independent of transport IDs and runtime sessions. */
   executionTurnId?: string;
+  /** Host-persisted acceptance basis, never reconstructed from worker replies. */
+  doneContract?: import("./done-contract.js").DoneContract;
   /** Durable, bounded continuation plan supplied during this turn. */
   continuation?: { /** Optional existing task in this session; never grants new authority. */
     taskId?: string;
@@ -59,6 +61,7 @@ export interface Inbound {
     contextPreparation?: "compact" | "handover";
     /** Independent assessor's stable substantive milestone, not working-model authority. */
     progress?: { fingerprint: string; advanced: boolean };
+    acceptance?: import("./done-contract.js").AcceptanceGap;
     /** Positive designation of the ENTIRE reply, not just the wait. Absent means ordinary chat.
      * The pinned continuation tool does not yet expose this core contract. */
     replyKind?: "routine" | "substantive";

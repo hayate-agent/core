@@ -27,11 +27,12 @@ test("live worker events replace Main polling without shortening the authentic p
   });
   const h = new Harness({ runtime, executionStore: store, now: () => now, tickMs: 600000,
     hostEventAllowed: input => store.list(key).some(e => e.id === input.hostEvent?.executionId && e.status === "completed" && !e.parentStopped),
-    completionCheck: async input => input.source === "host" ? { state: "completed" } : ({ state: "continue", next: "Verify remaining original deliverables" }) });
+    completionCheck: async input => input.source === "host" ? { state: "completed" } : ({ state: "continue", next: "Verify remaining original deliverables", acceptance: {contractVersion: input.doneContract!.version, criterionId: 'K0', observed: 'Worker retains live ownership', missing: 'Remaining original deliverables'} }) });
   h.addChannel(new MemoryChannel()); h.onStateChange = async () => {}; t.after(() => h.stop(0));
   await h.accept({ ...msg(original), id: "operator-task" }); await h.drained();
   let task = h.snapshotSessions()[0].tasks!.find(t => t.id === "operator-task")!;
   assert.equal(task.state, "waiting"); assert.ok(task.wait); assert.equal(task.expiresAt, undefined);
+  assert.equal(task.acceptanceDemands?.length ?? 0, 0, 'retained live-child monitor does not consume a productive acceptance gap');
   now = 61000; await h.tick(); await h.drained();
   assert.equal(turns, 1, "the live worker scheduler owns progress, not a Main polling turn");
   assert.equal(store.list().length, 1); assert.equal(store.list()[0].status, "running");

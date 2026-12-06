@@ -20,7 +20,7 @@ for(const restart of [true,false]) test(`technical continue recovers with real p
   checks++;
   if(!healthy) throw Error('SECRET_PROVIDER_TOKEN');
   if(effects) return {state:'completed'};
-  return assessCompletion({review:async p=>{prompt=p;return JSON.stringify({state:'continue',next});}},input,result,{task:input.completionAnchor!.task},signal,undefined,()=>now,completionPrompt,diagnostic);
+  return assessCompletion({review:async p=>{prompt=p;return JSON.stringify({state:'continue',next,acceptance:{contractVersion:input.doneContract!.version,criterionId:'K0',observed:'Prior child effect finished; retained next step available',missing:'Independent acceptance results still unverified'}});}},input,result,{task:input.completionAnchor!.task},signal,undefined,()=>now,completionPrompt,diagnostic);
  };
  let first=true;
  const worker=new FakeRuntime(()=>{if(!first){effects++;return 'Acceptance verified';}first=false;h.planContinuation(key,{state:'continue',next});return reply;});

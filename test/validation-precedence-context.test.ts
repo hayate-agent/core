@@ -19,7 +19,8 @@ function harness(verdicts: Verdict[], answer: (h: Harness, key: string, turn: nu
   const runtime = new FakeRuntime((text, key) => { inputs.push(text); return answer(h, key, ++turn, text); });
   const h: Harness = new Harness({ runtime, tickMs: 60000, ...extra, completionCheck: async (input, reply, signal, diagnostic) =>
     assessCompletion({ review: async p => { prompts.push(p); const v = verdicts.shift() ?? { state: "completed" };
-      if (v instanceof Error) throw v; return JSON.stringify(v); } }, input, reply,
+      if (v instanceof Error) throw v;
+      return JSON.stringify(v.state === 'continue' && input.doneContract ? {...v, acceptance: {contractVersion:input.doneContract.version,criterionId:'K0',observed:'Retained working result in fixture',missing:String(v.next)}} : v); } }, input, reply,
     input.completionAnchor ? { task: input.completionAnchor.task } : undefined, signal, undefined, extra.now ?? Date.now, completionPrompt, diagnostic) });
   h.addChannel(new MemoryChannel());
   h.onStateChange = async () => {};

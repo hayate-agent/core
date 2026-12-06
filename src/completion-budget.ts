@@ -1,5 +1,6 @@
 import type { Inbound } from "./types.js";
 import type { CompletionAuthorization, CompletionPrompt } from "./completion-check.js";
+import { DONE_CONTRACT_POLICY, renderDoneContract } from "./done-contract.js";
 
 /** Includes instructions, JSON escaping and metadata. ceil(UTF16 length / 3.5)
  * <= 16000 is an estimate, NOT an actual model-token guarantee. */
@@ -147,7 +148,7 @@ export function renderCompletionPrompt(strategy: CompletionPrompt, input: Inboun
   const fitsCompletionPrompt = (value: unknown): value is string => hostPromptFits(value) && Buffer.byteLength(value, "utf8") <= maximumBytes;
   const clock = now();
   const time = hostTimeContext(input, authorization, clock);
-  const render = (value: Inbound, response: string) => strategy(value, response, authorization, () => clock) + time;
+  const render = (value: Inbound, response: string) => `${input.doneContract ? renderDoneContract(input.doneContract) : DONE_CONTRACT_POLICY}\n` + strategy(value, response, authorization, () => clock) + time;
   const full = render(input, reply);
   if (fitsCompletionPrompt(full)) return full;
   const resolved = input.completionContext?.resolved;
