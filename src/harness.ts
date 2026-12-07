@@ -2640,6 +2640,7 @@ export class Harness {
   }
 
   private readonly labeledInputs = new WeakSet<Inbound>();
+  private readonly topicContinuations = new WeakMap<Inbound, string>();
   /** Only restored markers have no live labeler owner in this process. */
   private readonly interruptedTopicInputs = new WeakSet<Inbound>();
 
@@ -2660,9 +2661,11 @@ export class Harness {
       // Reuse the persisted, bounded conversation evidence; metadata only, not
       // a mandate selector. Do not include queued/unprocessed channel inputs.
       const recent = structuredClone(s.completionRecent ?? []);
-      const scope = { model: s.session?.status().model };
+      let selected: string | undefined;
+      const scope = { model: s.session?.status().model, onContinuation: (id: string) => { selected = id; } };
       await beforeLabel?.();
       tags = await this.opts.topicLabeler(input.text, candidates, recent, undefined, scope);
+      if (selected && !tags.includes("topic-clarification")) this.topicContinuations.set(input, selected);
     }
     input.outputTags = tags;
     input.completionAnchor = { id: randomUUID(), task: input.text, receivedAt: this.now(), ...(() => { const sent = trustedSentAt(input, this.now()); return sent === undefined ? {} : { operatorSentAt: sent }; })(), language: input.language, languageContext: "conversation", replyTo: structuredClone(input.replyTo), outputTags: tags,
@@ -4414,6 +4417,27 @@ export class Harness {
           input.continuationExpiresAt = mandate?.expiresAt;
         }
         this.resetContinuation(input);
+        // Only a positively classified full continuation can join an existing
+        // order. Restored/uncertain classifications conservatively start fresh.
+        const selectedTopic = this.topicContinuations.get(input);
+        if (selectedTopic && input.source === "channel" && input.operatorSurface && !input.taskId &&
+            !input.text.trimStart().startsWith("/") && this.opts.taskLifecycle?.enabled) {
+          const matches = this.tasks(s).filter(task => task.id === selectedTopic && task.taskRef &&
+            task.state !== "stopped" && (task.expiresAt === undefined || task.expiresAt > this.now()) &&
+            this.opts.executionStore!.taskIsOpen(task.taskRef));
+          if (matches.length === 1) {
+            const task = matches[0]!;
+            try {
+              await this.opts.executionStore!.clarifyTaskFromSteering(task.taskRef!, input.id ?? (input.id = randomUUID()), input.text, input.operatorSeq);
+              input.taskId = task.id; input.taskRef = structuredClone(task.taskRef);
+              input.completionAnchor = structuredClone(task.anchor);
+            } catch (err) {
+              s.current = undefined; s.queue.unshift(input);
+              this.log(`idle clarification failed, input retained: ${err instanceof Error ? err.message : err}`);
+              break;
+            }
+          }
+        }
         const freshHostWork = ["api", "cron", "loop", "heartbeat", "goal"].includes(input.source) &&
           !input.taskId && !input.waitCheck && !input.waitRecheck && input.continuationDepth === undefined &&
           !/^(dispatch|subagent):/.test(s.key) && !this.opts.externallyRecoveredSession?.(s.key);
