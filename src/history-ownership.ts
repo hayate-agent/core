@@ -64,6 +64,7 @@ export async function reserveHistoryDirectory(root: string, key: string, identit
   if (owner !== undefined && (owner.version !== 1 || owner.key !== key)) throw Error("Native session directory belongs to another conversation");
   const operator = await absentMetadata(path.join(dir, operatorFile));
   if (operator !== undefined && (!identity || !matchesHistoryOperator(operator, identity, directory))) throw Error("History operator identity conflict");
+  if (identity && hasHistory && !operator) throw Error("Legacy history operator not proven; explicit migration required");
   if (identity && !hasHistory && !operator) await bindOperator(dir, identity, "new-store");
   // Legacy history is not relabelled by an ordinary writer. Startup migration is
   // an explicit installation assertion and preserves any conflicting metadata.

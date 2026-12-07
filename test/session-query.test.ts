@@ -193,6 +193,20 @@ test("worker admission reserves native and operator provenance before first JSON
  await assert.rejects(runtime.open("dispatch_execution_token"),/belongs to another conversation/);
 });
 
+test("operator-policy normal and preparation writers reject unadopted legacy JSONL",async t=>{
+ const {home,put}=await fixture(t),identity={agent:"fixture",operator:"karsten"};
+ await put("legacy",1);await put("dispatch_execution_token",2);
+ const runtime=new PiRuntime({cwd:home,sessionsDir:path.join(home,"sessions"),historyOperator:identity,skillPaths:[],personaSections:async()=>[],approvals:{mode:"off",tools:[]}});
+ await assert.rejects(runtime.open("legacy"),/explicit migration required/);
+ await rm(path.join(home,"sessions","dispatch_execution_token",".hayate-history-owner.json"));
+ await assert.rejects(runtime.prepareWorkerEvidence("dispatch:execution:token",{executionId:"execution",task:"test"}),/explicit migration required/);
+ const prepared=path.join(home,"sessions","dispatch_execution_token","2.jsonl");
+ await writeFile(prepared,(await readFile(prepared,"utf8")).replace('"cwd":"/not-authority"',`"cwd":${JSON.stringify(home)}`));
+ await migrateSingleOperatorHistory(path.join(home,"sessions"),identity);
+ const session=await runtime.open("legacy");await session.dispose();
+ await runtime.prepareWorkerEvidence("dispatch:execution:token",{executionId:"execution",task:"test"});
+});
+
 test("operator policy fails closed for a provider without an operator catalog",async t=>{
  const {home}=await fixture(t);let loads=0;
  const provider:any={list:async()=>{loads++;return[];}};
