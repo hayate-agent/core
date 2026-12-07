@@ -7,7 +7,7 @@ import { TaskToolEvidenceStore } from "./task-tool-evidence.js";
  * for heartbeats, /loop prompts and standing goals, which is what keeps the agent
  * "alive" between messages.
  */
-import { backgroundLanguageKey, resolveLanguage, languageInstructions, languageTag, message, type LanguagePolicy } from "./language.js";
+import { backgroundLanguageKey, inferTextLanguage, resolveLanguage, languageInstructions, languageTag, message, type LanguagePolicy } from "./language.js";
 import { loadAttachments, validateAttachmentAdmission } from "./attachments.js";
 import { recoveryEvidence } from "./recovery-evidence.js";
 import { assessmentRetryDelay } from "./assessment-retry.js";
@@ -818,7 +818,7 @@ export class Harness {
           bound.recoveryEnrollment = "current";
           bound.termination = undefined; bound.closureOnly = undefined;
           bound.evidenceStalled = undefined; bound.evidenceAsked = undefined;
-          bound.evidenceQuestion = undefined; bound.evidenceStalledSeq = undefined;
+          bound.evidenceQuestion = undefined; bound.evidenceStalledSeq = undefined; bound.evidenceMissing = undefined;
           bound.silentTurns = undefined; bound.refusal = undefined;
           bound.recoveryAdmission = undefined; bound.recoveryAssessment = undefined;
           bound.recoveryRetry = undefined; bound.supervisorDecision = undefined;
@@ -1135,7 +1135,7 @@ export class Harness {
     const before = structuredClone(task);
     task.recoveryEnrollment = "current"; task.state = "active"; task.explicitBlocked = false;
     task.termination = undefined; task.closureOnly = undefined;
-    task.evidenceStalled = undefined; task.evidenceAsked = undefined; task.evidenceQuestion = undefined; task.evidenceStalledSeq = undefined; task.silentTurns = undefined;
+    task.evidenceStalled = undefined; task.evidenceAsked = undefined; task.evidenceQuestion = undefined; task.evidenceStalledSeq = undefined; task.evidenceMissing = undefined; task.silentTurns = undefined;
     task.recoveryAdmission = undefined; task.recoveryAssessment = undefined; task.recoveryRetry = undefined;
     task.supervisorDecision = undefined; task.refusal = undefined; task.budgetAttentionId = undefined;
     task.repetition = { version: 1, repetitions: 0, attempts: task.repetition?.attempts ?? 0, evidence: task.repetition?.evidence ?? [] };
@@ -1520,7 +1520,7 @@ export class Harness {
     // task details or override its delivery/silence policy in the target chat.
     if (s.key.startsWith("cron:")) { s.unsaved = true; return; }
     const short = (text: string) => text.replace(/\s+/g, " ").trim().slice(0, 240);
-    const locale = resolveLanguage(this.opts.language?.() ?? {}, { kind: "conversation", sessionKey: s.key, language: task.anchor?.language });
+    const locale = this.taskNoticeLocale(s, task);
     s.outbox.push({ id, sessionKey: s.key, to,
       text: message(locale, (task.refusal?.count ?? 0) >= 2 ? "task.refusal" : "task.budget", { original: short(task.original), next: task.next ? short(task.next) : message(locale, "task.noNext"), session: s.key, id: task.id }) });
     // The marker and notice share the same persistence barrier, including retries.
@@ -1846,7 +1846,7 @@ export class Harness {
     const to = task.anchor?.replyTo ?? s.replyTo ?? this.home;
     const noticeId = `evidence-close:${ref.id}:${ref.generation}`;
     if (notify && to && !s.outbox.some(entry => entry.id === noticeId)) {
-      const locale = resolveLanguage(this.opts.language?.() ?? {}, { kind: "conversation", sessionKey: s.key, language: task.anchor?.language });
+      const locale = this.taskNoticeLocale(s, task);
       s.outbox.push({ ...this.outbox.create(s.key, to, message(locale, "task.evidenceClosed", {
         original: noticeTitle(task.original), id: ref.id })), id: noticeId });
     }
@@ -3699,7 +3699,7 @@ export class Harness {
       !s.current && (!s.queue.length || betweenTurns && this.admittedContinuationsOnly(s, task.id)) &&
       (!s.running || betweenTurns) && !this.paused && !this.stopping &&
       s.key !== "improvement:nightly" && !this.stoppingHostParents.has(s.key);
-    if (!this.onStateChange || !eligible() || this.opts.externallyRecoveredSession?.(s.key) ||
+    if (!this.onStateChange || !eligible() || this.opts.externallyRecoveredSession?.(s.key) || this.conversationRetired(s.key) ||
         task.explicitBlocked || task.supervisorDecision?.dependencyHold ||
         this.hasPendingDependency(s.key, task.id)) return;
     // Missing independent assessment never authorizes a working fallback.
@@ -3831,6 +3831,9 @@ export class Harness {
       // the order stays open with the bounded backoff and, after the third, one question.
       task.recoveryRetry = undefined;
       task.supervisorDecision = { proposal: task.supervisorDecision?.proposal, verdict: "continue" };
+      // The assessor's concrete gap becomes the operator question, not a generic "looks done".
+      const missing = plan.acceptance?.missing?.trim();
+      if (missing) task.evidenceMissing = missing.slice(0, 500);
       this.retainForReassessment(task, s, attempts);
     } else if (plan?.state === "continue" && typeof plan.next === "string" && plan.next.trim() && plan.next.length <= 4000 &&
         (plan.expiresAt === undefined || (Number.isSafeInteger(plan.expiresAt) && plan.expiresAt > this.now() &&
@@ -4027,10 +4030,28 @@ export class Harness {
     task.recoveryRetry = { attempts, nextAt: this.now() + assessmentRetryDelay(attempts), diagnostic: "inconclusive" };
   }
 
+  /** Locale of a host notice about an order: explicit anchor/config language, otherwise the language of the
+   * operator's own order text (a German order is never asked about in English), otherwise the default. */
+  private taskNoticeLocale(s: SessionState, task: DurableTask): string {
+    const policy = this.opts.language?.() ?? {};
+    const configured = Object.hasOwn(policy.conversations ?? {}, s.key) || policy.default !== undefined;
+    return resolveLanguage(policy, { kind: "conversation", sessionKey: s.key,
+      language: task.anchor?.language ?? (configured ? undefined : inferTextLanguage(task.original)) });
+  }
+
+  /** The owning adapter reports this conversation as deleted by the operator (e.g. a removed WebUI chat):
+   * no reassessment, no continuation and no operator question is started for it. Restoring the chat lifts it. */
+  private conversationRetired(sessionKey: string): boolean {
+    const match = /^plugin:([a-z][a-z0-9_-]*):(.+)$/.exec(sessionKey);
+    const channel = match ? this.channels.get(match[1]) : undefined;
+    try { return !!channel?.conversationRetired?.(sessionKey); } catch { return false; }
+  }
+
   /** "Looks done, is it finished? /orders done <id>": one question per order generation and at
    * most one open per conversation. The operator's next message re-arms one reassessment. */
   private askEvidenceQuestion(s: SessionState, task: DurableTask): void {
       if (task.taskRef && this.opts.taskLifecycle?.enabled) {
+        if (this.conversationRetired(s.key)) { task.evidenceStalled = true; task.evidencePolicy = EVIDENCE_POLICY; this.markStalled(s, task); return; }
         task.evidenceStalled = true; task.evidencePolicy = EVIDENCE_POLICY; this.markStalled(s, task);
         const to = task.anchor?.replyTo ?? s.replyTo ?? this.home, id = `evidence-stalled:${task.taskRef.id}:${task.taskRef.generation}`;
         // Exactly one question per order generation, durable beyond its outbox delivery, and at
@@ -4042,9 +4063,11 @@ export class Harness {
         if (to && !askedInSession && task.evidenceQuestion !== task.taskRef.generation && !s.outbox.some(entry => entry.id === id)) {
           task.evidenceAsked = true;
           task.evidenceQuestion = task.taskRef.generation;
-          const locale = resolveLanguage(this.opts.language?.() ?? {}, { kind: "conversation", sessionKey: s.key, language: task.anchor?.language });
-          s.outbox.push({ ...this.outbox.create(s.key, to, message(locale, "task.evidenceStalled", {
-            original: task.original.replace(/\s+/g, " ").trim().slice(0, 160), id: task.taskRef.id })), id });
+          const locale = this.taskNoticeLocale(s, task);
+          const original = task.original.replace(/\s+/g, " ").trim().slice(0, 160), missing = task.evidenceMissing?.replace(/\s+/g, " ").trim().slice(0, 300);
+          s.outbox.push({ ...this.outbox.create(s.key, to, missing
+            ? message(locale, "task.evidenceStalledMissing", { original, missing, id: task.taskRef.id })
+            : message(locale, "task.evidenceStalled", { original, id: task.taskRef.id })), id });
         }
       }
   }
@@ -4054,6 +4077,7 @@ export class Harness {
    * message re-arms one read-only reassessment that sees the answer. No reminders. */
   private askAssessmentQuestion(s: SessionState, task: DurableTask, reason: string): void {
     if (!task.taskRef || !this.opts.taskLifecycle?.enabled || !this.taskAllowed(task)) return;
+    const retired = this.conversationRetired(s.key);
     task.state = "blocked"; task.explicitBlocked = false;
     task.recoveryAdmission = undefined; task.recoveryAssessment = undefined; task.recoveryRetry = undefined;
     task.evidenceStalled = true; task.evidencePolicy = EVIDENCE_POLICY; this.markStalled(s, task);
@@ -4062,10 +4086,10 @@ export class Harness {
       (other.evidenceAsked || !!other.taskRef && other.evidenceQuestion === other.taskRef.generation));
     // One question per operator round (re-armed by the operator's answer), bounded per order.
     const asked = task.assessmentQuestions ?? 0;
-    if (to && !askedInSession && asked < 3 && !s.outbox.some(entry => entry.id === `${id}:${asked}`)) {
+    if (to && !retired && !askedInSession && asked < 3 && !s.outbox.some(entry => entry.id === `${id}:${asked}`)) {
       task.evidenceAsked = true;
       task.assessmentQuestions = asked + 1;
-      const locale = resolveLanguage(this.opts.language?.() ?? {}, { kind: "conversation", sessionKey: s.key, language: task.anchor?.language });
+      const locale = this.taskNoticeLocale(s, task);
       s.outbox.push({ ...this.outbox.create(s.key, to, message(locale, "task.assessmentQuestion", {
         original: task.original.replace(/\s+/g, " ").trim().slice(0, 160), question: reason.replace(/\s+/g, " ").trim().slice(0, 500) })), id: `${id}:${asked}` });
     }

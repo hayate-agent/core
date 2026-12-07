@@ -413,8 +413,10 @@ export class McpManagement {
   }
   /**
    * Tools that generated dashboards may call: those of the MCP servers the operator configured and enabled.
-   * `kind: "read"` only when the server itself declares readOnlyHint; everything else is a write. The names are
-   * the ones PI shows the model (`mcp__<server>__<tool>`), so one name means one tool everywhere.
+   * `kind: "read"` only when the server itself declares readOnlyHint; everything else is a write. Names come from
+   * `dashboardToolName`: for plain-word server/tool names they equal what PI shows the model (`mcp__<server>__<tool>`);
+   * any other pair gets `mcph_<hash>_…`, which differs from the model's tool list (PI there replaces characters and only
+   * hashes on collision). The workspace plugin therefore tells WebUI turns those names (`<dashboard_tools>`).
    */
   async dashboardTools(cwd: string): Promise<Array<DashboardTool & { server: string; tool: string }>> {
     const found: Array<DashboardTool & { server: string; tool: string }> = [];

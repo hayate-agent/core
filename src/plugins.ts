@@ -51,6 +51,8 @@ export interface PluginChannel {
   readonly operatorSender?: string;
   readonly messaging?: import("./types.js").ChannelMessaging;
   readonly conversationPolicy?: 1;
+  /** `session` is this channel's own session id (as in PluginMessage.session): true while the operator deleted it. */
+  conversationRetired?(session: string): boolean;
   /** Every input is a literal turn (never a command): external programmatic clients, not the operator. */
   readonly literalInput?: true;
   /** Implements SendMeta.progressId resolution, ordered edits and final replacement. */
@@ -111,6 +113,10 @@ function wrapChannel(channel: PluginChannel): Channel {
     ...(channel.messaging ? { messaging: channel.messaging } : {}),
     ...(typeof channel.operatorSender === "string" && channel.operatorSender ? { operatorSender: channel.operatorSender } : {}),
     ...(channel.conversationPolicy === 1 ? { conversationPolicy: 1 as const } : {}),
+    ...(typeof channel.conversationRetired === "function" ? { conversationRetired: (sessionKey: string) => {
+      const prefix = `plugin:${name}:`;
+      return sessionKey.startsWith(prefix) && sessionKey.length > prefix.length && channel.conversationRetired!(sessionKey.slice(prefix.length)) === true;
+    } } : {}),
     editableProgress: channel.editableProgress === true,
     ...(channel.progressEnabled ? { progressEnabled: () => channel.progressEnabled!() } : {}),
     send: (to, text, meta) => channel.send(to, text, meta),
@@ -366,7 +372,7 @@ export class PluginHost {
               if (!registering) throw new Error("Plugin registration is closed");
               if (!channel || typeof channel.name !== "string" || !/^[a-z][a-z0-9_-]*$/.test(channel.name) ||
                   [channel.start, channel.send, channel.stop].some((fn) => typeof fn !== "function") ||
-                  [channel.turnEvent, channel.taskActivity, channel.typing].some((fn) => fn !== undefined && typeof fn !== "function")) throw new Error("Invalid plugin channel");
+                  [channel.turnEvent, channel.taskActivity, channel.typing, channel.conversationRetired].some((fn) => fn !== undefined && typeof fn !== "function")) throw new Error("Invalid plugin channel");
               if (channelNames.has(channel.name)) throw new Error(`Channel conflict: ${channel.name}`);
               channelNames.add(channel.name);
               this.channels.set(channel.name, wrapChannel(channel));
