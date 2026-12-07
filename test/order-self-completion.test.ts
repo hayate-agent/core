@@ -50,7 +50,7 @@ test("later operator messages of the same conversation are evidence for older or
   assert.deepEqual(laterOperatorInput(book, "room", old).map(m => m.text), ["The sprint is already started"]);
 });
 
-test("an independently completed foreground turn closes its order without an extra notice", async t => {
+test("an independently completed foreground turn closes its order with exactly one notice (Option 1)", async t => {
   const store = await storeFixture(t);
   let calls = 0;
   const h = new Harness({ runtime: new FakeRuntime(() => "All To Do tickets are already in the new sprint; nothing left."), executionStore: store,
@@ -61,7 +61,7 @@ test("an independently completed foreground turn closes its order without an ext
   const order = store.tasks()[0];
   assert.equal(order.operatorStatus, "done");
   assert.equal(order.receipts.at(-1)!.kind, "evidence-close");
-  assert.equal(channel.sent.filter(s => s.text.includes("/orders reopen")).length, 0, "the reply itself is the single message");
+  assert.equal(channel.sent.filter(s => s.text.includes("/orders reopen")).length, 1, "exactly one closure notice with veto");
 });
 
 test("a retained background order assessed as completed closes with exactly one notice and no reminders", async t => {
@@ -1318,7 +1318,7 @@ test("the upgrade re-arm never touches a paused order with remaining work (not c
   assert.equal(checks, 0); assert.equal(seen.length, 0, "no work");
 });
 
-test("a backlog order the conversation has moved past closes silently; only an awaited order notifies", async t => {
+test("a backlog order the conversation has moved past is closed with its own single notice (Option 1)", async t => {
   const store = await storeFixture(t);
   const h = new Harness({ runtime: new FakeRuntime(() => "unused"), executionStore: store, taskLifecycle: { enabled: true },
     completionCheck: async () => ({ state: "completed" }) });
@@ -1339,10 +1339,10 @@ test("a backlog order the conversation has moved past closes silently; only an a
   assert.equal(store.coreTask(old.id)!.receipts.at(-1)!.kind, "evidence-close");
   assert.equal(store.coreTask(latest.id)!.operatorStatus, "done");
   const notices = channel.sent.filter(m => m.text.includes("/orders reopen"));
-  assert.equal(notices.length, 1, "one notice, only for the order nothing later superseded");
-  assert.ok(notices[0].text.includes(latest.id));
+  assert.equal(notices.length, 2, "every evidence closure is announced exactly once");
+  assert.ok(notices.some(n => n.text.includes(old.id)) && notices.some(n => n.text.includes(latest.id)));
   await h.recoverTasks(); await h.tick(); await h.drained();
-  assert.equal(channel.sent.filter(m => m.text.includes("/orders reopen")).length, 1, "the silent close is not replayed as a notice");
+  assert.equal(channel.sent.filter(m => m.text.includes("/orders reopen")).length, 2, "recovery never replays a notice");
 });
 
 test("a closure notice names the order by its first line, cut at a word boundary", async t => {

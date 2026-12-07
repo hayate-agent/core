@@ -1815,10 +1815,8 @@ export class Harness {
       JSON.stringify(view.laterOperatorInput(s.key)) === JSON.stringify(assessedLater ?? []) && !assessedLater?.some(item => item.truncated) &&
       (!openTodos || !!assessedLater?.length);
     if (!guard({ executions: store.list(s.key), laterOperatorInput: key => store.laterOperatorInput(key, ref), operatorMark: key => store.operatorMark(key) })) return "refused";
-    // The conversation already moved on (later operator messages exist): closing such a backlog
-    // order is bookkeeping, not news. It closes silently (receipt + /orders); only an order the
-    // operator is still waiting on (nothing later) gets the one notice.
-    if (assessedLater?.length) notify = false;
+    // Operator decision "Option 1": every evidence closure is announced with exactly one notice
+    // (veto via /orders reopen), also for backlog orders of a conversation that already moved on.
     let closed = false;
     // Serialized with operator ingress of this conversation (see accept): the guard's view of
     // accepted input stays valid until the close is committed.
@@ -4913,7 +4911,7 @@ export class Harness {
             const assessedRevision = order && input.taskRevision !== undefined && last?.id === input.executionTurnId && last.kind === "outcome" &&
               order.revision === input.taskRevision + 1 ? order.revision : order?.revision === input.taskRevision ? input.taskRevision : undefined;
             orderClosure = { task, eventId: input.executionTurnId, evidence: `Independent completion assessment of turn ${input.executionTurnId}. Result:\n${task.lastReply}`,
-              notify: input.source !== "channel", assessedRevision, liveChild: !!liveChild,
+              notify: true, assessedRevision, liveChild: !!liveChild,
               assessedLater: structuredClone(input.completionContext?.retained?.order?.laterOperatorMessagesSameConversation),
               assessedMark: this.operatorSnapshot.get(input) };
           }
