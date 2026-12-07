@@ -35,6 +35,27 @@ test("task-book staging encodes only changed items: unchanged large books are no
   assert.equal(again.coreTask(s.tasks()[5]!.id)!.operatorStatus, "done");
 });
 
+test("steering clarification is durable, idempotent and keeps its reserved ingress sequence", async t => {
+  const { dir, s } = await store(t);
+  const ref = await s.enrollTask("mem:room", "task", "Original", "original", "operator");
+  const reserved = s.reserveSourceSeq();
+  await s.enrollTask("mem:room", "later", "Later", "later", "operator");
+  await s.clarifyTaskFromSteering(ref, "steer-1", "More context", reserved);
+  await s.clarifyTaskFromSteering(ref, "steer-1", "More context", reserved);
+  await assert.rejects(s.clarifyTaskFromSteering(ref, "steer-1", "Conflicting context", reserved), /conflict/i);
+  const restarted = new ExecutionStore(path.join(dir, "executions.json")); await restarted.load();
+  const order = restarted.coreTask(ref.id)!;
+  assert.equal(order.sources.filter(source => source.id === "steer-1").length, 1);
+  assert.equal(order.sources.find(source => source.id === "steer-1")!.seq, reserved);
+  assert.equal(restarted.tasks().length, 2);
+  await restarted.clarifyTaskFromSteering(ref, "steer-1", "More context", reserved);
+  assert.equal(restarted.coreTask(ref.id)!.sources.length, 2);
+  const current = restarted.coreTask(ref.id)!;
+  await restarted.decideTask(ref, current.revision, "close", "close", "done");
+  await assert.rejects(restarted.clarifyTaskFromSteering(ref, "steer-2", "Late context"), /reopen/i);
+  assert.equal(restarted.coreTask(ref.id)!.operatorStatus, "done");
+});
+
 test("a proven-unchanged page whose file was tampered with is re-verified, never trusted", async t => {
   const { dir, s } = await store(t);
   for (let i = 0; i < 70; i++) await s.enrollTask(`api:x:${i}`, `t${i}`, `order ${i}`, `src${i}`, "operator");

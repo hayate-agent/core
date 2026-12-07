@@ -36,7 +36,8 @@
     "start": "node --import tsx src/cli.ts run"
   },
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "1.4.0",
+    "@earendil-works/pi-agent-core": "file:third_party/pi-queue/earendil-works-pi-agent-core-1.4.0.tgz",
+    "@earendil-works/pi-coding-agent": "file:third_party/pi-queue/earendil-works-pi-coding-agent-1.4.0.tgz",
     "@earendil-works/pi-tui": "1.4.0",
     "@matrix-org/matrix-sdk-crypto-nodejs": "0.4.0",
     "croner": "10.0.1",

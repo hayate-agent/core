@@ -37,6 +37,8 @@ export interface PluginMessage {
   thread?: string;
   /** Opaque attachment references; the host still validates session scope and bytes. */
   attachments?: import('./types.js').InboundAttachment[];
+  /** Explicit delivery intent, independent of turn settings and busy defaults. */
+  deliveryMode?: "steer" | "followUp" | "idle";
   /** Trusted adapter-supplied original send time (epoch ms) of the operator message. */
   sentAt?: number;
   /** Trusted adapter-selected overrides; routing/authority remain host-owned. */
@@ -80,6 +82,9 @@ function wrapChannel(channel: PluginChannel): Channel {
           [message.sender, message.id, message.thread].some((v) => v !== undefined && typeof v !== "string")) {
         throw new Error(`Invalid message from plugin channel ${name}`);
       }
+      if (message.deliveryMode !== undefined && !["steer", "followUp", "idle"].includes(message.deliveryMode)) {
+        throw new Error(`Invalid delivery mode from plugin channel ${name}`);
+      }
       if (message.turn !== undefined && (!message.turn || typeof message.turn !== "object" || Array.isArray(message.turn) ||
           Object.entries(message.turn).some(([key, value]) => !["model", "thinking", "instructions"].includes(key) || typeof value !== "string"))) {
         throw new Error(`Invalid turn settings from plugin channel ${name}`);
@@ -88,6 +93,7 @@ function wrapChannel(channel: PluginChannel): Channel {
         source: "channel", text: message.text, turn: message.turn ? structuredClone(message.turn) : undefined,
         sessionKey: `plugin:${name}:${message.session}`,
         ...(message.attachments !== undefined ? { attachments: structuredClone(message.attachments) } : {}),
+        ...(message.deliveryMode !== undefined ? { deliveryMode: message.deliveryMode } : {}),
         sender: message.sender,
         id: message.id === undefined ? undefined : `plugin:${name}:${message.id}`,
         replyTo: { channel: name, target: message.target, thread: message.thread },
@@ -172,6 +178,7 @@ export interface PluginServices { get(name: string): PluginService | undefined }
 export interface PluginAPI {
   readonly version: 1;
   readonly channelAttachments?: 1;
+  readonly channelDeliveryModes?: 1;
   /** Trusted in-process capabilities; never infer authority from model input. */
   readonly executionContexts?: HostExecutionContexts;
   /** Reserve host admission for trusted work outside model turns. */
@@ -271,7 +278,7 @@ export class PluginHost {
         let registering = true;
         try {
           await module.activate(Object.freeze({
-            version: 1 as const, channelAttachments: 1 as const, ...context,
+            version: 1 as const, channelAttachments: 1 as const, channelDeliveryModes: 1 as const, ...context,
             services: this.services,
             registerService: (name: string, version: number, implementation: object) => {
               if (!registering || !/^[a-z][a-z0-9_-]*$/.test(name) || !Number.isSafeInteger(version) || version < 1 ||

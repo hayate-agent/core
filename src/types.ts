@@ -20,6 +20,10 @@ export interface Inbound {
   language?: string;
   /** Content-addressed blobs under the configured attachment root; never inline binary state. */
   attachments?: InboundAttachment[];
+  /** Explicit channel delivery selection; absent means the configured busy default. */
+  deliveryMode?: "steer" | "followUp" | "idle";
+  /** Native follow-up may already have taken effect; never replay without reconciliation. */
+  nativeFollowUpAttempted?: boolean;
   /** Channel-level id (e.g. Matrix event id) to drop duplicates on redelivery. */
   id?: string;
   /** Several channel messages merged into one turn; seen parts are dropped on redelivery. */
@@ -242,7 +246,14 @@ export interface RuntimeSession {
   /** Run one turn to completion (including tool calls) and return the final assistant text. */
   prompt(text: string, options?: PromptOptions): Promise<string>;
   /** Inject into the running turn after the next tool call. */
-  steer(text: string): Promise<void>;
+  steer(text: string, images?: PromptImage[], identity?: object): Promise<void>;
+  /** Native input disposition: a handler consumed it, or it was placed in the follow-up queue. */
+  followUp(text: string, images?: PromptImage[], identity?: object): Promise<"handled" | "queued">;
+  /**
+   * Identities of native inputs removed unconsumed after their run settled. Legacy runtimes
+   * may return text instead. Each removed input is returned once.
+   */
+  takeUndeliveredInputs?(): (string | object)[];
   abort(): Promise<void>;
   compact(instructions?: string, signal?: AbortSignal): Promise<void>;
   /** Tool-free native summary for handover (may compact the source session). */
