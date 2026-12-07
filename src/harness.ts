@@ -815,7 +815,7 @@ export class Harness {
           bound.recoveryEnrollment = "current";
           bound.termination = undefined; bound.closureOnly = undefined;
           bound.evidenceStalled = undefined; bound.evidenceAsked = undefined;
-          bound.evidenceQuestion = undefined; bound.evidenceStalledSeq = undefined;
+          bound.evidenceQuestion = undefined; bound.evidenceStalledSeq = undefined; bound.evidenceMissing = undefined;
           bound.silentTurns = undefined; bound.refusal = undefined;
           bound.recoveryAdmission = undefined; bound.recoveryAssessment = undefined;
           bound.recoveryRetry = undefined; bound.supervisorDecision = undefined;
@@ -1132,7 +1132,7 @@ export class Harness {
     const before = structuredClone(task);
     task.recoveryEnrollment = "current"; task.state = "active"; task.explicitBlocked = false;
     task.termination = undefined; task.closureOnly = undefined;
-    task.evidenceStalled = undefined; task.evidenceAsked = undefined; task.evidenceQuestion = undefined; task.evidenceStalledSeq = undefined; task.silentTurns = undefined;
+    task.evidenceStalled = undefined; task.evidenceAsked = undefined; task.evidenceQuestion = undefined; task.evidenceStalledSeq = undefined; task.evidenceMissing = undefined; task.silentTurns = undefined;
     task.recoveryAdmission = undefined; task.recoveryAssessment = undefined; task.recoveryRetry = undefined;
     task.supervisorDecision = undefined; task.refusal = undefined; task.budgetAttentionId = undefined;
     task.repetition = { version: 1, repetitions: 0, attempts: task.repetition?.attempts ?? 0, evidence: task.repetition?.evidence ?? [] };
