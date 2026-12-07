@@ -116,6 +116,7 @@
   "dispatcher.assessmentStalled": "Assessment stopped without new evidence. New information or an explicit continuation is required; prior results are retained.",
   "task.evidenceClosed": "✅ Done and closed (independently verified): {original}. If anything is still open: /orders reopen {id}",
   "task.evidenceStalled": "❓ This order looks done but cannot be closed safely: {original}. Is it finished? Then /orders done {id} – otherwise tell me what is missing. (Asked once, no reminders.)",
+  "task.evidenceStalledMissing": "❓ This order is not closed yet: {original}. Still missing: {missing}. If it is finished anyway: /orders done {id} – otherwise reply with what is still to do. (Asked once, no reminders.)",
   "rules.agentOverride": "ℹ️ I changed your rule \"{key}\": {change}. You have the last word: tell me to restore it, or make it final.",
   "sudo.unconfigured": "Superadmin mode is not set up (every admin already has full rights). Set it up in a local terminal: hayate-agent sudo setup",
   "sudo.channelOnly": "⛔ /sudo only works in a direct operator message.",

@@ -51,6 +51,7 @@ interface Login {
   connection?: McpConnection;
   finished: Promise<void>;
   fingerprint: string;
+  authorizationUrl?: string;
 }
 function localizeError(error: unknown, locale: string): never {
   if (error instanceof McpUserError) throw new McpUserError(error.key, locale);
@@ -196,6 +197,7 @@ export class McpManagement {
             prompt: {
               showAuthorizationUrl: url => {
                 flow.state = "waiting";
+                flow.authorizationUrl = url.href;
                 notify(message(locale, "mcp.authUrl", { name, url: url.href, id: flow.id }));
               },
               promptForRedirectUrl: signal => new Promise(resolve => {
@@ -218,6 +220,31 @@ export class McpManagement {
       } finally { clearTimeout(timeout); flow.finishRedirect?.(undefined); await c.close(); }
     })().catch(() => { clearTimeout(timeout); flow.state = flow.controller.signal.aborted ? "cancelled" : "failed"; notify(message(locale, "mcp.authFailedShort", { name, state: message(locale, flow.state === "cancelled" ? "mcp.cancelled" : "mcp.failed") })); });
     return message(locale, "mcp.loginStarted", { name, id: flow.id });
+  }
+  /** Structured operator-facing control plane; never sends OAuth material to a model. */
+  webHost(cwd: string) {
+    const op = (owner: string): McpOperator => ({ owner: `web:${owner}`, cwd, notify: () => {} });
+    const owned = (owner: string, id: string) => {
+      const flow = this.logins.get(id);
+      if (!flow || flow.owner !== `web:${owner}`) throw new Error('MCP login not found');
+      return flow;
+    };
+    return {
+      list: async () => ({ servers: (await this.entries(cwd)).filter(e => 'url' in e.config && e.config.enabled !== false).map(e => ({ name: e.name })) }),
+      start: async (owner: string, server: string) => {
+        await this.beginLogin(server, op(owner));
+        const flow = [...this.logins.values()].find(f => f.owner === `web:${owner}` && f.name === server && ['starting', 'waiting'].includes(f.state));
+        if (!flow) throw new Error('MCP sign-in did not start');
+        return { id: flow.id, status: flow.state };
+      },
+      status: (owner: string, id: string) => { const flow = owned(owner, id); return { status: flow.state, ...(flow.state === 'waiting' && flow.authorizationUrl ? { url: flow.authorizationUrl } : {}) }; },
+      submit: async (owner: string, id: string, redirectUrl: string) => {
+        owned(owner, id);
+        if (typeof redirectUrl !== 'string' || /[\r\n]/.test(redirectUrl)) throw new Error('Invalid redirect URL');
+        await this.execute(`auth ${id} ${redirectUrl}`, op(owner)); return { status: 'submitted' };
+      },
+      cancel: async (owner: string, id: string) => { owned(owner, id); await this.execute(`cancel ${id}`, op(owner)); return { status: 'cancelled' }; },
+    };
   }
   async execute(args: string, op: McpOperator): Promise<string> {
     try { return await this.executeInner(args, op); } catch (error) { return localizeError(error, op.language ?? "en"); }
@@ -386,8 +413,10 @@ export class McpManagement {
   }
   /**
    * Tools that generated dashboards may call: those of the MCP servers the operator configured and enabled.
-   * `kind: "read"` only when the server itself declares readOnlyHint; everything else is a write. The names are
-   * the ones PI shows the model (`mcp__<server>__<tool>`), so one name means one tool everywhere.
+   * `kind: "read"` only when the server itself declares readOnlyHint; everything else is a write. Names come from
+   * `dashboardToolName`: for plain-word server/tool names they equal what PI shows the model (`mcp__<server>__<tool>`);
+   * any other pair gets `mcph_<hash>_…`, which differs from the model's tool list (PI there replaces characters and only
+   * hashes on collision). The workspace plugin therefore tells WebUI turns those names (`<dashboard_tools>`).
    */
   async dashboardTools(cwd: string): Promise<Array<DashboardTool & { server: string; tool: string }>> {
     const found: Array<DashboardTool & { server: string; tool: string }> = [];

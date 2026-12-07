@@ -16,6 +16,7 @@ function fakeAgentSession() {
     sessionManager: SessionManager.inMemory(),
     refreshContext() {},
     thinkingLevel: "high",
+    isCompacting: false,
     messages: [] as unknown[],
     prompts: [] as string[],
     promptOptions: [] as unknown[],
@@ -71,6 +72,35 @@ test("PiSession retains the dispatch fence until idle after prompt rejection", a
   await assert.rejects(turn, /prompt failed/);
   assert.equal(slot.active, false);
   assert.equal(slot.beforeToolDispatch, undefined);
+});
+
+test("followUp delegates to the native follow-up queue, not steer or prompt", async () => {
+  const calls: string[] = [];
+  const agent = {
+    isStreaming: true, // native delivery is only offered while a run can consume it
+    removeQueuedInput: () => false,
+    followUp: async (text: string, _images: unknown, options: { onQueued(handle: object): void }) => { calls.push(`followUp:${text}`); options.onQueued({}); return "queued"; },
+    steer: async (text: string) => { calls.push(`steer:${text}`); },
+    prompt: async (text: string) => { calls.push(`prompt:${text}`); },
+  };
+  const session = new PiSession(agent as never, models as never, {});
+  assert.equal(await session.followUp("next"), "queued");
+  assert.deepEqual(calls, ["followUp:next"]);
+});
+
+test("followUp preserves a native input handler's handled disposition", async () => {
+  const agent = { isStreaming: true, removeQueuedInput: () => false, followUp: async () => "handled" };
+  const session = new PiSession(agent as never, models as never, {});
+  assert.equal(await session.followUp("next"), "handled");
+});
+
+test("followUp propagates an uncertain native failure without retrying", async () => {
+  let calls = 0;
+  const failure = new Error("native queue outcome unknown");
+  const agent = { isStreaming: true, removeQueuedInput: () => false, followUp: async () => { calls++; throw failure; } };
+  const session = new PiSession(agent as never, models as never, {});
+  await assert.rejects(session.followUp("next"), error => error === failure);
+  assert.equal(calls, 1);
 });
 
 test("MCP language policy is captured once per main/worker turn, cleared and refreshed at the next boundary", async () => {
@@ -286,6 +316,40 @@ test("PiSession: failed model restoration is retried before the next turn, never
   assert.equal(agent.thinkingLevel, "high", "thinking restored with the model");
   assert.equal(await session.prompt("three"), "ran on a");
   assert.deepEqual(agent.prompts, ["one", "three"]);
+});
+
+test("PiSession: restoration exception releases prompt reservation after checkpoint", async () => {
+  const agent = fakeAgentSession();
+  const setThinkingLevel = agent.setThinkingLevel;
+  const failure = new Error("restoring thinking failed");
+  let throwOnRestore = true;
+  agent.setThinkingLevel = level => {
+    if (level === "high" && throwOnRestore) {
+      throwOnRestore = false;
+      throw failure;
+    }
+    setThinkingLevel(level);
+  };
+  let checkpoints = 0;
+  let releaseCheckpoint!: () => void;
+  let checkpointStarted!: () => void;
+  const started = new Promise<void>(resolve => { checkpointStarted = resolve; });
+  const gate = new Promise<void>(resolve => { releaseCheckpoint = resolve; });
+  const session = new PiSession(agent as never, models as never, {}, async () => {
+    checkpoints++;
+    if (checkpoints === 1) { checkpointStarted(); await gate; }
+  });
+
+  const first = session.prompt("first", { thinking: "medium" });
+  const rejection = assert.rejects(first, error => error === failure);
+  await started;
+  assert.equal(session.prompting, true, "reservation remains held through checkpoint");
+  releaseCheckpoint();
+  await rejection;
+  assert.equal(session.prompting, false, "restoration failure must release the prompt reservation");
+  assert.equal(checkpoints, 1, "checkpoint barrier must run despite restoration failure");
+  assert.equal(await session.prompt("next"), "ran on a");
+  assert.equal(agent.thinkingLevel, "high", "failed restoration is retried before the next prompt");
 });
 
 test("PiSession: thinking clamped by a per-turn model is restored after the model", async () => {

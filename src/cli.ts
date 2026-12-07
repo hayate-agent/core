@@ -47,6 +47,8 @@ import { MemoryProviderLifecycle } from "./memory-provider-lifecycle.js";
 import { memoryPlugin } from "./builtin-plugins/memory-plugin.js";
 import { sessionQueryHost } from "./session-query-host.js";
 import { LocalSessionHistory } from "./session-history.js";
+import { migrateSingleOperatorHistory } from "./history-ownership.js";
+import { legacyHistoryConversationKeys } from "./history-conversation-catalog.js";
 import { WorkingMemory } from "./working-memory.js";
 import { compactSkillCatalog, materializeSkillCatalog } from "./local-context.js";
 import { memoryOrchestrationPlugin } from "./builtin-plugins/memory-orchestration-plugin.js";
@@ -406,9 +408,25 @@ async function main(argv: string[]): Promise<void> {
       }
       return harness.withForegroundWork(() => executionContexts.bind(key, context));
     },
+    change: async (key: string, context: { cwd: string; directories?: string[] }) => {
+      if (context.cwd !== config.cwd && reviewSettings.enabled && reviewModule?.executionContexts !== 1) throw Error("Selected review engine does not support stream execution contexts");
+      const from = executionContexts.get(key).cwd;
+      return harness.withForegroundWork(() => harness.changeExecutionDirectory(key, from, () => executionContexts.rebind(key, context)));
+    },
   });
   const adaptiveSkills = config.skills.adaptive !== false ? new AdaptiveSkills(config.home, config.cwd, skillCatalog, learningScope) : undefined;
+  const historyOperator = config.singleOperatorHistory ? { agent: config.agent, operator: config.singleOperatorHistory.operator } : undefined;
+  // Read once, before any native writer or migration; also understands sharded v2 state.
+  const store = new StateStore(path.join(config.home, "state.json"));
+  const saved = await store.load();
+  if (historyOperator && config.singleOperatorHistory?.migrateLegacy) {
+    const conversationKeys = await legacyHistoryConversationKeys(config.home, saved, executionContexts.keys(), config.singleOperatorHistory.legacyConversationKeys);
+    const migration = await migrateSingleOperatorHistory(path.join(config.home, "sessions"), historyOperator, conversationKeys);
+    log(`[session-query] explicit single-operator migration: ${migration.adopted} adopted, ${migration.conflicts} conflicts`);
+    if (migration.conflicts) throw Error("Session history operator conflicts require explicit reconciliation");
+  }
   const runtime = new PiRuntime({
+    historyOperator,
     modelWorkKeyFile: path.join(config.home, "model-work-key.pem"),
     localModelScheduling: config.localModelScheduling,
     adaptiveSkills,
@@ -784,9 +802,7 @@ async function main(argv: string[]): Promise<void> {
         language: Object.hasOwn(policy.jobs ?? {}, key) ? policy.jobs![key] : job.language });
     } });
 
-  // Restore runtime state (heartbeats, loops, goals, settings) from the last run.
-  const store = new StateStore(path.join(config.home, "state.json"));
-  const saved = await store.load();
+  // Restore the runtime state read before migration and native writer construction.
   await executions.reconcileSettledTurns(new Set((saved?.pending ?? []).flatMap(input => input.executionTurnId ? [input.executionTurnId] : [])));
   if (saved) {
     harness.paused = saved.paused;
@@ -868,7 +884,7 @@ async function main(argv: string[]): Promise<void> {
   const componentPlugins = await components.startupPlugins(config.plugins ?? []).catch(error => {
     log(`components unavailable: ${error instanceof Error ? error.message : error}`); return [] as string[];
   });
-  await plugins.load([...(config.plugins ?? []), ...componentPlugins], { agent: config.agent, home: config.home, cwd: config.cwd, executionContexts: executionContextCapability, foregroundWork: work => harness.withForegroundWork(work), mcpTools: mcp.dashboardHost(config.cwd), orders: orderViews(executions, id => harness.orderRuntime(id), id => harness.orderUnresolvedActions(id)), cron: { list: key => scheduler.view(key) }, models: { list: async () => (await runtime.modelChoices?.()) ?? [], selection: () => operatorSelection.get(), defaults: async (cwd) => runtime.newChatDefaults?.(cwd) ?? effectiveModels() }, config: hostConfig(configOverlays) }, [...builtinCommandNames, "sessions", "resume", ...skills.map((s) => s.name)], ["console", "api", "dispatch", ...Object.keys(bundledGatewayModules()), ...harness.channels.keys()], [agentLifecycle.plugin(), ...(config.typeSafeDecisions ? [typeSafeDecisionPlugin, createTypeSafeAPIPlugin(config.typeSafeDecisions)] : []), languageService(() => settings.effective().language ?? {}), configOverlayPlugin(configOverlays), hashtag.plugin, cronCheckpointPlugin(harness), operatorRulesPlugin(harness, operatorRules, key => {
+  await plugins.load([...(config.plugins ?? []), ...componentPlugins], { agent: config.agent, home: config.home, cwd: config.cwd, executionContexts: executionContextCapability, foregroundWork: work => harness.withForegroundWork(work), mcpTools: mcp.dashboardHost(config.cwd), mcpOAuth: mcp.webHost(config.cwd), orders: orderViews(executions, id => harness.orderRuntime(id), id => harness.orderUnresolvedActions(id)), cron: { list: key => scheduler.view(key) }, models: { list: async () => (await runtime.modelChoices?.()) ?? [], selection: () => operatorSelection.get(), defaults: async (cwd) => runtime.newChatDefaults?.(cwd) ?? effectiveModels() }, config: hostConfig(configOverlays) }, [...builtinCommandNames, "sessions", "resume", ...skills.map((s) => s.name)], ["console", "api", "dispatch", ...Object.keys(bundledGatewayModules()), ...harness.channels.keys()], [agentLifecycle.plugin(), ...(config.typeSafeDecisions ? [typeSafeDecisionPlugin, createTypeSafeAPIPlugin(config.typeSafeDecisions)] : []), languageService(() => settings.effective().language ?? {}), configOverlayPlugin(configOverlays), hashtag.plugin, cronCheckpointPlugin(harness), operatorRulesPlugin(harness, operatorRules, key => {
     const input = harness.sessions.get(key)?.current;
     return !!input && (input.source === "api" && input.operatorIngress === true || input.source === "channel" &&
       isOperatorInput(input, admins));
@@ -917,7 +933,7 @@ async function main(argv: string[]): Promise<void> {
     }), subagentPlugin(subagents,async()=>{await persist();}), ...(reloadableTools ? [reloadableToolsPlugin(reloadableTools)] : []), wasmToolsPlugin(config.home, config.wasmTools ?? []), continuationPlugin(harness), loopManagementPlugin(harness, key => {
       const input = harness.sessions.get(key)?.current;
       return !!input && (input.source === "api" || input.source === "channel" && isOperatorInput(input, admins));
-    }), improvementPlugin(improvement!), protectedContentPlugin(protectedContent), gatewayManagerPlugin(gatewayManager, settings), messagePlugin(config.home, gatewayManager), conversationPolicyPlugin(settings, harness), policyManagerPlugin(policyManager, settings), extensionManagerPlugin(extensionManager, settings), gatewayPlugin(settings, harness), contextPlugin(maintenance, settings), await sessionQueryHost(new LocalSessionHistory(config.home, () => sessionProvider)), ...(config.memory.enabled ? [memoryPlugin(memory), ...(config.memory.consolidation ? [memoryConsolidationHost(config.memory.consolidation, runtime, memory, log)] : [])] : []), skillSearchPlugin(skillCatalog, adaptiveSkills ? (key, q, n) => adaptiveSkills.find(key, q, n) : undefined), ...(adaptiveSkills ? [adaptiveSkills.plugin()] : []), ...reviewEngine.plugins], [settings.desired().gatewayPlugins?.webui?.module].filter((value): value is string => typeof value === "string"));
+    }), improvementPlugin(improvement!), protectedContentPlugin(protectedContent), gatewayManagerPlugin(gatewayManager, settings), messagePlugin(config.home, gatewayManager), conversationPolicyPlugin(settings, harness), policyManagerPlugin(policyManager, settings), extensionManagerPlugin(extensionManager, settings), gatewayPlugin(settings, harness), contextPlugin(maintenance, settings), await sessionQueryHost(new LocalSessionHistory(config.home, () => sessionProvider, historyOperator)), ...(config.memory.enabled ? [memoryPlugin(memory), ...(config.memory.consolidation ? [memoryConsolidationHost(config.memory.consolidation, runtime, memory, log)] : [])] : []), skillSearchPlugin(skillCatalog, adaptiveSkills ? (key, q, n) => adaptiveSkills.find(key, q, n) : undefined), ...(adaptiveSkills ? [adaptiveSkills.plugin()] : []), ...reviewEngine.plugins], [settings.desired().gatewayPlugins?.webui?.module].filter((value): value is string => typeof value === "string"));
   // Registration may happen during plugin activation; reject an unresolved name before admitting work.
   void plugins.validators.current;
   void plugins.dispatchDecisions.current;
@@ -1269,8 +1285,8 @@ async function main(argv: string[]): Promise<void> {
     throw err;
   }
 
-  // Replay only after outbound channels are authenticated and ready. Entries remain in the
-  // durable inbox until both their reply and the completion-state write succeed.
+  // Replay after channel initialization. Optional transports may still be connecting;
+  // undelivered replies remain durable and the outbox retries them.
   // A crash can land between the Harness snapshot and child-ledger saves.
   // Finish retained conversation revocation before any child is admitted.
   await startupStage("conversation revocations", async () => {
@@ -1311,7 +1327,7 @@ async function main(argv: string[]): Promise<void> {
   // breaks a later stage keeps its attempt count and is disabled after repeated failed starts.
   if (componentPlugins.length) await components.confirmStartup().catch(error => log(`component confirmation failed: ${error instanceof Error ? error.message : error}`));
   // Never acknowledge from the old process or before structural recovery,
-  // revocation reconciliation and channel authentication succeed. Read-only
+  // revocation reconciliation and required channel startup succeed. Read-only
   // semantic reassessments remain independently pending, never effect grants.
   const startupNotice = new StartupNotice({ agent: config.agent,
     build: readSoftwareVersions(BUILD_INFO), restarted: !!saved, language: resolveLanguage(settings.effective().language, { kind: "system" }),

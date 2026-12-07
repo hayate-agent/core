@@ -64,20 +64,21 @@ try {
  await followDispatcher.stop(); await harness.tick(); await harness.waitForSessionIdle('main');
  assert.equal(assessments,1);assert.equal(task.state,'completed');assert.equal(task.original,'Implement tests. No deployment.');
  const derived=store.list('main').find(e=>e.requestId==='derived');assert.equal(derived.dependency.taskId,task.id);assert.equal(derived.dependency.original,task.original);
- harness.sessions.get('main').current={source:'host',sessionKey:'main',hostEvent:{executionId:child.id},text:child.result};
+ harness.sessions.get('main').current={source:'host',sessionKey:'main',taskId:task.id,hostEvent:{executionId:child.id},text:child.result};
  assert.equal((await emit('plugin_dispatch',{}))?.block,true); // Terminal results cannot renew authority.
  task.state='active'; // Explicitly reopened fixture for the separate budget checks below.
  // Queue depth alone cannot revoke a host-evidenced productive allowance.
  task.depth=40;task.repetition={version:1,repetitions:0,attempts:40,evidence:[]};
  assert.notEqual((await emit('plugin_dispatch',{action:'submit'}))?.block,true);
  assert.notEqual((await emit('plugin_task_continuation',{state:'continue',next:'More'}))?.block,true);
- // The hook and Harness must both reject exhausted repetitions, even at low depth.
- task.depth=0;task.repetition.repetitions=20;
- for(const name of ['plugin_dispatch','plugin_task_continuation']) {
-   const args=name==='plugin_dispatch'?{action:'submit'}:{state:'continue',next:'More'};
-   if(name==='plugin_dispatch')assert.match((await emit(name,args)).reason,/budget/i);
-   else {assert.match((await emit(name,args)).reason,/budget/i);assert.throws(()=>harness.planContinuation('main',args),/budget/i);}
- }
+ // Exhaustion still rejects productive submission at low depth. A completed
+ // child can propose its read-only reconciliation for independent assessment;
+ // the proposal itself never renews allowance or executes another worker.
+ task.depth=0;task.repetition.repetitions=20;task.repetition.progressPolicy=2;
+ assert.match((await emit('plugin_dispatch',{action:'submit'})).reason,/budget/i);
+ assert.notEqual((await emit('plugin_task_continuation',{state:'continue',next:'Assess retained result'}))?.block,true);
+ assert.throws(()=>harness.planContinuation('main',{state:'continue',next:'Assess retained result'}),/active working turn/, 'a synthetic tool-hook check is still not an active working turn');
+ assert.equal(task.repetition.repetitions,20);
  assert.notEqual((await emit('plugin_dispatch',{action:'status'}))?.block,true);
  assert.notEqual((await emit('plugin_task_continuation',{state:'blocked'}))?.block,true);
  task.depth=0;task.repetition.repetitions=0;

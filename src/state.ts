@@ -18,6 +18,8 @@ export interface PersistedSession {
   tasks?: import("./harness.js").DurableTask[];
   /** Non-executable historical generated inputs quarantined during recovery upgrade. */
   heldRecoveryInputs?: Inbound[];
+  /** Delivery IDs known to have been rejected before native delivery. */
+  rejectedNativeInputs?: Record<string, string>;
   completionRecent?: NonNullable<Inbound["completionContext"]>["recent"];
   /** Last successfully displayed routine status; persisted to deduplicate retries/restarts. */
   statusDelivered?: Record<string, string>;
