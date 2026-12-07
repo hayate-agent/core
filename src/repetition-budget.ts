@@ -34,17 +34,21 @@ export function repetitions(task: { depth: number; repetition?: RepetitionBudget
   return budget.repetitions;
 }
 export function accountRepetition(task: { depth: number; repetition?: RepetitionBudget }, before?: string, after?: string,
-  assessed?: { fingerprint?: string; advanced?: boolean; normal?: boolean; receipt?: string }, completedDependency = false): void {
+  assessed?: { fingerprint?: string; advanced?: boolean; normal?: boolean; receipt?: string }, completedDependency = false, alreadyCharged = false): void {
   const prior = repetitions(task);
   // Only an authenticated newly completed child plus an independently novel
   // milestone can reconcile a stagnant parent. Ordinary calls cannot reopen it.
   const recover = completedDependency && prior === 20 && task.repetition?.progressPolicy === 2 &&
     task.repetition.repetitions === 20;
-  if (prior >= 20 && !recover) return; // malformed/exhausted state cannot self-reopen
+  // A productive wait turn paid before its first effect. Its settlement must
+  // still credit verified advancement, including when that charge reached 20.
+  // Only the live host-owned charged turn can use this path; no timer reset.
+  const charged = alreadyCharged && task.repetition?.progressPolicy === 2 && prior > 0 && prior <= 20;
+  if (prior >= 20 && !recover && !charged) return; // malformed/exhausted state cannot self-reopen
   const budget = task.repetition ??= { version: 1, repetitions: task.depth, attempts: 0, evidence: [] };
   budget.progressPolicy = 2;
   budget.repetitions = prior;
-  budget.attempts++;
+  if (!charged) budget.attempts++;
   // An independent continue is permission, not progress. Tool-free analysis
   // needs an explicit novel milestone just like any other repeated work; the
   // absence of tools must never disable the stagnation budget.
@@ -56,7 +60,7 @@ export function accountRepetition(task: { depth: number; repetition?: Repetition
     /^[a-zA-Z0-9][a-zA-Z0-9 ._:/-]{0,199}$/.test(assessed.fingerprint)
     ? `assessment:${createHash('sha256').update(assessed.fingerprint).digest('hex')}` : undefined;
   const semanticNovel = !!milestone && !budget.evidence.includes(milestone);
-  if (recover && !semanticNovel) return;
+  if (recover && !charged && !semanticNovel) return;
   if (before && !budget.evidence.includes(before)) budget.evidence.push(before);
   if (novel) budget.evidence.push(after!);
   if (semanticNovel) budget.evidence.push(milestone!);
@@ -71,7 +75,7 @@ export function accountRepetition(task: { depth: number; repetition?: Repetition
   // A receipt can contain new output without any useful work: repeated reads,
   // polling or changing test timings are not progress. Only host-observed tree
   // advancement or an independently assessed novel milestone grants credit.
-  budget.repetitions = novel || semanticNovel ? 0 : budget.repetitions + 1;
+  budget.repetitions = novel || semanticNovel ? 0 : budget.repetitions + (charged ? 0 : 1);
 }
 
 /** Host reads tracked working-tree bytes, never tool arguments, prose or result text.
