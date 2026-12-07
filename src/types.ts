@@ -399,6 +399,10 @@ export interface Channel {
   readonly literalInput?: true;
   /** `deliverInbound` resolves once the input is durably accepted (safe to acknowledge upstream). */
   start(deliverInbound: (input: Inbound) => Promise<void>, dedup?: DedupPins, control?: ChannelControl): Promise<void>;
+  /** Optional boot hook: schedule transport setup without waiting for remote readiness.
+   * The adapter owns failure handling/recovery and stops that work in stop().
+   * Explicit candidate activation still uses start() so it can reject an unready replacement. */
+  startAtBoot?(deliverInbound: (input: Inbound) => Promise<void>, dedup?: DedupPins, control?: ChannelControl): Promise<void>;
   send(to: Address, text: string, meta?: SendMeta): Promise<void>;
   /** Supports stable logical progress IDs and final replacement through send(). */
   editableProgress?: boolean;
