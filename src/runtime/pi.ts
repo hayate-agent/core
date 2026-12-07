@@ -1237,6 +1237,22 @@ export class PiRuntime implements AgentRuntime {
     } finally { lease?.release(); }
   }
 
+  /** After an explicit folder change: carry the stored native conversation into the new cwd.
+   * Native discovery is cwd-scoped, so without this the chat would silently start empty. Uses the
+   * SDK's own forkFrom (new id, parentSession link); the original file stays untouched. Provider
+   * records are cwd-independent and need no copy. */
+  async relocateSession(key: string, fromCwd: string, sessionId?: string): Promise<string | undefined> {
+    const cwd = (await this.opts.executionContext?.(key))?.cwd ?? this.opts.cwd;
+    if (path.resolve(cwd) === path.resolve(fromCwd)) return sessionId;
+    if (this.opts.sessionProvider?.() || await this.opts.legacySessionProvider?.active(key)) return sessionId;
+    const dir = path.join(this.opts.sessionsDir, safeKey(key));
+    const source = sessionId
+      ? (await SessionManager.list(fromCwd, dir)).find(row => row.id === sessionId)?.path
+      : (await retainedSessionFile(dir, fromCwd))?.file;
+    if (!source) return undefined;
+    return SessionManager.forkFrom(source, cwd, dir).getSessionId();
+  }
+
   async sessionHistory(key: string, id: string): Promise<import("../session-archive.js").ArchiveEntry[]> {
     const provider = this.opts.sessionProvider?.();
     let entries: unknown[];

@@ -2232,6 +2232,25 @@ export class Harness {
     finally { if (s.opening === opening) s.opening = undefined; }
   }
 
+  /** Explicit operator folder change of an idle conversation: close the live session durably,
+   * rebind (caller-supplied, host-owned), carry the conversation into the new cwd and resume it
+   * there on next use. Refused while any work is running, opening or queued for this key. */
+  async changeExecutionDirectory(key: string, fromCwd: string, rebind: () => Promise<{ cwd: string; directories: string[] }>): Promise<{ cwd: string; directories: string[] }> {
+    const s = this.state(key);
+    const releasing = this.releasing.get(key); if (releasing) await releasing;
+    if (s.running || s.opening || s.current || s.queue.length || this.pendingInputs().some(input => input.sessionKey === key)) throw new Error("Session has active or queued work; change the folder when the chat is idle");
+    const previous = s.session;
+    const sessionId = previous?.status().sessionId ?? this.releasedIds.get(key);
+    s.session = undefined;
+    // The next use reopens exactly the carried conversation (releasedIds), in the new cwd.
+    await previous?.dispose();
+    if (sessionId) this.releasedIds.set(key, sessionId);
+    const context = await rebind();
+    const carried = await this.runtime.relocateSession?.(key, fromCwd, sessionId) ?? sessionId;
+    if (carried) this.releasedIds.set(key, carried); else this.releasedIds.delete(key);
+    return context;
+  }
+
   private readonly releasing = new Map<string, Promise<void>>();
   /** Exact identity of an idle-released session: the next use reopens THIS conversation,
    * never "the most recent" one (an explicitly resumed older session stays selected). */
