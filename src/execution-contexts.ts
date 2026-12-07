@@ -23,6 +23,8 @@ export class ExecutionContexts {
     const context = value as ExecutionContext;
     return !!context && typeof context.cwd === "string" && path.isAbsolute(context.cwd) && Array.isArray(context.directories) && context.directories.includes(context.cwd) && context.directories.every(p => typeof p === "string" && path.isAbsolute(p));
   }
+  /** Original host-owned stream keys; never reverse a lossy history directory name. */
+  keys(): string[] { return Object.keys(this.bindings); }
   get(key: string): ExecutionContext {
     const visited = new Set<string>();
     for (let current: string | undefined = key; current; current = this.parent(current)) {

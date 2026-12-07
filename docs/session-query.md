@@ -115,8 +115,15 @@ rewriting transcripts or guessing original conversation keys from lossy filename
 Conflicting identities are never overwritten and prevent startup until reconciled.
 The migration is idempotent and can be disabled afterwards; provenance persists.
 Operator adoption grants history-query access, not permission to resume an ambiguous
-conversation directory. If a legacy directory has no conversation-owner marker,
-writers fail closed until the installation explicitly reconciles its original key:
+conversation directory. Under this explicit migration policy startup automatically
+reconciles original keys from host state (including sharded state), persisted
+execution contexts, subagent lineage and validated local-session metadata. This
+happens before any native writer. It never derives keys from transcript content or
+reverses sanitized directory names. Ambiguous/colliding keys and conflicting owner
+markers prevent startup rather than silently selecting one conversation.
+
+If a legacy directory has no owner marker and no authoritative host record,
+writers still fail closed until the installation explicitly reconciles its original key:
 
 ```yaml
 singleOperatorHistory:

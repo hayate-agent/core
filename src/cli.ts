@@ -48,6 +48,7 @@ import { memoryPlugin } from "./builtin-plugins/memory-plugin.js";
 import { sessionQueryHost } from "./session-query-host.js";
 import { LocalSessionHistory } from "./session-history.js";
 import { migrateSingleOperatorHistory } from "./history-ownership.js";
+import { legacyHistoryConversationKeys } from "./history-conversation-catalog.js";
 import { WorkingMemory } from "./working-memory.js";
 import { compactSkillCatalog, materializeSkillCatalog } from "./local-context.js";
 import { memoryOrchestrationPlugin } from "./builtin-plugins/memory-orchestration-plugin.js";
@@ -415,8 +416,12 @@ async function main(argv: string[]): Promise<void> {
   });
   const adaptiveSkills = config.skills.adaptive !== false ? new AdaptiveSkills(config.home, config.cwd, skillCatalog, learningScope) : undefined;
   const historyOperator = config.singleOperatorHistory ? { agent: config.agent, operator: config.singleOperatorHistory.operator } : undefined;
+  // Read once, before any native writer or migration; also understands sharded v2 state.
+  const store = new StateStore(path.join(config.home, "state.json"));
+  const saved = await store.load();
   if (historyOperator && config.singleOperatorHistory?.migrateLegacy) {
-    const migration = await migrateSingleOperatorHistory(path.join(config.home, "sessions"), historyOperator, config.singleOperatorHistory.legacyConversationKeys);
+    const conversationKeys = await legacyHistoryConversationKeys(config.home, saved, executionContexts.keys(), config.singleOperatorHistory.legacyConversationKeys);
+    const migration = await migrateSingleOperatorHistory(path.join(config.home, "sessions"), historyOperator, conversationKeys);
     log(`[session-query] explicit single-operator migration: ${migration.adopted} adopted, ${migration.conflicts} conflicts`);
     if (migration.conflicts) throw Error("Session history operator conflicts require explicit reconciliation");
   }
@@ -797,9 +802,7 @@ async function main(argv: string[]): Promise<void> {
         language: Object.hasOwn(policy.jobs ?? {}, key) ? policy.jobs![key] : job.language });
     } });
 
-  // Restore runtime state (heartbeats, loops, goals, settings) from the last run.
-  const store = new StateStore(path.join(config.home, "state.json"));
-  const saved = await store.load();
+  // Restore the runtime state read before migration and native writer construction.
   await executions.reconcileSettledTurns(new Set((saved?.pending ?? []).flatMap(input => input.executionTurnId ? [input.executionTurnId] : [])));
   if (saved) {
     harness.paused = saved.paused;
