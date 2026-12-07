@@ -202,9 +202,21 @@ test("operator-policy normal and preparation writers reject unadopted legacy JSO
  await assert.rejects(runtime.prepareWorkerEvidence("dispatch:execution:token",{executionId:"execution",task:"test"}),/explicit migration required/);
  const prepared=path.join(home,"sessions","dispatch_execution_token","2.jsonl");
  await writeFile(prepared,(await readFile(prepared,"utf8")).replace('"cwd":"/not-authority"',`"cwd":${JSON.stringify(home)}`));
- await migrateSingleOperatorHistory(path.join(home,"sessions"),identity);
+ await migrateSingleOperatorHistory(path.join(home,"sessions"),identity,["dispatch:execution:token"]);
  const session=await runtime.open("legacy");await session.dispose();
  await runtime.prepareWorkerEvidence("dispatch:execution:token",{executionId:"execution",task:"test"});
+});
+
+test("adopted operator provenance does not let lossy aliases resume ownerless legacy history",async t=>{
+ const {home,put}=await fixture(t),identity={agent:"fixture",operator:"karsten"},root=path.join(home,"sessions");
+ await put("matrix_room",1);await rm(path.join(root,"matrix_room",".hayate-history-owner.json"));
+ await migrateSingleOperatorHistory(root,identity);
+ const runtime=new PiRuntime({cwd:home,sessionsDir:root,historyOperator:identity,skillPaths:[],personaSections:async()=>[],approvals:{mode:"off",tools:[]}});
+ for(const key of ["matrix:room","matrix_room"]) await assert.rejects(runtime.open(key),/conversation reconciliation required/);
+ await assert.rejects(migrateSingleOperatorHistory(root,identity,["matrix:room","matrix_room"]),/Ambiguous/);
+ await migrateSingleOperatorHistory(root,identity,["matrix:room"]);
+ await assert.rejects(runtime.open("matrix_room"),/belongs to another conversation/);
+ const session=await runtime.open("matrix:room");await session.dispose();
 });
 
 test("operator policy fails closed for a provider without an operator catalog",async t=>{

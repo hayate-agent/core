@@ -411,7 +411,7 @@ async function main(argv: string[]): Promise<void> {
   const adaptiveSkills = config.skills.adaptive !== false ? new AdaptiveSkills(config.home, config.cwd, skillCatalog, learningScope) : undefined;
   const historyOperator = config.singleOperatorHistory ? { agent: config.agent, operator: config.singleOperatorHistory.operator } : undefined;
   if (historyOperator && config.singleOperatorHistory?.migrateLegacy) {
-    const migration = await migrateSingleOperatorHistory(path.join(config.home, "sessions"), historyOperator);
+    const migration = await migrateSingleOperatorHistory(path.join(config.home, "sessions"), historyOperator, config.singleOperatorHistory.legacyConversationKeys);
     log(`[session-query] explicit single-operator migration: ${migration.adopted} adopted, ${migration.conflicts} conflicts`);
     if (migration.conflicts) throw Error("Session history operator conflicts require explicit reconciliation");
   }

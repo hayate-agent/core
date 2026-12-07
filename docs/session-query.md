@@ -114,6 +114,21 @@ native directories of this confirmed single-operator installation, without
 rewriting transcripts or guessing original conversation keys from lossy filenames.
 Conflicting identities are never overwritten and prevent startup until reconciled.
 The migration is idempotent and can be disabled afterwards; provenance persists.
+Operator adoption grants history-query access, not permission to resume an ambiguous
+conversation directory. If a legacy directory has no conversation-owner marker,
+writers fail closed until the installation explicitly reconciles its original key:
+
+```yaml
+singleOperatorHistory:
+  operator: karsten
+  migrateLegacy: true
+  legacyConversationKeys:
+    - 'matrix:actual-confirmed-room-key'
+```
+
+Only use keys from authoritative host state/catalogs, never reverse a lossy directory
+name. Colliding keys in this reconciliation list are rejected before migration.
+Existing conflicting markers are never overwritten.
 
 Queries then report `scope: agent-operator` and read matching directories within
 this agent home, independently of conversation/workspace. Unknown, other-agent,
