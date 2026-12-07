@@ -537,14 +537,44 @@ test("a steered follow-up whose ledger write fails is not steered but runs as it
   await entered.promise;
   const session = h.sessions.get("mem:room1")!.session!; const steer = session.steer.bind(session);
   session.steer = async (text: string) => { steers++; return steer(text); };
-  const enroll = store.enrollTask.bind(store); let failOnce = true;
-  store.enrollTask = async (...args: Parameters<typeof store.enrollTask>) => { if (failOnce) { failOnce = false; throw Error("disk full"); } return enroll(...args); };
+  const clarify = store.clarifyTaskFromSteering.bind(store); let failOnce = true;
+  store.clarifyTaskFromSteering = async (...args: Parameters<typeof store.clarifyTaskFromSteering>) => { if (failOnce) { failOnce = false; throw Error("disk full"); } return clarify(...args); };
   await h.submit({ ...msg("Also move the bugs."), id: "steer-2" });
   assert.equal(steers, 0, "unledgered operator input never reaches the running turn");
   release.resolve(); await h.drained();
   assert.ok(seen.some(text => text.includes("Also move the bugs.")), "it ran as its own turn");
   assert.ok(store.tasks().some(task => task.sources.some(src => src.text === "Also move the bugs.")), "and was ledgered then");
 });
+
+for (const mode of ["steer", "followUp"] as const) for (const failure of ["clarify", "enroll"] as const) {
+  test(`explicit ${mode} is held when ${failure} ledger write fails`, async t => {
+    const store = await storeFixture(t);
+    const release = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
+    const seen: string[] = [];
+    const runtime = new FakeRuntime(async text => { seen.push(text); if (text.includes("Carry over")) { entered.resolve(); await release.promise; } return "ok"; });
+    const h = new Harness({ runtime, executionStore: store, taskLifecycle: { enabled: true }, busyMode: "steer", completionCheck: async () => ({ state: "waiting", reason: "x" }) });
+    h.addChannel(new MemoryChannel()); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+    void h.submit({ ...msg("Carry over all To Do tickets"), id: "op" });
+    await entered.promise;
+    const session = h.sessions.get("mem:room1")!.session!;
+    let deliveries = 0;
+    session.steer = async () => { deliveries++; };
+    session.followUp = async () => { deliveries++; };
+    if (failure === "clarify") store.clarifyTaskFromSteering = async () => { throw Error("disk full"); };
+    else {
+      store.taskIsOpen = () => false;
+      store.enrollTask = async () => { throw Error("disk full"); };
+    }
+    await h.submit({ ...msg("Also move the bugs."), id: `explicit-${mode}-${failure}`, deliveryMode: mode });
+    const state = h.sessions.get("mem:room1")!;
+    assert.equal(deliveries, 0);
+    assert.equal(state.heldRecoveryInputs?.[0]?.deliveryMode, mode);
+    assert.equal(state.queue.length, 0);
+    release.resolve(); await h.drained();
+    assert.equal(seen.some(text => text.includes("Also move the bugs.")), false);
+    assert.equal(h.snapshotSessions().find(s => s.key === "mem:room1")?.heldRecoveryInputs?.[0]?.deliveryMode, mode);
+  });
+}
 
 test("a turn that settles during the steered ledger write gets the follow-up as its own next turn", async t => {
   const store = await storeFixture(t);
@@ -557,9 +587,9 @@ test("a turn that settles during the steered ledger write gets the follow-up as 
   await entered.promise;
   const session = h.sessions.get("mem:room1")!.session!; const steer = session.steer.bind(session);
   session.steer = async (text: string) => { steers++; return steer(text); };
-  const enroll = store.enrollTask.bind(store);
-  store.enrollTask = async (...args: Parameters<typeof store.enrollTask>) => {
-    const ref = await enroll(...args);
+  const clarify = store.clarifyTaskFromSteering.bind(store);
+  store.clarifyTaskFromSteering = async (...args: Parameters<typeof store.clarifyTaskFromSteering>) => {
+    const ref = await clarify(...args);
     if (args[2] === "Also move the bugs.") { release.resolve(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 300))]); }
     return ref;
   };
@@ -578,9 +608,9 @@ test("a stop during the steered ledger write discards the follow-up instead of r
   const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
   void h.submit({ ...msg("Carry over all To Do tickets"), id: "op" });
   await entered.promise;
-  const enroll = store.enrollTask.bind(store);
-  store.enrollTask = async (...args: Parameters<typeof store.enrollTask>) => {
-    const ref = await enroll(...args);
+  const clarify = store.clarifyTaskFromSteering.bind(store);
+  store.clarifyTaskFromSteering = async (...args: Parameters<typeof store.clarifyTaskFromSteering>) => {
+    const ref = await clarify(...args);
     if (args[2] === "Also move the bugs.") { const stopping = h.stopConversation("mem:room1"); release.resolve(); await stopping.catch(() => {}); }
     return ref;
   };
@@ -676,9 +706,9 @@ test("a checkpoint taken during the steered ledger write (turn settling) still p
   await entered.promise;
   const sessions = () => [...h.sessions.values()];
   let snapshotDuringWrite: string[] = [];
-  const enroll = store.enrollTask.bind(store);
-  store.enrollTask = async (...args: Parameters<typeof store.enrollTask>) => {
-    const ref = await enroll(...args);
+  const clarify = store.clarifyTaskFromSteering.bind(store);
+  store.clarifyTaskFromSteering = async (...args: Parameters<typeof store.clarifyTaskFromSteering>) => {
+    const ref = await clarify(...args);
     if (args[2] === "Also move the bugs.") {
       release.resolve(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 300))]);
       // What a crash right now would recover from: the durable inbox snapshot.
@@ -1329,4 +1359,59 @@ test("a closure notice names the order by its first line, cut at a word boundary
   assert.ok(notice, "notified");
   assert.ok(/ist unbekannt \(Frage 2\)\. Von seinem …\./.test(notice.text), notice.text);
   assert.ok(!notice.text.includes("Checke das"), "only the first line");
+});
+
+test("closure question follows the order's language and names the assessor's concrete gap", async t => {
+  const store = await storeFixture(t);
+  const h = new Harness({ runtime: new FakeRuntime(() => "unused"), executionStore: store, taskLifecycle: { enabled: true } });
+  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const original = "Bitte plane den nächsten Sprint und übernehme sämtliche Tickets in den nächsten Sprint.";
+  const de = await store.enrollTask("mem:room1", "de", original, "de", "operator");
+  h.restoreSessions([{ key: "mem:room1", replyTo: ROOM, tasks: [{ id: "de", taskRef: de, original, state: "active", depth: 1,
+    recoveryEnrollment: "current", anchor: { id: "de", task: original, receivedAt: 1, replyTo: ROOM } }] }]);
+  const s = h.sessions.get("mem:room1")!; const task = h["tasks"](s)[0];
+  task.evidenceMissing = "Nachweis, dass alle Tickets im neuen Sprint liegen";
+  for (let i = 0; i < 3; i++) h["retainForReassessment"](task, s);
+  const question = s.outbox.find(entry => entry.id.startsWith("evidence-stalled:"))!;
+  assert.match(question.text, /^❓ Dieser Auftrag ist noch nicht abgeschlossen/, "German order, German question (no configured language)");
+  assert.match(question.text, /Es fehlt noch: Nachweis, dass alle Tickets im neuen Sprint liegen/);
+  assert.doesNotMatch(question.text, /looks done/);
+});
+
+test("an explicitly configured conversation language still wins over the order text", async t => {
+  const store = await storeFixture(t);
+  const h = new Harness({ runtime: new FakeRuntime(() => "unused"), executionStore: store, taskLifecycle: { enabled: true }, language: () => ({ default: "en" }) });
+  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const original = "Bitte schließe den Sprint und übernimm die Tickets.";
+  const ref = await store.enrollTask("mem:room1", "o", original, "o", "operator");
+  h.restoreSessions([{ key: "mem:room1", replyTo: ROOM, tasks: [{ id: "o", taskRef: ref, original, state: "active", depth: 1,
+    recoveryEnrollment: "current", anchor: { id: "o", task: original, receivedAt: 1, replyTo: ROOM } }] }]);
+  const s = h.sessions.get("mem:room1")!;
+  for (let i = 0; i < 3; i++) h["retainForReassessment"](h["tasks"](s)[0], s);
+  assert.match(s.outbox.find(entry => entry.id.startsWith("evidence-stalled:"))!.text, /^❓ This order looks done/);
+});
+
+class RetiringChannel extends MemoryChannel {
+  override readonly name = "pc" as any;
+  retired = new Set<string>();
+  conversationRetired(sessionKey: string) { return this.retired.has(sessionKey); }
+}
+
+test("a conversation the operator deleted gets no reassessment and no closure question", async t => {
+  const store = await storeFixture(t);
+  let assessed = 0;
+  const h = new Harness({ runtime: new FakeRuntime(() => "unused"), executionStore: store, taskLifecycle: { enabled: true },
+    completionCheck: async () => { assessed++; return { state: "continue", next: "more" }; } });
+  const channel = new RetiringChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const key = "plugin:pc:chat1", to = { channel: "pc", target: "chat1" };
+  const ref = await store.enrollTask(key, "o", "Order in a deleted chat", "o", "operator");
+  h.restoreSessions([{ key, replyTo: to, tasks: [{ id: "o", taskRef: ref, original: "Order in a deleted chat", state: "active", depth: 1,
+    recoveryEnrollment: "current", lastReply: "Done.", anchor: { id: "o", task: "Order in a deleted chat", receivedAt: 1, replyTo: to } }] }]);
+  channel.retired.add(key);
+  const s = h.sessions.get(key)!;
+  await h.tick(); await h.drained();
+  assert.equal(assessed, 0, "no assessor call for a deleted chat");
+  for (let i = 0; i < 3; i++) h["retainForReassessment"](h["tasks"](s)[0], s);
+  assert.equal(s.outbox.filter(entry => entry.id.startsWith("evidence-stalled:")).length, 0, "no question in a deleted chat");
+  assert.equal(store.coreTask(ref.id)!.operatorStatus, "open", "the order itself is untouched and restorable");
 });

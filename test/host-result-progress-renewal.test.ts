@@ -7,6 +7,7 @@ import { Harness } from '../src/harness.js';
 import { ExecutionStore } from '../src/execution.js';
 import { FakeRuntime, MemoryChannel } from './fakes.js';
 import { repetitions } from '../src/repetition-budget.js';
+import { guardResultOrchestration } from '../src/result-orchestration.js';
 
 for (const mode of ['progress', 'no-progress', 'replayed-progress', 'explicit-block', 'refusal'] as const) test(`settled child progress renewal: ${mode}`, async t => {
   const advanced = mode !== 'no-progress';
@@ -20,6 +21,18 @@ for (const mode of ['progress', 'no-progress', 'replayed-progress', 'explicit-bl
   let turns = 0, checks = 0;
   const runtime = new FakeRuntime((_text, key) => {
     turns++;
+    if (turns === 1 && mode !== 'explicit-block' && mode !== 'refusal') {
+      for (const [tool, args] of [['read', {path: 'retained-result'}], ['plugin_dispatch', {action: 'status', field: 'result', id: child.id}], ['plugin_subagent', {action: 'result'}]] as const)
+        assert.doesNotThrow(() => guardResultOrchestration(h, key, tool, args), 'retained result evidence must be readable before assessment');
+      for (const tool of ['bash', 'write', 'edit', 'plugin_dispatch_recovery'])
+        assert.throws(() => guardResultOrchestration(h, key, tool), /budget exhausted/, 'read-only reconciliation never grants effects');
+      assert.throws(() => guardResultOrchestration(h, key, 'plugin_dispatch', {action: 'submit'}), /budget exhausted/);
+      assert.doesNotThrow(() => guardResultOrchestration(h, key, 'plugin_task_continuation', {state: 'continue'}));
+    }
+    if (turns === 2) {
+      assert.ok(repetitions(h.state(key).task!) < 20, 'independent renewal precedes the productive follow-up');
+      assert.doesNotThrow(() => guardResultOrchestration(h, key, 'bash', {command: 'authorized missing work'}));
+    }
     if (mode === 'explicit-block' || mode === 'refusal') {
       assert.throws(() => h.planContinuation(key, { state: 'continue', next: 'Implement verified design' }));
       h.planContinuation(key, { state: 'blocked', next: 'Existing hold remains' });

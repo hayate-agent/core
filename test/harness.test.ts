@@ -1,4 +1,5 @@
 import { PermanentDeliveryError } from "../src/types.js";
+import { PreDeliveryError } from "../src/runtime/pre-delivery-error.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { approvalPreview, Harness, NO_REPLY } from "../src/harness.js";
@@ -321,6 +322,316 @@ test("busy mode steer injects into the running turn", async () => {
   assert.deepEqual(s.prompts, ["long task"]);
 });
 
+test("explicit delivery mode overrides busy defaults", async () => {
+  for (const [defaultMode, mode, shouldSteer] of [["queue", "steer", true], ["steer", "followUp", false], ["interrupt", "idle", false]] as const) {
+    const { harness, runtime } = setup();
+    harness.busyMode = defaultMode;
+    await harness.sessionFor("mem:room1");
+    const session = runtime.sessions.get("mem:room1")!;
+    const release = session.hold();
+    await harness.submit(msg("long task"));
+    await new Promise((r) => setImmediate(r));
+    await harness.submit({ ...msg("selected"), deliveryMode: mode });
+    release();
+    await harness.drained();
+    assert.deepEqual(session.steered, shouldSteer ? ["selected"] : [], mode);
+    assert.deepEqual(session.followUps, mode === "followUp" ? ["selected"] : [], mode);
+    assert.deepEqual(session.prompts, mode === "idle" ? ["long task", "selected"] : ["long task"], mode);
+  }
+});
+
+test("explicit followUp is handed to the native running session before idle input", async () => {
+  const { harness, runtime } = setup();
+  await harness.sessionFor("mem:room1");
+  const session = runtime.sessions.get("mem:room1")!;
+  const release = session.hold();
+  await harness.submit(msg("running"));
+  await new Promise((r) => setImmediate(r));
+  await harness.submit({ ...msg("follow-up"), deliveryMode: "followUp" });
+  await harness.submit({ ...msg("idle"), deliveryMode: "idle" });
+  try {
+    assert.deepEqual(session.followUps, ["follow-up"]);
+    assert.deepEqual(session.steered, []);
+    assert.deepEqual(session.prompts, ["running"]);
+  } finally {
+    release();
+    await harness.drained();
+  }
+  assert.deepEqual(session.prompts, ["running", "idle"]);
+});
+
+test("explicit followUp and idle override background yield and steer default", async () => {
+  for (const mode of ["followUp", "idle"] as const) {
+    const { harness, runtime } = setup();
+    harness.busyMode = "steer";
+    await harness.sessionFor("mem:room1");
+    const session = runtime.sessions.get("mem:room1")!;
+    const release = session.hold();
+    await harness.submit({ ...msg("background"), source: "loop" });
+    await new Promise((r) => setImmediate(r));
+    await harness.submit({ ...msg("selected"), deliveryMode: mode });
+    assert.deepEqual(session.steered, [], mode);
+    assert.deepEqual(session.prompts, ["background"], mode);
+    release();
+    await harness.drained();
+    assert.deepEqual(session.followUps, mode === "followUp" ? ["selected"] : [], mode);
+    assert.deepEqual(session.prompts, mode === "idle" ? ["background", "selected"] : ["background"], mode);
+  }
+});
+
+for (const mode of ["steer", "followUp"] as const) {
+  test(`explicit ${mode} pre-delivery rejection remains rejected after restoration`, async () => {
+    const { harness, runtime, ch } = setup();
+    let received = 0;
+    ch.received = async () => { received++; };
+    let snapshots: ReturnType<Harness["snapshotSessions"]> = [];
+    let seen: string[] = [];
+    harness.onStateChange = async () => { snapshots = structuredClone(harness.snapshotSessions()); seen = harness.seenIds(); };
+    await harness.sessionFor("mem:room1");
+    const session = runtime.sessions.get("mem:room1")!;
+    let calls = 0;
+    if (mode === "steer") session.steer = async () => { calls++; throw new PreDeliveryError("native rejected"); };
+    else session.followUp = async () => { calls++; throw new PreDeliveryError("native rejected"); };
+    const release = session.hold();
+    try {
+      await harness.submit(msg("running"));
+      await new Promise(resolve => setImmediate(resolve));
+      const input = { ...msg("rejected"), id: `reject-${mode}`, deliveryMode: mode };
+      await assert.rejects(harness.accept(input), /native rejected/);
+      assert.equal(received, 0);
+      assert.equal(harness.state("mem:room1").heldRecoveryInputs?.length ?? 0, 0);
+      assert.equal(harness.state("mem:room1").queue.length, 0);
+      await assert.rejects(harness.accept({ ...input }), /native rejected/);
+      const restored = setup();
+      restored.harness.restoreSessions(snapshots);
+      restored.harness.restoreSeen(seen);
+      await assert.rejects(restored.harness.accept({ ...input }), /native rejected/);
+      assert.equal(calls, 1);
+      assert.deepEqual(restored.harness.pendingInputs(), []);
+      assert.deepEqual(session.prompts, ["running"]);
+    } finally { release(); await harness.drained(); }
+  });
+}
+
+for (const mode of ["steer", "followUp"] as const) {
+  for (const result of ["success", "rejected", "uncertain"] as const) {
+    test(`concurrent duplicate waits for ${mode} ${result} admission`, async () => {
+      const { harness, runtime } = setup();
+      await harness.sessionFor("mem:room1");
+      const session = runtime.sessions.get("mem:room1")!;
+      const releaseSession = session.hold();
+      let releaseNative!: () => void;
+      let entered!: () => void;
+      const nativeEntered = new Promise<void>(resolve => { entered = resolve; });
+      const nativeGate = new Promise<void>(resolve => { releaseNative = resolve; });
+      let calls = 0;
+      const native = async () => {
+        calls++; entered(); await nativeGate;
+        if (result === "rejected") throw new PreDeliveryError("native rejected");
+        if (result === "uncertain") throw Error("uncertain native delivery");
+      };
+      if (mode === "steer") session.steer = native; else session.followUp = native;
+      try {
+        await harness.submit(msg("running"));
+        await new Promise(resolve => setImmediate(resolve));
+        const input = { ...msg("selected"), id: `concurrent-${mode}-${result}`, deliveryMode: mode };
+        const original = harness.accept(input);
+        // Attach rejection handlers before releasing the deterministic native gate.
+        const originalResult = original.then(() => "ok", e => e.message as string);
+        await nativeEntered;
+        let settled = false;
+        const duplicateResult = harness.accept({ ...input }).then(() => "ok", e => e.message as string).finally(() => { settled = true; });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(settled, false);
+        // Force eviction while the duplicate is suspended on the original admission.
+        for (let i = 0; i <= Harness.SEEN_MAX; i++) harness["seen"].mark(`pressure-${i}`);
+        assert.equal(harness["seen"].has(input.id), false);
+        releaseNative();
+        // An uncertain native effect is durably held and admitted, not retried.
+        const expected = result === "rejected" ? "native rejected" : "ok";
+        assert.equal(await originalResult, expected);
+        assert.equal(await duplicateResult, expected);
+        assert.equal(calls, 1);
+        if (result === "rejected") await assert.rejects(harness.accept({ ...input }), /native rejected/);
+        if (result === "uncertain") assert.equal(harness.state("mem:room1").heldRecoveryInputs?.length, 1);
+      } finally { releaseNative(); releaseSession(); await harness.drained(); }
+    });
+  }
+}
+
+test("overlapping multipart delivery waits before admitting only fresh parts", async () => {
+  const { harness, runtime } = setup();
+  await harness.sessionFor("mem:room1");
+  const session = runtime.sessions.get("mem:room1")!;
+  const releaseSession = session.hold();
+  let releaseNative!: () => void;
+  let entered!: () => void;
+  const gate = new Promise<void>(resolve => { releaseNative = resolve; });
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const delivered: string[] = [];
+  session.followUp = async text => { delivered.push(text); if (delivered.length === 1) { entered(); await gate; } };
+  try {
+    await harness.submit(msg("running"));
+    await new Promise(resolve => setImmediate(resolve));
+    const first = { ...msg("first"), id: "part-a", parts: [{ id: "part-a", text: "first" }], deliveryMode: "followUp" as const };
+    const original = harness.accept(first);
+    await started;
+    const overlap = harness.accept({ ...first, parts: [{ id: "part-a", text: "first" }, { id: "part-b", text: "second" }] });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(delivered, ["first"]);
+    for (let i = 0; i <= Harness.SEEN_MAX; i++) harness["seen"].mark(`pressure-${i}`);
+    assert.equal(harness["seen"].has("part-a"), false);
+    releaseNative();
+    await Promise.all([original, overlap]);
+    assert.deepEqual(delivered, ["first", "second"]);
+  } finally { releaseNative(); releaseSession(); await harness.drained(); }
+});
+
+test("a native followUp failure with uncertain effect is not replayed as a new prompt", async () => {
+  const { harness, runtime } = setup();
+  await harness.sessionFor("mem:room1");
+  const session = runtime.sessions.get("mem:room1")!;
+  const release = session.hold();
+  await harness.submit(msg("running"));
+  await new Promise((r) => setImmediate(r));
+  let calls = 0;
+  session.followUp = async () => { calls++; throw Error("uncertain native delivery"); };
+  try {
+    await harness.submit({ ...msg("uncertain"), deliveryMode: "followUp" }).catch(() => {});
+  } finally {
+    release();
+    await harness.drained();
+  }
+  assert.equal(calls, 1);
+  assert.deepEqual(session.prompts, ["running"]);
+});
+
+test("restoring an attempted native followUp holds it without replay", async () => {
+  const { harness, runtime } = setup();
+  const input = { ...msg("uncertain"), deliveryMode: "followUp" as const, nativeFollowUpAttempted: true };
+  harness.restorePending([input]);
+  await harness.drained();
+  assert.equal(runtime.sessions.get("mem:room1")?.prompts.length ?? 0, 0);
+  assert.equal(runtime.sessions.get("mem:room1")?.followUps.length ?? 0, 0);
+  assert.equal(harness.state("mem:room1").heldRecoveryInputs?.[0]?.text, "uncertain");
+});
+
+test("explicit channel delivery is rejected before acceptance during an isolated API or literal turn", async () => {
+  for (const kind of ["api", "literal"] as const) {
+    for (const mode of ["steer", "followUp"] as const) {
+      const { harness, runtime, ch } = setup();
+      let received = 0;
+      ch.received = async () => { received++; };
+      await harness.sessionFor("mem:room1");
+      const session = runtime.sessions.get("mem:room1")!;
+      const release = session.hold();
+      const input = { ...msg("selected"), id: `isolated-${kind}-${mode}`, deliveryMode: mode };
+      try {
+        const running = kind === "api" ? { ...msg("running"), source: "api" as const } : { ...msg("running"), literal: true };
+        await harness.submit(running);
+        await new Promise(resolve => setImmediate(resolve));
+        for (let attempt = 0; attempt < 2; attempt++)
+          await assert.rejects(harness.accept({ ...input }), (err: unknown) => err instanceof PreDeliveryError && err.code === "PRE_DELIVERY_REJECTED" && /isolated API or literal turn/.test(err.message));
+        assert.equal(received, 0);
+        assert.equal(harness.seenIds().includes(input.id), false);
+        assert.equal(harness.pendingInputs().some(pending => pending.id === input.id), false);
+        assert.deepEqual(session.prompts, ["running"]);
+        assert.deepEqual(session.steered, []);
+        assert.deepEqual(session.followUps, []);
+        assert.equal(harness.state("mem:room1").heldRecoveryInputs?.length ?? 0, 0);
+        assert.equal(harness.state("mem:room1").queue.length, 0);
+      } finally { release(); await harness.drained(); }
+      assert.deepEqual(session.prompts, ["running"]);
+      await harness.accept({ ...input });
+      await harness.drained();
+      assert.deepEqual(session.prompts, ["running", "selected"]);
+      assert.equal(received, 1);
+    }
+  }
+});
+
+test("explicit delivery starts a new idle conversation", async () => {
+  for (const mode of ["steer", "followUp"] as const) {
+    const { harness, runtime } = setup();
+    await harness.submit({ ...msg("first"), deliveryMode: mode });
+    await harness.drained();
+    assert.deepEqual(runtime.sessions.get("mem:room1")?.prompts, ["first"]);
+    assert.equal(harness.state("mem:room1").heldRecoveryInputs?.length ?? 0, 0);
+  }
+});
+
+test("literal input stays a separate turn and a handled slash command precedes mode routing", async () => {
+  const { harness, runtime } = setup();
+  let commands = 0;
+  harness.commandHandler = async () => { commands++; return true; };
+  await harness.sessionFor("mem:room1");
+  const session = runtime.sessions.get("mem:room1")!;
+  const release = session.hold();
+  try {
+    await harness.submit(msg("running"));
+    await new Promise(resolve => setImmediate(resolve));
+    await harness.submit({ ...msg("/stop"), deliveryMode: "followUp" });
+    await harness.submit({ ...msg("/literal"), literal: true, deliveryMode: "followUp" });
+    assert.equal(commands, 1);
+    assert.deepEqual(session.followUps, []);
+    assert.deepEqual(session.prompts, ["running"]);
+  } finally { release(); await harness.drained(); }
+  assert.deepEqual(session.prompts, ["running", "/literal"]);
+});
+
+test("turn settlement waits for an in-flight steer handoff", async () => {
+  const { harness, runtime } = setup();
+  harness.busyMode = "steer";
+  await harness.sessionFor("mem:room1");
+  const session = runtime.sessions.get("mem:room1")!;
+  const releasePrompt = session.hold();
+  const entered = Promise.withResolvers<void>();
+  const handler = Promise.withResolvers<void>();
+  session.steer = async () => { entered.resolve(); await handler.promise; };
+  await harness.submit(msg("running"));
+  await new Promise(resolve => setImmediate(resolve));
+  const submission = harness.submit(msg("steering"));
+  try {
+    await entered.promise;
+    releasePrompt();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(harness.sessions.get("mem:room1")?.current?.text, "running");
+  } finally {
+    releasePrompt();
+    handler.resolve();
+    await submission;
+    await harness.drained();
+  }
+  assert.deepEqual(session.prompts, ["running"]);
+});
+
+test("turn settlement waits for an in-flight native followUp handler", async () => {
+  const { harness, runtime } = setup();
+  await harness.sessionFor("mem:room1");
+  const session = runtime.sessions.get("mem:room1")!;
+  const releasePrompt = session.hold();
+  let releaseHandler!: () => void;
+  const handlerGate = new Promise<void>(resolve => { releaseHandler = resolve; });
+  let calls = 0;
+  session.followUp = async () => { calls++; await handlerGate; return "handled"; };
+  await harness.submit(msg("running"));
+  await new Promise(resolve => setImmediate(resolve));
+  const submission = harness.submit({ ...msg("follow-up"), deliveryMode: "followUp" });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 1);
+    releasePrompt();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(session.prompts, ["running"]);
+  } finally {
+    releasePrompt();
+    releaseHandler();
+    await submission;
+    await harness.drained();
+  }
+  assert.deepEqual(session.prompts, ["running"]);
+});
+
 test("pause holds the queue, resume continues in order", async () => {
   const { harness, ch } = setup();
   harness.paused = true;
@@ -505,25 +816,33 @@ test("steering input is in every snapshot while the turn ends concurrently", asy
   for (const snap of snapshots.slice(firstEmpty)) assert.deepEqual(snap, [], JSON.stringify(snapshots));
 });
 
-test("a failing steer() falls back to the next turn instead of failing acceptance", async () => {
+test("a default steer with an uncertain failure is held without replay", async () => {
   const { harness, runtime } = setup();
   harness.busyMode = "steer";
   await harness.sessionFor("mem:room1");
   const fake = runtime.sessions.get("mem:room1")!;
   const release = fake.hold();
+  let calls = 0;
   fake.steer = async () => {
+    calls++;
     throw new Error("runtime refused");
   };
-  await harness.submit(msg("long task"));
-  await new Promise((r) => setImmediate(r));
-  await harness.accept({ ...msg("follow-up"), id: "$f2" });
-  assert.deepEqual(harness.pendingInputs().map((i) => i.text), ["long task", "follow-up"]);
-  release();
-  await harness.drained();
-  assert.deepEqual(fake.prompts, ["long task", "follow-up"]);
+  try {
+    await harness.submit(msg("long task"));
+    await new Promise((r) => setImmediate(r));
+    await harness.accept({ ...msg("follow-up"), id: "$f2" });
+    assert.equal(harness.state("mem:room1").heldRecoveryInputs?.[0]?.text, "follow-up");
+    assert.equal(harness.state("mem:room1").queue.length, 0);
+  } finally {
+    release();
+    await harness.drained();
+  }
+  assert.deepEqual(fake.prompts, ["long task"]);
   await harness.accept({ ...msg("follow-up"), id: "$f2" }); // redelivery is deduplicated
   await harness.drained();
-  assert.deepEqual(fake.prompts, ["long task", "follow-up"]);
+  assert.equal(calls, 1);
+  assert.equal(harness.state("mem:room1").heldRecoveryInputs?.[0]?.text, "follow-up");
+  assert.deepEqual(fake.prompts, ["long task"]);
 });
 
 test("submit() of an API input does not run before its inbox save", async () => {

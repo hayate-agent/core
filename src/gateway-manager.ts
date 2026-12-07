@@ -66,8 +66,16 @@ export class GatewayManager {
   }
   async load(): Promise<void> {
     for (const name of new Set([...Object.keys(this.baseline), ...Object.keys(this.settings.desired().gatewayPlugins ?? {})])) {
-      const instance = await this.prepare(name, true);
-      if (instance) { this.harness.addChannel(instance.channel); this.active.set(name, instance); this.reconcileHome(); }
+      try {
+        const instance = await this.prepare(name, true);
+        if (instance) { this.harness.addChannel(instance.channel); this.active.set(name, instance); this.reconcileHome(); }
+      } catch (error) {
+        // A broken bundled Matrix config/module is likewise not a Core startup dependency.
+        // Keep explicit module overrides and hot activation strict.
+        if (name !== "matrix" || !this.baseline[name] || this.settings.desired().gatewayPlugins?.[name]?.module) throw error;
+        this.errors.set(name, "Bundled Matrix gateway unavailable; inspect local installation and configuration");
+        console.error("[gateway] Bundled Matrix gateway failed to initialize; continuing without Matrix");
+      }
     }
   }
   get approvers(): string[] { return [...new Set([...this.active.values()].flatMap((x) => x.approvers ?? []))]; }

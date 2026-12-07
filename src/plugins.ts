@@ -37,6 +37,8 @@ export interface PluginMessage {
   thread?: string;
   /** Opaque attachment references; the host still validates session scope and bytes. */
   attachments?: import('./types.js').InboundAttachment[];
+  /** Explicit delivery intent, independent of turn settings and busy defaults. */
+  deliveryMode?: "steer" | "followUp" | "idle";
   /** Trusted adapter-supplied original send time (epoch ms) of the operator message. */
   sentAt?: number;
   /** Trusted adapter-selected overrides; routing/authority remain host-owned. */
@@ -49,6 +51,8 @@ export interface PluginChannel {
   readonly operatorSender?: string;
   readonly messaging?: import("./types.js").ChannelMessaging;
   readonly conversationPolicy?: 1;
+  /** `session` is this channel's own session id (as in PluginMessage.session): true while the operator deleted it. */
+  conversationRetired?(session: string): boolean;
   /** Every input is a literal turn (never a command): external programmatic clients, not the operator. */
   readonly literalInput?: true;
   /** Implements SendMeta.progressId resolution, ordered edits and final replacement. */
@@ -80,6 +84,9 @@ function wrapChannel(channel: PluginChannel): Channel {
           [message.sender, message.id, message.thread].some((v) => v !== undefined && typeof v !== "string")) {
         throw new Error(`Invalid message from plugin channel ${name}`);
       }
+      if (message.deliveryMode !== undefined && !["steer", "followUp", "idle"].includes(message.deliveryMode)) {
+        throw new Error(`Invalid delivery mode from plugin channel ${name}`);
+      }
       if (message.turn !== undefined && (!message.turn || typeof message.turn !== "object" || Array.isArray(message.turn) ||
           Object.entries(message.turn).some(([key, value]) => !["model", "thinking", "instructions"].includes(key) || typeof value !== "string"))) {
         throw new Error(`Invalid turn settings from plugin channel ${name}`);
@@ -88,6 +95,7 @@ function wrapChannel(channel: PluginChannel): Channel {
         source: "channel", text: message.text, turn: message.turn ? structuredClone(message.turn) : undefined,
         sessionKey: `plugin:${name}:${message.session}`,
         ...(message.attachments !== undefined ? { attachments: structuredClone(message.attachments) } : {}),
+        ...(message.deliveryMode !== undefined ? { deliveryMode: message.deliveryMode } : {}),
         sender: message.sender,
         id: message.id === undefined ? undefined : `plugin:${name}:${message.id}`,
         replyTo: { channel: name, target: message.target, thread: message.thread },
@@ -105,6 +113,10 @@ function wrapChannel(channel: PluginChannel): Channel {
     ...(channel.messaging ? { messaging: channel.messaging } : {}),
     ...(typeof channel.operatorSender === "string" && channel.operatorSender ? { operatorSender: channel.operatorSender } : {}),
     ...(channel.conversationPolicy === 1 ? { conversationPolicy: 1 as const } : {}),
+    ...(typeof channel.conversationRetired === "function" ? { conversationRetired: (sessionKey: string) => {
+      const prefix = `plugin:${name}:`;
+      return sessionKey.startsWith(prefix) && sessionKey.length > prefix.length && channel.conversationRetired!(sessionKey.slice(prefix.length)) === true;
+    } } : {}),
     editableProgress: channel.editableProgress === true,
     ...(channel.progressEnabled ? { progressEnabled: () => channel.progressEnabled!() } : {}),
     send: (to, text, meta) => channel.send(to, text, meta),
@@ -147,6 +159,9 @@ import { ReportProcessingRegistry, type ReportProcessing } from "./report-proces
 export interface HostExecutionContexts {
   get(sessionKey: string): { cwd: string; directories: string[] };
   bind(sessionKey: string, context: { cwd: string; directories?: string[] }): Promise<{ cwd: string; directories: string[] }>;
+  /** Explicit operator folder change of an existing, idle conversation. Refused while work runs or is
+   * queued; the stored conversation continues in the new folder. Optional for older hosts. */
+  change?(sessionKey: string, context: { cwd: string; directories?: string[] }): Promise<{ cwd: string; directories: string[] }>;
 }
 /** One order of a conversation as a work view shows it: id, status and the planned steps (todos). Bounded; display only. */
 export interface OrderView {
@@ -172,12 +187,14 @@ export interface PluginServices { get(name: string): PluginService | undefined }
 export interface PluginAPI {
   readonly version: 1;
   readonly channelAttachments?: 1;
+  readonly channelDeliveryModes?: 1;
   /** Trusted in-process capabilities; never infer authority from model input. */
   readonly executionContexts?: HostExecutionContexts;
   /** Reserve host admission for trusted work outside model turns. */
   readonly foregroundWork?: <T>(work: () => Promise<T>) => Promise<T>;
   /** Tools of the operator's enabled MCP servers for generated dashboards; reads are only those the server marks readOnly. */
   readonly mcpTools?: import("./mcp-management.js").DashboardToolHost;
+  readonly mcpOAuth?: ReturnType<import("./mcp-management.js").McpManagement["webHost"]>;
   /** The operator's orders of ONE conversation, read-only (for a work view). Changing an order stays with the operator command. */
   readonly orders?: HostOrders;
   /** The scheduled jobs of ONE conversation (plus agent-wide ones), read-only (for a work view). */
@@ -244,7 +261,7 @@ export class PluginHost {
   private loading?: Promise<void>;
   private stopping?: Promise<void>;
 
-  load(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "orders" | "models" | "cron" | "config">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
+  load(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "mcpOAuth" | "orders" | "models" | "cron" | "config">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
     if (this.closed || this.closing) return Promise.reject(new Error("Plugin host is closed"));
     if (this.loading) return Promise.reject(new Error("Plugin activation already in progress"));
     const loading = this.activate(files, context, reserved, reservedChannels, bundled, optionalModules);
@@ -253,7 +270,7 @@ export class PluginHost {
     return loading;
   }
 
-  private async activate(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "orders" | "models" | "cron" | "config">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
+  private async activate(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "mcpOAuth" | "orders" | "models" | "cron" | "config">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
     if (this.closed) throw new Error("Plugin host is closed");
     const names = new Set([...reserved, ...this.commands.keys()]);
     const channelNames = new Set([...reservedChannels, ...this.channels.keys()]);
@@ -271,7 +288,7 @@ export class PluginHost {
         let registering = true;
         try {
           await module.activate(Object.freeze({
-            version: 1 as const, channelAttachments: 1 as const, ...context,
+            version: 1 as const, channelAttachments: 1 as const, channelDeliveryModes: 1 as const, ...context,
             services: this.services,
             registerService: (name: string, version: number, implementation: object) => {
               if (!registering || !/^[a-z][a-z0-9_-]*$/.test(name) || !Number.isSafeInteger(version) || version < 1 ||
@@ -355,7 +372,7 @@ export class PluginHost {
               if (!registering) throw new Error("Plugin registration is closed");
               if (!channel || typeof channel.name !== "string" || !/^[a-z][a-z0-9_-]*$/.test(channel.name) ||
                   [channel.start, channel.send, channel.stop].some((fn) => typeof fn !== "function") ||
-                  [channel.turnEvent, channel.taskActivity, channel.typing].some((fn) => fn !== undefined && typeof fn !== "function")) throw new Error("Invalid plugin channel");
+                  [channel.turnEvent, channel.taskActivity, channel.typing, channel.conversationRetired].some((fn) => fn !== undefined && typeof fn !== "function")) throw new Error("Invalid plugin channel");
               if (channelNames.has(channel.name)) throw new Error(`Channel conflict: ${channel.name}`);
               channelNames.add(channel.name);
               this.channels.set(channel.name, wrapChannel(channel));

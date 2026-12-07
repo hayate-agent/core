@@ -29,37 +29,80 @@ async function fixture(t: import("node:test").TestContext, fail = false, topicLa
   return { h, store, runtime, release, seen, channel };
 }
 
-test("/steer from a chat is ledgered as its own operator order before it reaches the running continuation", async t => {
+test("steering a turn without an open order retains a separate operator mandate", async t => {
+  const { h, store, runtime, release } = await fixture(t);
+  const old = store.tasks()[0]!;
+  await store.decideTask({ id: old.id, generation: old.generation }, old.revision, "close-old", "close", "done");
+  try {
+    await h.accept({ ...msg("/steer New mandate"), id: "steer-no-open-order" });
+    const orders = store.tasks();
+    assert.equal(orders.length, 2);
+    assert.equal(orders.find(order => order.id === old.id)!.operatorStatus, "done");
+    assert.ok(orders.some(order => order.id !== old.id && order.operatorStatus === "open" && order.sources.some(source => source.text === "New mandate")));
+    assert.deepEqual(runtime.sessions.get("mem:room1")!.steered, ["New mandate"]);
+  } finally { release.resolve(); }
+});
+
+test("/steer adds operator input to the running order without creating a second order", async t => {
+  const { h, store, runtime, release } = await fixture(t);
+  const markBefore = store.operatorMark("mem:room1");
+  await h.accept({ ...msg("/steer Zusätzlicher Kontext"), id: "steer-context" });
+  const orders = store.tasks();
+  assert.equal(orders.length, 1, "steering must not create another order");
+  assert.ok(orders[0]!.sources.some(source => source.text === "Zusätzlicher Kontext" && source.kind === "operator"), "input is durable in the running order");
+  assert.notEqual(store.operatorMark("mem:room1"), markBefore, "operator watermark advanced");
+  assert.deepEqual(runtime.sessions.get("mem:room1")!.steered, ["Zusätzlicher Kontext"]);
+  release.resolve(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 1500))]);
+});
+
+test("uncertain steering is held on the existing order without replay", async t => {
+  const { h, store, runtime, release, seen } = await fixture(t);
+  let calls = 0;
+  runtime.sessions.get("mem:room1")!.steer = async () => { calls++; throw Error("steer unavailable"); };
+  const input = { ...msg("/steer Fallback Kontext"), id: "fallback-context" };
+  try {
+    await h.accept(input);
+    assert.equal(h.state("mem:room1").heldRecoveryInputs?.[0]?.text, "Fallback Kontext");
+  } finally { release.resolve(); await h.drained(); }
+  await h.accept({ ...input });
+  await h.drained();
+  assert.equal(calls, 1);
+  assert.ok(!seen.some(text => text.includes("Fallback Kontext")), "uncertain input must not run in a new turn");
+  assert.equal(h.state("mem:room1").heldRecoveryInputs?.[0]?.text, "Fallback Kontext");
+  assert.equal(store.tasks().length, 1, "steering must not create another order");
+  assert.ok(store.tasks()[0]!.sources.some(source => source.text === "Fallback Kontext"));
+});
+
+test("/steer is ledgered on the running order before it reaches the continuation", async t => {
   const { h, store, runtime, release } = await fixture(t);
   const markBefore = store.operatorMark("mem:room1");
   await h.accept({ ...msg("/steer Weiter"), id: "w1" });
-  const order = store.tasks().find(task => task.original === "Weiter");
-  assert.ok(order, "the steered message is its own order");
-  assert.equal(order!.sources[0]!.kind, "operator");
-  assert.equal(store.tasks().filter(task => /Weiter/.test(task.original)).length, 1, "exactly one order, no duplicate for the command wrapper");
+  const order = store.tasks().find(task => task.original === "What is the cause?");
+  assert.ok(order?.sources.some(source => source.text === "Weiter" && source.kind === "operator"));
+  assert.equal(store.tasks().length, 1, "no duplicate order for the command wrapper");
   assert.notEqual(store.operatorMark("mem:room1"), markBefore, "operator watermark advanced");
   assert.deepEqual(runtime.sessions.get("mem:room1")!.steered, ["Weiter"], "delivered once into the running prompt");
   const s = h.sessions.get("mem:room1")!;
   assert.ok(s.steered?.some(item => item.text === "Weiter" && item.source === "channel"), "settlement sees the steered operator input");
-  assert.ok(h["tasks"](s).some((task: { original: string; taskRef?: unknown }) => task.original === "Weiter" && task.taskRef), "session task bound to the order");
+  assert.ok(!h["tasks"](s).some((task: { original: string }) => task.original === "Weiter"), "no separate session task");
   release.resolve(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 1500))]);
 });
 
-test("a steered /steer message survives a failed running turn as an open, visible order", async t => {
+test("a steered /steer message survives a failed running turn in its existing order", async t => {
   const { h, store, release } = await fixture(t, true);
   await h.accept({ ...msg("/steer Weiter"), id: "w2" });
   release.resolve(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 1500))]);
-  const order = store.tasks().find(task => task.original === "Weiter");
-  assert.equal(order?.operatorStatus, "open", "the operator's order stays open and visible after the failed turn");
-  const s = h.sessions.get("mem:room1")!;
-  assert.ok(h["tasks"](s).some((task: { original: string; state: string }) => task.original === "Weiter" && task.state !== "done"), "session task still pending");
+  const order = store.tasks().find(task => task.original === "What is the cause?");
+  assert.equal(order?.operatorStatus, "open");
+  assert.ok(order?.sources.some(source => source.text === "Weiter"));
+  assert.equal(store.tasks().length, 1, "failure must not create another order");
 });
 
 test("/steer text is literal: a slash inside it is not executed as another command", async t => {
   const { h, store, runtime, release } = await fixture(t);
   await h.accept({ ...msg("/steer /stop"), id: "w3" });
   assert.deepEqual(runtime.sessions.get("mem:room1")!.steered, ["/stop"]);
-  assert.ok(store.tasks().some(task => task.original === "/stop"));
+  assert.ok(store.tasks().some(task => task.sources.some(source => source.text === "/stop")));
   assert.ok(!h.sessions.get("mem:room1")!.stopPending);
   release.resolve(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 1500))]);
 });
@@ -67,7 +110,7 @@ test("/steer text is literal: a slash inside it is not executed as another comma
 test("/steer text is never consumed as a budget command", async t => {
   const { h, store, release } = await fixture(t);
   await h.accept({ ...msg("/steer reset budget"), id: "w4" });
-  assert.ok(store.tasks().some(task => task.original === "reset budget"), "ledgered as an operator order");
+  assert.ok(store.tasks().some(task => task.sources.some(source => source.text === "reset budget")), "ledgered on the operator order");
   assert.ok(h.sessions.get("mem:room1")!.steered?.some(item => item.text === "reset budget"), "steered into the running prompt");
   release.resolve(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 1500))]);
 });
