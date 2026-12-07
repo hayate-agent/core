@@ -1908,7 +1908,11 @@ export class Harness {
     if (!order || order.scheduled || order.operatorStatus !== "open" || order.generation !== ref.generation) return;
     // A locally final result whose verdict was independently "completed" (also pre-upgrade
     // settlements that left the order's technical state open) is reassessed for closure only.
-    if (task.state === "completed" && (order.technical.state === "completed" || task.supervisorDecision?.verdict === "completed")) {
+    // So is a locally final result whose last turn was interrupted, failed or cancelled: the
+    // settlement recorded "failed" and no verdict closed it, so it would otherwise stay open
+    // forever. Read-only: a continue verdict never restarts the work, it ends in one question.
+    if (task.state === "completed" && (order.technical.state === "completed" || order.technical.state === "failed" ||
+        task.supervisorDecision?.verdict === "completed")) {
       task.evidenceReconciled = ref.generation;
       task.closureOnly = true; // the result was already final: reassess for closure only, never restart work
       this.retainForReassessment(task, s);

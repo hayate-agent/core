@@ -372,6 +372,29 @@ test("a pre-upgrade completed verdict whose order stayed technically open is rea
   assert.equal(store.coreTask(ref.id)!.operatorStatus, "done");
 });
 
+test("a final result whose last turn was interrupted (technical failed) is reassessed for closure only and closes", async t => {
+  const store = await storeFixture(t);
+  const seen: string[] = []; let checks = 0;
+  const h = new Harness({ runtime: new FakeRuntime(text => (seen.push(text), "unused")), executionStore: store, taskLifecycle: { enabled: true },
+    completionCheck: async () => (checks++, { state: "completed" }) });
+  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const ref = await store.enrollTask("mem:room1", "order", "Carry over", "order", "operator");
+  await store.beginTurn("turn-1", "mem:room1");
+  await store.settleTurn("turn-1", "mem:room1", { consumed: [], outbox: [], taskOutcome: { ref, expectedRevision: 1, eventId: "turn-1", technical: { state: "failed", evidence: "Turn interrupted." } } });
+  h.restoreSessions([{ key: "mem:room1", replyTo: ROOM, tasks: [{ id: "order", taskRef: ref, original: "Carry over", state: "completed", depth: 1,
+    recoveryEnrollment: "current", lastReply: "Moved.", anchor: { id: "order", task: "Carry over", receivedAt: 1, replyTo: ROOM } }] }]);
+  await h.recoverTasks();
+  const s = h.sessions.get("mem:room1")!; const task = h["tasks"](s).find((item: { id: string }) => item.id === "order");
+  assert.ok(task.recoveryRetry && task.closureOnly, "closure-only owner for an interrupted final result");
+  task.recoveryRetry.nextAt = 0;
+  for (let i = 0; i < 5 && store.coreTask(ref.id)!.operatorStatus === "open"; i++) {
+    await h["pump"](s); await h.tick(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 300))]); await store.quiesce();
+  }
+  assert.equal(seen.length, 0, "no work restarted");
+  assert.ok(checks >= 1, "independent check ran");
+  assert.equal(store.coreTask(ref.id)!.operatorStatus, "done");
+});
+
 test("a busy conversation (dozens of later messages) is assessed in full and a finished order closes", async t => {
   const store = await storeFixture(t);
   const old = await store.enrollTask("mem:room1", "old", "Plan the sprint", "old", "operator");
