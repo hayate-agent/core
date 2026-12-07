@@ -406,6 +406,11 @@ async function main(argv: string[]): Promise<void> {
       }
       return harness.withForegroundWork(() => executionContexts.bind(key, context));
     },
+    change: async (key: string, context: { cwd: string; directories?: string[] }) => {
+      if (context.cwd !== config.cwd && reviewSettings.enabled && reviewModule?.executionContexts !== 1) throw Error("Selected review engine does not support stream execution contexts");
+      const from = executionContexts.get(key).cwd;
+      return harness.withForegroundWork(() => harness.changeExecutionDirectory(key, from, () => executionContexts.rebind(key, context)));
+    },
   });
   const adaptiveSkills = config.skills.adaptive !== false ? new AdaptiveSkills(config.home, config.cwd, skillCatalog, learningScope) : undefined;
   const runtime = new PiRuntime({

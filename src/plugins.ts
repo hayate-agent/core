@@ -153,6 +153,9 @@ import { ReportProcessingRegistry, type ReportProcessing } from "./report-proces
 export interface HostExecutionContexts {
   get(sessionKey: string): { cwd: string; directories: string[] };
   bind(sessionKey: string, context: { cwd: string; directories?: string[] }): Promise<{ cwd: string; directories: string[] }>;
+  /** Explicit operator folder change of an existing, idle conversation. Refused while work runs or is
+   * queued; the stored conversation continues in the new folder. Optional for older hosts. */
+  change?(sessionKey: string, context: { cwd: string; directories?: string[] }): Promise<{ cwd: string; directories: string[] }>;
 }
 /** One order of a conversation as a work view shows it: id, status and the planned steps (todos). Bounded; display only. */
 export interface OrderView {

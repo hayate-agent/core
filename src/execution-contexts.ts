@@ -40,13 +40,21 @@ export class ExecutionContexts {
     return this.bind(key, this.get(key));
   }
   bind(key: string, value: { cwd: string; directories?: string[] }): Promise<ExecutionContext> {
+    return this.store(key, value, false);
+  }
+  /** Explicit operator folder change of an idle stream. The caller owns the idle check and the
+   * session relocation; implicit binds stay immutable so a stale writer can never retarget a stream. */
+  rebind(key: string, value: { cwd: string; directories?: string[] }): Promise<ExecutionContext> {
+    return this.store(key, value, true);
+  }
+  private store(key: string, value: { cwd: string; directories?: string[] }, replace: boolean): Promise<ExecutionContext> {
     const work = this.serial.then(async () => {
       if (!key || typeof key !== "string" || typeof value?.cwd !== "string" || !path.isAbsolute(value.cwd) ||
           (value.directories !== undefined && (!Array.isArray(value.directories) || value.directories.some(p => typeof p !== "string" || !path.isAbsolute(p))))) throw Error("Absolute execution directories required");
       const directories = [...new Set(await Promise.all([value.cwd, ...(value.directories ?? [])].map(p => realpath(p))))];
       for (const directory of directories) if (!(await stat(directory)).isDirectory()) throw Error("Execution context must be a directory");
       const next = { cwd: directories[0]!, directories };
-      if (Object.hasOwn(this.bindings, key)) {
+      if (Object.hasOwn(this.bindings, key) && (!replace || JSON.stringify(this.bindings[key]) === JSON.stringify(next))) {
         if (JSON.stringify(this.bindings[key]) !== JSON.stringify(next)) throw Error("A stream's execution context is immutable; create a new stream to change directories");
         return structuredClone(next);
       }
