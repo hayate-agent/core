@@ -499,7 +499,10 @@ export class Harness {
 
   async start(): Promise<void> {
     const pins = { pin: (ids: Iterable<string>) => this.pinSeen(ids), unpin: (ids: Iterable<string>) => this.unpinSeen(ids) };
-    for (const ch of this.channels.values()) await ch.start((input) => this.accept(this.channelIngress(ch, input)), pins, this.channelControl(ch));
+    for (const ch of this.channels.values()) {
+      const start = ch.startAtBoot ?? ch.start;
+      await start.call(ch, (input) => this.accept(this.channelIngress(ch, input)), pins, this.channelControl(ch));
+    }
     await this.flushMaintenanceNotices();
     this.timer = setInterval(() => void this.tick(), this.opts.tickMs);
     this.timer.unref?.();
