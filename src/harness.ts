@@ -1911,7 +1911,13 @@ export class Harness {
     // So is a locally final result whose last turn was interrupted, failed or cancelled: the
     // settlement recorded "failed" and no verdict closed it, so it would otherwise stay open
     // forever. Read-only: a continue verdict never restarts the work, it ends in one question.
-    if (task.state === "completed" && (order.technical.state === "completed" || order.technical.state === "failed" ||
+    // A turn interrupted before it produced any result leaves the task "active" with no next step,
+    // no admission and no retry owner, while the order records the interruption as "failed":
+    // nothing would ever look at it again. Same closure-only read-only reassessment.
+    const interruptedWithoutResult = task.state === "active" && order.technical.state === "failed" && !task.next?.trim() &&
+      !task.recoveryAdmission && !task.recoveryRetry && !task.recoveryAssessment && !task.wait && !task.termination &&
+      !this.hasPendingDependency(s.key, task.id);
+    if (interruptedWithoutResult || task.state === "completed" && (order.technical.state === "completed" || order.technical.state === "failed" ||
         task.supervisorDecision?.verdict === "completed")) {
       task.evidenceReconciled = ref.generation;
       task.closureOnly = true; // the result was already final: reassess for closure only, never restart work
