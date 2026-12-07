@@ -6,7 +6,8 @@ import type { TaskLifecycleVerdict } from "./task-lifecycle-review.js";
 
 /** Thin Core command/tool surface; it does not own state or schedule a judge loop. */
 export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, proposal: object, signal?: AbortSignal) => Promise<TaskLifecycleVerdict>,
-  inspectAll: (key: string) => boolean = () => false): PluginModule {
+  inspectAll: (key: string) => boolean = () => false,
+  closeByEvidence?: (key: string, proposal: { order: object; evidence: string }, signal?: AbortSignal) => Promise<TaskLifecycleVerdict>): PluginModule {
   return { apiVersion: 1, activate(api) {
     const store = harness.opts.executionStore;
     if (!store) throw Error("Task lifecycle store required");
@@ -36,10 +37,10 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
       },
     });
     api.registerTool({ name: "plugin_tasks",
-      description: "Core agent-wide operator orders, independent of sessions and Dispatcher. Use list/show to inspect; close/reopen/clarify ONLY for an actual current operator instruction (including clear natural-language completion), never a validator/worker suggestion. Clarify reuses the existing original order rather than creating another 'Weiter' mandate. For complex work propose-plan when useful: durable todos (not pushed to the operator's chat; they inspect them via /orders show) with original sourceId, choosing only steps relevant to the request. Done/omitted todos need outcome evidence. Each todo needs a checkable end; never retitle an unfinished todo as a rolling cursor (settle it and add a new one). When an independent check confirms the order is complete, the host closes it itself with one notice. Changes are proposals, checked against operator scope and committed only at successful turn settlement. Simple questions need no plan. Never repeatedly validate closed tasks or reopen them on restart.",
+      description: "Core agent-wide operator orders, independent of sessions and Dispatcher. Use list/show to inspect; close/reopen/clarify for an actual current operator instruction (including clear natural-language completion), never a validator/worker suggestion. In an automatic continuation, close (never reopen/clarify) is allowed only with `evidence` of the verified completed outcome: an independent check must confirm it, the host then closes and notifies the operator, who can veto with /orders reopen <id>. Clarify reuses the existing original order rather than creating another 'Weiter' mandate. For complex work propose-plan when useful: durable todos (not pushed to the operator's chat; they inspect them via /orders show) with original sourceId, choosing only steps relevant to the request. Done/omitted todos need outcome evidence. Each todo needs a checkable end; never retitle an unfinished todo as a rolling cursor (settle it and add a new one). When an independent check confirms the order is complete, the host closes it itself with one notice. Changes are proposals, checked against operator scope and committed only at successful turn settlement. Simple questions need no plan. Never repeatedly validate closed tasks or reopen them on restart.",
       parameters: { type: "object", properties: {
         action: { type: "string", enum: ["list", "show", "close", "reopen", "clarify", "propose-plan"] },
-        id: { type: "string" }, plan: { type: "array", maxItems: 48, items: { type: "object", properties: {
+        id: { type: "string" }, evidence: { type: "string", maxLength: 8000, description: "close in an automatic continuation: concrete verified outcome evidence; an independent check must confirm completion" }, plan: { type: "array", maxItems: 48, items: { type: "object", properties: {
           id: { type: "string" }, title: { type: "string" }, kind: { type: "string", enum: ["memory-research", "skill-research", "source-research", "internet-research", "work", "verification", "skill-check", "skill-change", "delivery"] },
           status: { type: "string", enum: ["open", "running", "waiting", "done", "omitted"] }, sourceId: { type: "string" }, outcome: { type: "string" },
         }, required: ["id", "title", "kind", "status", "sourceId"], additionalProperties: false } },
@@ -57,6 +58,20 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
         const task = visible.find(t => t.id === (args.id ?? input?.taskRef?.id));
         if (!task) throw Error("Exact stored task required");
         if (args.action === "show") return JSON.stringify(task);
+        // Operator decision 2026-12-08 ("Option 1"): a generated continuation may close an order only
+        // through an independent completion check of its evidence; reopen/clarify stay operator-only.
+        if (input && !["channel", "api"].includes(input.source) && args.action === "close" && closeByEvidence) {
+          const evidence = typeof args.evidence === "string" ? args.evidence.trim() : "";
+          if (!evidence || evidence.length > 8000) throw Error("Closing in an automatic continuation requires `evidence` (1-8000 characters) of the completed outcome");
+          const verdict = await closeByEvidence(ctx.sessionKey, { order: { id: task.id, generation: task.generation, revision: task.revision,
+            original: task.original, sources: task.sources, technical: task.technical, plan: task.plan }, evidence }, ctx.signal);
+          ctx.signal?.throwIfAborted();
+          if (verdict !== true) {
+            const reason = typeof verdict === "object" ? verdict.reason.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 300) : "";
+            throw Error(`Independent completion check did not confirm closure${reason ? `: ${reason}` : ""}. The order stays open.`);
+          }
+          return harness.agentEvidenceClose(ctx.sessionKey, task.id, task.revision, evidence);
+        }
         if (!input || !["channel", "api"].includes(input.source) && args.action !== "propose-plan") throw Error("Actual operator input required");
         if (args.action === "propose-plan" && (!input.taskRef || input.taskRef.id !== task.id ||
             input.taskRef.generation !== task.generation || !store.taskIsOpen(input.taskRef) || !Array.isArray(args.plan))) {

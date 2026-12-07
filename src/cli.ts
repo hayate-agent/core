@@ -11,6 +11,7 @@ import { StartupNotice, startupNoticeTarget } from "./startup-notice.js";
 import { McpManagement } from "./mcp-management.js";
 import { workingTreeEvidence } from "./repetition-budget.js";
 import { ToolGuardError } from "./tool-guard-error.js";
+import { guardExternalMcpTool } from "./external-mcp-tool-guard.js";
 import { improvementPlugin } from "./builtin-plugins/improvement-plugin.js";
 import { pluginOverlayReload } from "./plugin-overlay-reload.js";
 import { gatewayManagerPlugin } from "./builtin-plugins/gateway-manager-plugin.js";
@@ -95,7 +96,7 @@ import { SudoSessions, SudoStore, sudoSecretAccess } from "./sudo.js";
 import { ConfigOverlays, configOverlayPlugin, hostConfig } from "./config-overlays.js";
 import { Components } from "./components.js";
 import { taskLifecyclePlugin } from "./task-lifecycle-plugin.js";
-import { taskLifecycleAuthorizer } from "./task-lifecycle-review.js";
+import { taskLifecycleAuthorizer, taskEvidenceCloseAuthorizer } from "./task-lifecycle-review.js";
 import { taskPriorityPlugin } from "./task-priority-plugin.js";
 import { operatorPriorityIntent } from "./priority-intent.js";
 import { loopManagementPlugin } from "./loop-management-plugin.js";
@@ -484,6 +485,7 @@ async function main(argv: string[]): Promise<void> {
       return skillContextCache = compactSkillCatalog(skills, file);
     },
     toolGuard: async (key, tool, input) => {
+      guardExternalMcpTool(plugins.services, contextParent, key, tool);
       if (sudoSecretAccess(tool, input, sudoStore.protectedPaths)) throw new ToolGuardError("sudo_secret", "Sudo secret is not accessible to agent tools");
       if (tool === "plugin_review") await reloadRuntimeSettings();
       subagents.guardTool(key, tool);
@@ -504,7 +506,10 @@ async function main(argv: string[]): Promise<void> {
       await plugins.policies.beforeTool(cwdFor(key), tool, input);
     },
     // Swarm write confinement is re-checked after every awaited guard and approval.
-    finalToolGuard: (key, tool, input) => dispatchRuntime?.guardSwarmScope(key, tool, input),
+    finalToolGuard: (key, tool, input) => {
+      dispatchRuntime?.guardSwarmScope(key, tool, input);
+      guardExternalMcpTool(plugins.services, contextParent, key, tool);
+    },
     personaSections: async (cwd = config.cwd, worker = false) => {
       await protectedContent.verify();
       return personaSections(await loadPersona(config.persona, personality), { name: config.agent, workspace: cwd, worker });
@@ -902,7 +907,7 @@ async function main(argv: string[]): Promise<void> {
     const input = harness.sessions.get(key)?.current;
     return !!input && (input.source === "api" || input.source === "channel" &&
       isOperatorInput(input, admins));
-  }), taskPriorityPlugin(harness, async (key, taskId, priority, signal) => {
+  }, taskEvidenceCloseAuthorizer((prompt, check) => supervisorReviewer().review(prompt, undefined, "off", check))), taskPriorityPlugin(harness, async (key, taskId, priority, signal) => {
     const session = harness.sessions.get(key), input = session?.current;
     const task = (session?.tasks ?? (session?.task ? [session.task] : [])).find(task => task.id === taskId);
     if (!task || input?.source !== "channel" || !isOperatorInput(input, admins)) return false;

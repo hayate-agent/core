@@ -125,3 +125,43 @@ test("plan proposal passes through supervisor and distinguishes rejection from r
   await assert.rejects(tool.execute({ ...args, plan: [{ ...plan[1], sourceId: "foreign" }] }, { sessionKey: "session" }), /missing outcome\/source/);
   assert.equal(staged.length, 2);
 });
+
+test("automatic continuation closes an order only through the independent completion check (Option 1)", async () => {
+  const task = { id: "order", generation: 1, revision: 4, operatorStatus: "open", original: "Merge and deploy it", sources: [{ id: "source" }], technical: { state: "open" } };
+  const input = { source: "cron", text: "continue", taskRef: { id: "order", generation: 1 } };
+  const store = { sessionTaskIds: () => new Set(["order"]), tasks: () => [task], taskIsOpen: () => true, coreTask: () => task };
+  const closed: unknown[] = [];
+  const harness: any = { opts: { executionStore: store }, sessions: new Map([["session", { current: input }]]), taskPlanEvidence: () => ({}),
+    agentEvidenceClose: async (key: string, id: string, revision: number, evidence: string) => { closed.push([key, id, revision, evidence]); return `Closed ${id}`; },
+    operatorTaskDecision: async () => { throw Error("operator path must not be used"); } };
+  const seen: unknown[] = [];
+  let verdict: any = true;
+  let tool: any;
+  await taskLifecyclePlugin(harness, async () => true, () => false, async (_key, proposal) => { seen.push(proposal); return verdict; })
+    .activate({ registerCommand() {}, registerTool(value: unknown) { tool = value; } } as any);
+  // reopen/clarify stay operator-only
+  await assert.rejects(tool.execute({ action: "reopen", id: "order" }, { sessionKey: "session" }), /Actual operator input required/);
+  await assert.rejects(tool.execute({ action: "clarify", id: "order" }, { sessionKey: "session" }), /Actual operator input required/);
+  // close without evidence is refused before any check
+  await assert.rejects(tool.execute({ action: "close", id: "order" }, { sessionKey: "session" }), /requires `evidence`/);
+  assert.equal(seen.length, 0);
+  // not confirmed: stays open
+  verdict = { allowed: false, reason: "deploy not verified" };
+  await assert.rejects(tool.execute({ action: "close", id: "order", evidence: "PR merged" }, { sessionKey: "session" }), /did not confirm closure: deploy not verified/);
+  assert.equal(closed.length, 0);
+  // confirmed: host closes with the exact assessed revision
+  verdict = true;
+  assert.match(await tool.execute({ action: "close", id: "order", evidence: "PR #1 merged, release active" }, { sessionKey: "session" }), /Closed order/);
+  assert.deepEqual(closed, [["session", "order", 4, "PR #1 merged, release active"]]);
+  assert.equal((seen.at(-1) as any).order.original, "Merge and deploy it");
+});
+
+test("without a completion checker an automatic continuation still cannot close", async () => {
+  const task = { id: "order", generation: 1, revision: 1, operatorStatus: "open" };
+  const input = { source: "cron", text: "continue", taskRef: { id: "order", generation: 1 } };
+  const store = { sessionTaskIds: () => new Set(["order"]), tasks: () => [task], taskIsOpen: () => true, coreTask: () => task };
+  const harness: any = { opts: { executionStore: store }, sessions: new Map([["session", { current: input }]]), taskPlanEvidence: () => ({}) };
+  let tool: any;
+  await taskLifecyclePlugin(harness, async () => true).activate({ registerCommand() {}, registerTool(value: unknown) { tool = value; } } as any);
+  await assert.rejects(tool.execute({ action: "close", id: "order", evidence: "done" }, { sessionKey: "session" }), /Actual operator input required/);
+});

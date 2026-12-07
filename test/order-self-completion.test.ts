@@ -1415,3 +1415,27 @@ test("a conversation the operator deleted gets no reassessment and no closure qu
   assert.equal(s.outbox.filter(entry => entry.id.startsWith("evidence-stalled:")).length, 0, "no question in a deleted chat");
   assert.equal(store.coreTask(ref.id)!.operatorStatus, "open", "the order itself is untouched and restorable");
 });
+
+test("agent evidence closure (Option 1) closes a stalled order with one notice and fails closed on change", async t => {
+  const store = await storeFixture(t);
+  const h = new Harness({ runtime: new FakeRuntime(() => "unused"), executionStore: store, taskLifecycle: { enabled: true } });
+  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const ref = await store.enrollTask("mem:room1", "order", "Merge and deploy it", "order", "operator");
+  const other = await store.enrollTask("mem:room1", "other", "Second order", "other", "operator");
+  h.restoreSessions([{ key: "mem:room1", replyTo: ROOM, tasks: [
+    { id: "order", taskRef: ref, original: "Merge and deploy it", state: "blocked", termination: "productive_budget_exhausted", explicitBlocked: false, depth: 3,
+      recoveryEnrollment: "current", anchor: { id: "order", task: "Merge and deploy it", receivedAt: 1, replyTo: ROOM } }] }]);
+  const revision = store.coreTask(ref.id)!.revision;
+  await assert.rejects(h.agentEvidenceClose("mem:room1", ref.id, revision + 1, "merged"), /changed/, "stale revision never closes");
+  await assert.rejects(h.agentEvidenceClose("mem:room1", ref.id, revision, " "), /evidence required/i);
+  const result = await h.agentEvidenceClose("mem:room1", ref.id, revision, "PR merged, release active");
+  assert.match(result, /reopen/);
+  assert.equal(store.coreTask(ref.id)!.operatorStatus, "done");
+  assert.equal(store.coreTask(ref.id)!.receipts.at(-1)!.kind, "evidence-close");
+  const task = h["tasks"](h.sessions.get("mem:room1")!).find((item: { id: string }) => item.id === "order");
+  assert.equal(task.state, "completed");
+  await h.tick(); await h.drained();
+  assert.equal(channel.texts().filter(text => text.includes(ref.id)).length, 1, "exactly one closure notice");
+  await assert.rejects(h.agentEvidenceClose("mem:room1", ref.id, store.coreTask(ref.id)!.revision, "again"), /not open/);
+  assert.equal(store.coreTask(other.id)!.operatorStatus, "open", "other orders stay untouched");
+});
