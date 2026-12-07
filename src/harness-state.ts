@@ -120,6 +120,8 @@ export interface DurableTask {
   silentTurns?: number;
   /** Order generation for which the single evidence-stalled question was already issued (never repeated). */
   evidenceQuestion?: number;
+  /** Latest concrete acceptance gap the independent assessor named for a refused closure (shown in the question). */
+  evidenceMissing?: string;
   /** This stalled order carries the conversation's one unanswered question (others pause silently). */
   evidenceAsked?: true;
   /** Visible assessor questions issued for this order (bounded; one per operator round). */
