@@ -149,6 +149,14 @@ test("a literal-input channel (external clients) never runs commands, is never t
       await harness.drained();
       assert.equal((globalThis as any).testPluginReplies.at(-1).text, "echo: weiter", "a budget phrase is a literal turn too");
       assert.deepEqual(operatorInputs, [false, false]);
+      assert.equal(control.finalReplies, 1);
+      runtime.answer = () => 'NO_REPLY';
+      await deliver({ session: 'c1', target: 'silent', text: 'silent turn', id: 'silent' });
+      await harness.drained();
+      const silent = (globalThis as any).testPluginReplies.filter((event: any) => event.to.target === 'silent');
+      assert.equal(silent.length, 1);
+      assert.equal(silent[0].text, '');
+      assert.equal(silent[0].meta.finalReply, true);
       // Cancel: own running input, then foreign/unknown ids are refused.
       const session = () => runtime.sessions.get("plugin:clients:c1")!;
       session().hold();
