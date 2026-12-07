@@ -1360,3 +1360,58 @@ test("a closure notice names the order by its first line, cut at a word boundary
   assert.ok(/ist unbekannt \(Frage 2\)\. Von seinem …\./.test(notice.text), notice.text);
   assert.ok(!notice.text.includes("Checke das"), "only the first line");
 });
+
+test("closure question follows the order's language and names the assessor's concrete gap", async t => {
+  const store = await storeFixture(t);
+  const h = new Harness({ runtime: new FakeRuntime(() => "unused"), executionStore: store, taskLifecycle: { enabled: true } });
+  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const original = "Bitte plane den nächsten Sprint und übernehme sämtliche Tickets in den nächsten Sprint.";
+  const de = await store.enrollTask("mem:room1", "de", original, "de", "operator");
+  h.restoreSessions([{ key: "mem:room1", replyTo: ROOM, tasks: [{ id: "de", taskRef: de, original, state: "active", depth: 1,
+    recoveryEnrollment: "current", anchor: { id: "de", task: original, receivedAt: 1, replyTo: ROOM } }] }]);
+  const s = h.sessions.get("mem:room1")!; const task = h["tasks"](s)[0];
+  task.evidenceMissing = "Nachweis, dass alle Tickets im neuen Sprint liegen";
+  for (let i = 0; i < 3; i++) h["retainForReassessment"](task, s);
+  const question = s.outbox.find(entry => entry.id.startsWith("evidence-stalled:"))!;
+  assert.match(question.text, /^❓ Dieser Auftrag ist noch nicht abgeschlossen/, "German order, German question (no configured language)");
+  assert.match(question.text, /Es fehlt noch: Nachweis, dass alle Tickets im neuen Sprint liegen/);
+  assert.doesNotMatch(question.text, /looks done/);
+});
+
+test("an explicitly configured conversation language still wins over the order text", async t => {
+  const store = await storeFixture(t);
+  const h = new Harness({ runtime: new FakeRuntime(() => "unused"), executionStore: store, taskLifecycle: { enabled: true }, language: () => ({ default: "en" }) });
+  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const original = "Bitte schließe den Sprint und übernimm die Tickets.";
+  const ref = await store.enrollTask("mem:room1", "o", original, "o", "operator");
+  h.restoreSessions([{ key: "mem:room1", replyTo: ROOM, tasks: [{ id: "o", taskRef: ref, original, state: "active", depth: 1,
+    recoveryEnrollment: "current", anchor: { id: "o", task: original, receivedAt: 1, replyTo: ROOM } }] }]);
+  const s = h.sessions.get("mem:room1")!;
+  for (let i = 0; i < 3; i++) h["retainForReassessment"](h["tasks"](s)[0], s);
+  assert.match(s.outbox.find(entry => entry.id.startsWith("evidence-stalled:"))!.text, /^❓ This order looks done/);
+});
+
+class RetiringChannel extends MemoryChannel {
+  override readonly name = "pc" as any;
+  retired = new Set<string>();
+  conversationRetired(sessionKey: string) { return this.retired.has(sessionKey); }
+}
+
+test("a conversation the operator deleted gets no reassessment and no closure question", async t => {
+  const store = await storeFixture(t);
+  let assessed = 0;
+  const h = new Harness({ runtime: new FakeRuntime(() => "unused"), executionStore: store, taskLifecycle: { enabled: true },
+    completionCheck: async () => { assessed++; return { state: "continue", next: "more" }; } });
+  const channel = new RetiringChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const key = "plugin:pc:chat1", to = { channel: "pc", target: "chat1" };
+  const ref = await store.enrollTask(key, "o", "Order in a deleted chat", "o", "operator");
+  h.restoreSessions([{ key, replyTo: to, tasks: [{ id: "o", taskRef: ref, original: "Order in a deleted chat", state: "active", depth: 1,
+    recoveryEnrollment: "current", lastReply: "Done.", anchor: { id: "o", task: "Order in a deleted chat", receivedAt: 1, replyTo: to } }] }]);
+  channel.retired.add(key);
+  const s = h.sessions.get(key)!;
+  await h.tick(); await h.drained();
+  assert.equal(assessed, 0, "no assessor call for a deleted chat");
+  for (let i = 0; i < 3; i++) h["retainForReassessment"](h["tasks"](s)[0], s);
+  assert.equal(s.outbox.filter(entry => entry.id.startsWith("evidence-stalled:")).length, 0, "no question in a deleted chat");
+  assert.equal(store.coreTask(ref.id)!.operatorStatus, "open", "the order itself is untouched and restorable");
+});

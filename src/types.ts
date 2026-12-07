@@ -392,6 +392,9 @@ export interface Channel {
   readonly messaging?: ChannelMessaging;
   /** Adapter enforces the shared conversation-policy contract before admitting input. */
   readonly conversationPolicy?: 1;
+  /** The operator deleted this conversation in the adapter (restorable): the host starts no reassessment,
+   * continuation or question for it. Synchronous, cheap and side-effect free. */
+  conversationRetired?(sessionKey: string): boolean;
   /** Resolved global/per-gateway policy, applied before start. */
   configureGateway?(settings: import("./gateway-settings.js").GatewaySettings): void;
   /** Inputs are always literal turns: never slash commands or budget phrases. For external
