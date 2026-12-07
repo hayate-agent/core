@@ -1835,6 +1835,50 @@ export class Harness {
     return "closed";
   }
 
+  /** Operator decision 2026-12-08 ("Option 1"): in a generated continuation the agent may close an
+   * order whose completion an INDEPENDENT check confirmed (see taskLifecycleAuthorizer). The host
+   * commits it as an evidence closure and sends exactly one notice; `/orders reopen <id>` stays the
+   * operator's veto. Fails closed on a changed revision, open todos, live child work or newer
+   * operator input of any conversation bound to the order. Never reopens or clarifies. */
+  async agentEvidenceClose(key: string, id: string, revision: number, evidence: string): Promise<string> {
+    const store = this.opts.executionStore;
+    if (!this.opts.taskLifecycle?.enabled || !store) throw Error("Task lifecycle store required");
+    if (/^(dispatch|subagent):/.test(key) || key.startsWith("cron:")) throw Error("Task lifecycle is parent-owned");
+    const text = evidence.trim();
+    if (!text || text.length > 8000) throw Error("Completion evidence required (1-8000 characters)");
+    const order = store.coreTask(id);
+    if (!order || order.operatorStatus !== "open") throw Error("Order is not open");
+    if (order.scheduled) throw Error("Scheduled orders are not closed by evidence");
+    if (order.revision !== revision) throw Error("Task or input changed during authorization");
+    if (order.plan?.some(todo => !["done", "omitted"].includes(todo.status))) throw Error("Order has open plan todos; settle them before closing");
+    const ref = { id: order.id, generation: order.generation };
+    const bound: Array<{ s: SessionState; task: DurableTask }> = [];
+    for (const s of this.sessions.values()) for (const task of this.tasks(s))
+      if (task.taskRef?.id === ref.id && task.taskRef.generation === ref.generation) bound.push({ s, task });
+    const busy = (executions: readonly import("./execution.js").Execution[]) => bound.some(({ s, task }) =>
+      this.pendingOperatorInput(s, task) || !!this.opts.pendingNativeSubagent?.(s.key, task.id) ||
+      executions.some(child => child.parent === s.key && ["ready", "running"].includes(child.status) && this.mayDependOn(child, task.id, task)));
+    if (busy(store.list())) throw Error("Order still has live work or newer operator input; not closed");
+    const sessionKeys = new Set(bound.map(({ s }) => s.key));
+    if ([...sessionKeys].some(k => this.closingOrders.has(k) || this.operatorIngress.has(k))) throw Error("Concurrent closure or operator input; retry later");
+    const eventId = `evidence-close:n:agent:${randomUUID()}`;
+    const closed = await store.closeTaskByEvidence(ref, revision, eventId, text, view => !busy(view.executions));
+    if (!closed) throw Error("Order changed or still has live work; not closed");
+    this.log(`order ${ref.id}: closed by agent after independent completion check`);
+    if (bound.length) bound.forEach(({ s, task }, index) => this.settleEvidenceClosure(s, task, index === 0));
+    else {
+      const s = this.state(key); const to = s.replyTo ?? this.home;
+      const noticeId = `evidence-close:${ref.id}:${ref.generation}`;
+      if (to && !s.outbox.some(entry => entry.id === noticeId)) {
+        const locale = resolveLanguage(this.opts.language?.() ?? {}, { kind: "conversation", sessionKey: key, language: inferTextLanguage(order.original) });
+        s.outbox.push({ ...this.outbox.create(key, to, message(locale, "task.evidenceClosed", { original: noticeTitle(order.original), id: ref.id })), id: noticeId });
+        s.unsaved = true;
+      }
+    }
+    await this.onStateChange?.();
+    return `Closed ${ref.id} after independent completion check; the operator was notified and can veto with /orders reopen ${ref.id}.`;
+  }
+
   /** Session-side effects of a durable evidence closure; idempotent (fixed outbox id). Also
    * replayed when the store shows an evidence closure the session checkpoint missed. */
   private settleEvidenceClosure(s: SessionState, task: DurableTask, notify: boolean): void {

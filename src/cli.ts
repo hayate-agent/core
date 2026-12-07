@@ -95,7 +95,7 @@ import { SudoSessions, SudoStore, sudoSecretAccess } from "./sudo.js";
 import { ConfigOverlays, configOverlayPlugin, hostConfig } from "./config-overlays.js";
 import { Components } from "./components.js";
 import { taskLifecyclePlugin } from "./task-lifecycle-plugin.js";
-import { taskLifecycleAuthorizer } from "./task-lifecycle-review.js";
+import { taskLifecycleAuthorizer, taskEvidenceCloseAuthorizer } from "./task-lifecycle-review.js";
 import { taskPriorityPlugin } from "./task-priority-plugin.js";
 import { operatorPriorityIntent } from "./priority-intent.js";
 import { loopManagementPlugin } from "./loop-management-plugin.js";
@@ -902,7 +902,7 @@ async function main(argv: string[]): Promise<void> {
     const input = harness.sessions.get(key)?.current;
     return !!input && (input.source === "api" || input.source === "channel" &&
       isOperatorInput(input, admins));
-  }), taskPriorityPlugin(harness, async (key, taskId, priority, signal) => {
+  }, taskEvidenceCloseAuthorizer((prompt, check) => supervisorReviewer().review(prompt, undefined, "off", check))), taskPriorityPlugin(harness, async (key, taskId, priority, signal) => {
     const session = harness.sessions.get(key), input = session?.current;
     const task = (session?.tasks ?? (session?.task ? [session.task] : [])).find(task => task.id === taskId);
     if (!task || input?.source !== "channel" || !isOperatorInput(input, admins)) return false;
