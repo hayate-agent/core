@@ -11,6 +11,7 @@ import { StartupNotice, startupNoticeTarget } from "./startup-notice.js";
 import { McpManagement } from "./mcp-management.js";
 import { workingTreeEvidence } from "./repetition-budget.js";
 import { ToolGuardError } from "./tool-guard-error.js";
+import { guardExternalMcpTool } from "./external-mcp-tool-guard.js";
 import { improvementPlugin } from "./builtin-plugins/improvement-plugin.js";
 import { pluginOverlayReload } from "./plugin-overlay-reload.js";
 import { gatewayManagerPlugin } from "./builtin-plugins/gateway-manager-plugin.js";
@@ -484,6 +485,7 @@ async function main(argv: string[]): Promise<void> {
       return skillContextCache = compactSkillCatalog(skills, file);
     },
     toolGuard: async (key, tool, input) => {
+      guardExternalMcpTool(plugins.services, contextParent, key, tool);
       if (sudoSecretAccess(tool, input, sudoStore.protectedPaths)) throw new ToolGuardError("sudo_secret", "Sudo secret is not accessible to agent tools");
       if (tool === "plugin_review") await reloadRuntimeSettings();
       subagents.guardTool(key, tool);
@@ -504,7 +506,10 @@ async function main(argv: string[]): Promise<void> {
       await plugins.policies.beforeTool(cwdFor(key), tool, input);
     },
     // Swarm write confinement is re-checked after every awaited guard and approval.
-    finalToolGuard: (key, tool, input) => dispatchRuntime?.guardSwarmScope(key, tool, input),
+    finalToolGuard: (key, tool, input) => {
+      dispatchRuntime?.guardSwarmScope(key, tool, input);
+      guardExternalMcpTool(plugins.services, contextParent, key, tool);
+    },
     personaSections: async (cwd = config.cwd, worker = false) => {
       await protectedContent.verify();
       return personaSections(await loadPersona(config.persona, personality), { name: config.agent, workspace: cwd, worker });
