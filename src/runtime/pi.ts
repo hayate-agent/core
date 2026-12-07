@@ -1,3 +1,4 @@
+import { reserveHistoryDirectory, type HistoryOperator } from "../history-ownership.js";
 import { mcpLanguageInstructions, type LanguagePolicy } from "../language.js";
 import { retainedSessionFile } from "./retained-session-file.js";
 import { isModelRefusal, ModelRefusalError } from "../model-refusal.js";
@@ -121,6 +122,8 @@ export interface PiRuntimeOptions {
   executionContext?: (sessionKey: string) => { cwd: string; directories: string[] } | Promise<{ cwd: string; directories: string[] }>;
   /** Per-agent session store, one subdirectory per session key. */
   sessionsDir: string;
+  /** Trusted installation assertion for this agent's single-operator store. */
+  historyOperator?: HistoryOperator;
   model?: string;
   thinking?: string;
   modelDefaults?: () => { revision: number; model?: string; thinking?: string };
@@ -1187,7 +1190,7 @@ export class PiRuntime implements AgentRuntime {
         if (record.key !== key || record.format !== "pi-session-v1") throw Error("Worker preparation provider identity mismatch");
         return;
       }
-      const directory = path.join(this.opts.sessionsDir, safeKey(key)); await mkdir(directory, { recursive: true });
+      const directory = await reserveHistoryDirectory(this.opts.sessionsDir, key, this.opts.historyOperator);
       const retained = await retainedSessionFile(directory, cwd);
       if (!retained && (await readdir(directory)).some(name => name.endsWith(".jsonl"))) throw Error("Worker admission history exists but cannot be validated");
       if (retained) return;
@@ -1275,31 +1278,7 @@ export class PiRuntime implements AgentRuntime {
     const models = await this.modelRuntime();
     const openedModelRevision = this.modelRevision;
     const dir = path.join(sessionsDir, safeKey(sessionKey));
-    if (!options.ephemeral) {
-      await mkdir(dir, { recursive: true });
-      // Only a newly empty directory can acquire query ownership automatically.
-      // Legacy lossy safeKey directories cannot prove their original owner.
-      const ownerFile = path.join(dir, ".hayate-history-owner.json");
-      if (!(await readdir(dir)).length) {
-        // Publish the ownership reservation inode itself with O_EXCL, not via
-        // a temporary file + rename: concurrent opens must see either the
-        // reservation or an empty directory, never a misleading legacy store.
-        try {
-          const owner = await open(ownerFile, "wx", 0o600);
-          try { await owner.writeFile(JSON.stringify({ version: 1, key: sessionKey })); await owner.sync(); }
-          finally { await owner.close(); }
-        } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-      }
-      // A marker must constrain WRITERS as well as query readers. Otherwise a
-      // second lossy-key alias could append foreign sessions beneath its owner.
-      try {
-        const owner = JSON.parse(await readFile(ownerFile, "utf8"));
-        if (owner?.version !== 1 || owner.key !== sessionKey) throw Error("Native session directory belongs to another conversation");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        // Unmarked legacy stores are resumable but not assigned new query rights.
-      }
-    }
+    if (!options.ephemeral) await reserveHistoryDirectory(sessionsDir, sessionKey, this.opts.historyOperator);
     let provider = options.ephemeral ? undefined : this.opts.sessionProvider?.();
     if (!options.ephemeral && !provider && await this.opts.legacySessionProvider?.active(sessionKey)) provider = this.opts.legacySessionProvider;
     const lease = provider?.retain?.();

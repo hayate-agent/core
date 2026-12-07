@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises";
 import { agentHome, configurationFile } from "./product-paths.js";
 import { validateConfigOverlayPolicy } from "./config-overlays.js";
 import { validateComponentPolicy } from "./components.js";
+import { validateSingleOperatorHistory, type SingleOperatorHistory } from "./history-ownership.js";
 import path from "node:path";
 import { parse } from "yaml";
 import { validateGatewayConfig, type GatewayConfig } from "./gateway-settings.js";
@@ -85,6 +86,8 @@ export interface HarnessConfig {
   hashtag?: HashtagConfig;
   dispatcher?: Partial<import("./dispatcher-config.js").DispatcherConfig>;
   sessions?: { provider: string; options?: unknown };
+  /** Installation-owned assertion; never inferred from cwd, prose or tool input. */
+  singleOperatorHistory?: SingleOperatorHistory;
   compaction?: { strategy: string };
   contextMaintenance?: Partial<import("./context-maintenance.js").ContextPolicy>;
   toolResultPruning?: Partial<import("./tool-result-pruning.js").PruningPolicy>;
@@ -188,6 +191,7 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
   if (overrides.mcp !== undefined && (overrides.mcp === null || typeof overrides.mcp !== "object" || typeof overrides.mcp.enabled !== "boolean")) {
     throw new Error("mcp.enabled must be a boolean");
   }
+  validateSingleOperatorHistory(overrides.singleOperatorHistory);
   if (overrides.sessions !== undefined && (!overrides.sessions || typeof overrides.sessions.provider !== "string" || !/^[a-z][a-z0-9_-]*$/.test(overrides.sessions.provider))) throw new Error("Invalid sessions.provider");
   if (overrides.compaction !== undefined && (!overrides.compaction || typeof overrides.compaction.strategy !== "string" || !/^[a-z][a-z0-9_-]*$/.test(overrides.compaction.strategy))) throw new Error("Invalid compaction.strategy");
   const loop = { tickMs: 15_000, busyMode: "queue" as const, drainSeconds: 60, ...overrides.loop };
@@ -255,6 +259,7 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
     hashtag: overrides.hashtag,
     dispatcher: dispatcherConfig(overrides.dispatcher),
     sessions: overrides.sessions ?? { provider: "native" },
+    singleOperatorHistory: overrides.singleOperatorHistory,
     compaction: overrides.compaction ?? { strategy: "native" },
     contextMaintenance: contextPolicy(overrides.contextMaintenance),
     toolResultPruning: pruningPolicy(overrides.toolResultPruning),
