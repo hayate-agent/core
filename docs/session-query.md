@@ -71,7 +71,9 @@ No match in partial coverage never proves that an event did not occur.
 The host supplies the conversation key. Model input contains no source paths,
 principals, workspace selectors or SQL connection strings.
 
-- Ordinary channels see only their own proven conversation history.
+- Without an explicit operator policy, ordinary channels see only their own
+  proven conversation history. This compatibility fallback is NOT the desired
+  cross-conversation operator scope.
 - Validated local conversation catalog slots can search earlier local slots in
   the exact same workspace. Matching cwd in arbitrary transcript text does NOT
   grant access. Different remote users sharing cwd do not share history.
@@ -86,8 +88,46 @@ principals, workspace selectors or SQL connection strings.
 - External providers are read through their list/load contract with conversation
   and `pi-session-v1` checks; no backend file discovery. A configured provider is
   authoritative for the request; unimported native legacy sessions are not merged.
-- Children do not gain parent scope by key similarity. They can query their own
-  proven history; no implicit parent/child sharing is added in this version.
+- Children do not gain parent scope by key similarity. Without an explicit
+  operator policy they query only their own proven history. Native worker
+  preparation reserves ownership before writing its first JSONL, just like open.
+
+### Confirmed single-operator installations
+
+For an installation the operator has explicitly confirmed is single-operator,
+startup configuration supports:
+
+```yaml
+singleOperatorHistory:
+  operator: karsten
+  migrateLegacy: true
+```
+
+This is an installation assertion, not a model argument or inferred username.
+It must NOT be enabled generically for Hermes or for an unverified multi-user
+installation. Pi is usually single-operator; Hermes is generally not.
+
+The runtime stores `.hayate-history-operator.json` with agent, operator, directory,
+recording time and evidence basis before writing a newly created native store,
+including worker preparation. `migrateLegacy: true` explicitly adopts the existing
+native directories of this confirmed single-operator installation, without
+rewriting transcripts or guessing original conversation keys from lossy filenames.
+Conflicting identities are never overwritten and prevent startup until reconciled.
+The migration is idempotent and can be disabled afterwards; provenance persists.
+
+Queries then report `scope: agent-operator` and read matching directories within
+this agent home, independently of conversation/workspace. Unknown, other-agent,
+other-operator and symlink stores are excluded, with coverage reasons. Removing a
+marker revokes discovery on subsequent calls. The installation policy must remain
+set for writers/readers; removing it while marked stores exist produces an explicit
+writer identity conflict rather than silently dropping the operator boundary.
+
+This implementation slice covers native Hayate storage. External providers do not
+currently expose an operator catalog: with this policy they fail closed with
+`provider_operator_catalog_unavailable`, not a claim of agentwide coverage. Native
+Pi extension integration and Hermes multi-operator plugins/provenance/delegation
+remain separate unfinished acceptance requirements; this configuration is not
+proof of their implementation or of a productive fleet rollout.
 
 Each invocation reads sources afresh; deleted sources cannot persist in an index
 cache. A source may change after the snapshot is read: this is snapshot evidence,
@@ -98,8 +138,9 @@ by the host tool catalog. No network request or embedding endpoint is used.
 
 - 8 MiB per source file, 16 MiB aggregate input/normalized snapshot budget;
   at most 5000 message events, 20k source entries, bounded source/catalog scans.
-- 100 workspace conversations maximum per snapshot; external provider lists cap
-  at 100 histories per conversation. Bounds/omissions appear in coverage.
+- 100 workspace conversations or 1000 matching operator directories maximum per
+  snapshot; 2000 candidate sessions; external provider lists cap at 100 histories
+  per conversation. Bounds/omissions appear in coverage.
 - One active query per plugin instance, no unbounded request queue.
 - Python SQLite heap cap 64 MiB; Linux process address-space cap 384 MiB;
   process CPU limit 4s, parent subprocess deadline 5s, overall cooperative signal
