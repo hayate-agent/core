@@ -173,6 +173,8 @@ export interface SessionState {
   tasks?: DurableTask[];
   /** Historical generated inbox entries retained by the upgrade boundary, never pumped. */
   heldRecoveryInputs?: Inbound[];
+  /** Delivery IDs known to have been rejected before native delivery. */
+  rejectedNativeInputs?: Record<string, string>;
   completionRecent?: NonNullable<Inbound["completionContext"]>["recent"];
   statusDelivered?: Record<string, string>;
   /** Most recent main-turn silence observation; not a failure or a stop. */

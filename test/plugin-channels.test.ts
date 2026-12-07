@@ -24,6 +24,23 @@ const transport = `api.registerChannel({name:'remote',
   async stop(){globalThis.testPluginStopped=true}
 });`;
 
+test("plugin channel preserves explicit delivery modes and rejects invalid ones", async () => {
+  await fixture(transport, async (host) => {
+    const inputs: any[] = [];
+    await host.channels.get("remote")!.start(async input => { inputs.push(input); }, undefined as any);
+    const deliver = (globalThis as any).testPluginDeliver;
+    for (const deliveryMode of ["steer", "followUp", "idle"]) {
+      await deliver({ session: "chat", target: "chat", text: "/literal", deliveryMode });
+      assert.equal(inputs.at(-1).deliveryMode, deliveryMode);
+      assert.equal(inputs.at(-1).text, "/literal");
+    }
+    await deliver({ session: "chat", target: "chat", text: "default" });
+    assert.equal(inputs.at(-1).deliveryMode, undefined);
+    await assert.rejects(deliver({ session: "chat", target: "chat", text: "bad", deliveryMode: "other" }), /Invalid delivery mode/);
+    assert.equal(inputs.length, 4);
+  });
+});
+
 test("plugin channel routes through Harness, namespaces inputs and preserves admin checks", async () => {
   (globalThis as any).testPluginReplies = [];
   const harness = new Harness({ runtime: new FakeRuntime(), tickMs: 60000, log: () => {} });

@@ -959,6 +959,24 @@ export class ExecutionStore {
       validateTaskBook(book); return ref;
     });
   }
+  /** Append authentic steering to an existing order atomically, retaining ingress ordering
+   * and the same replay/conflict checks as an explicit operator clarification. */
+  clarifyTaskFromSteering(ref: TaskRef, eventId: string, text: string, reservedSeq?: number): Promise<TaskRef> {
+    return this.mutate(async draft => {
+      if (!draft.taskBook) throw Error("Task book unavailable");
+      const order = draft.taskBook.tasks.find(t => t.id === ref.id);
+      if (!order) throw Error("Task not found");
+      const archived = await this.archivedTaskReceipt(order.id, eventId);
+      if (archived) {
+        if (archived.digest !== taskDigest([ref.id, "clarify", text])) throw Error("Archived operator receipt identity conflict");
+        return { id: ref.id, generation: archived.generation };
+      }
+      await this.archiveTaskReceipts(order);
+      const result = operatorTransition(draft.taskBook, ref, order.revision, eventId, "clarify", text, this.now(), reservedSeq);
+      validateTaskBook(draft.taskBook);
+      return result;
+    });
+  }
   decideTask(ref: TaskRef, revision: number, eventId: string, action: "close" | "reopen" | "clarify", text: string, supersedes?: TaskRef, reservedSeq?: number): Promise<TaskRef> {
     return this.mutate(async draft => {
       if (!draft.taskBook) throw Error("Task book unavailable");

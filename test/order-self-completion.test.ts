@@ -537,14 +537,44 @@ test("a steered follow-up whose ledger write fails is not steered but runs as it
   await entered.promise;
   const session = h.sessions.get("mem:room1")!.session!; const steer = session.steer.bind(session);
   session.steer = async (text: string) => { steers++; return steer(text); };
-  const enroll = store.enrollTask.bind(store); let failOnce = true;
-  store.enrollTask = async (...args: Parameters<typeof store.enrollTask>) => { if (failOnce) { failOnce = false; throw Error("disk full"); } return enroll(...args); };
+  const clarify = store.clarifyTaskFromSteering.bind(store); let failOnce = true;
+  store.clarifyTaskFromSteering = async (...args: Parameters<typeof store.clarifyTaskFromSteering>) => { if (failOnce) { failOnce = false; throw Error("disk full"); } return clarify(...args); };
   await h.submit({ ...msg("Also move the bugs."), id: "steer-2" });
   assert.equal(steers, 0, "unledgered operator input never reaches the running turn");
   release.resolve(); await h.drained();
   assert.ok(seen.some(text => text.includes("Also move the bugs.")), "it ran as its own turn");
   assert.ok(store.tasks().some(task => task.sources.some(src => src.text === "Also move the bugs.")), "and was ledgered then");
 });
+
+for (const mode of ["steer", "followUp"] as const) for (const failure of ["clarify", "enroll"] as const) {
+  test(`explicit ${mode} is held when ${failure} ledger write fails`, async t => {
+    const store = await storeFixture(t);
+    const release = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
+    const seen: string[] = [];
+    const runtime = new FakeRuntime(async text => { seen.push(text); if (text.includes("Carry over")) { entered.resolve(); await release.promise; } return "ok"; });
+    const h = new Harness({ runtime, executionStore: store, taskLifecycle: { enabled: true }, busyMode: "steer", completionCheck: async () => ({ state: "waiting", reason: "x" }) });
+    h.addChannel(new MemoryChannel()); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+    void h.submit({ ...msg("Carry over all To Do tickets"), id: "op" });
+    await entered.promise;
+    const session = h.sessions.get("mem:room1")!.session!;
+    let deliveries = 0;
+    session.steer = async () => { deliveries++; };
+    session.followUp = async () => { deliveries++; };
+    if (failure === "clarify") store.clarifyTaskFromSteering = async () => { throw Error("disk full"); };
+    else {
+      store.taskIsOpen = () => false;
+      store.enrollTask = async () => { throw Error("disk full"); };
+    }
+    await h.submit({ ...msg("Also move the bugs."), id: `explicit-${mode}-${failure}`, deliveryMode: mode });
+    const state = h.sessions.get("mem:room1")!;
+    assert.equal(deliveries, 0);
+    assert.equal(state.heldRecoveryInputs?.[0]?.deliveryMode, mode);
+    assert.equal(state.queue.length, 0);
+    release.resolve(); await h.drained();
+    assert.equal(seen.some(text => text.includes("Also move the bugs.")), false);
+    assert.equal(h.snapshotSessions().find(s => s.key === "mem:room1")?.heldRecoveryInputs?.[0]?.deliveryMode, mode);
+  });
+}
 
 test("a turn that settles during the steered ledger write gets the follow-up as its own next turn", async t => {
   const store = await storeFixture(t);
@@ -557,9 +587,9 @@ test("a turn that settles during the steered ledger write gets the follow-up as 
   await entered.promise;
   const session = h.sessions.get("mem:room1")!.session!; const steer = session.steer.bind(session);
   session.steer = async (text: string) => { steers++; return steer(text); };
-  const enroll = store.enrollTask.bind(store);
-  store.enrollTask = async (...args: Parameters<typeof store.enrollTask>) => {
-    const ref = await enroll(...args);
+  const clarify = store.clarifyTaskFromSteering.bind(store);
+  store.clarifyTaskFromSteering = async (...args: Parameters<typeof store.clarifyTaskFromSteering>) => {
+    const ref = await clarify(...args);
     if (args[2] === "Also move the bugs.") { release.resolve(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 300))]); }
     return ref;
   };
@@ -578,9 +608,9 @@ test("a stop during the steered ledger write discards the follow-up instead of r
   const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
   void h.submit({ ...msg("Carry over all To Do tickets"), id: "op" });
   await entered.promise;
-  const enroll = store.enrollTask.bind(store);
-  store.enrollTask = async (...args: Parameters<typeof store.enrollTask>) => {
-    const ref = await enroll(...args);
+  const clarify = store.clarifyTaskFromSteering.bind(store);
+  store.clarifyTaskFromSteering = async (...args: Parameters<typeof store.clarifyTaskFromSteering>) => {
+    const ref = await clarify(...args);
     if (args[2] === "Also move the bugs.") { const stopping = h.stopConversation("mem:room1"); release.resolve(); await stopping.catch(() => {}); }
     return ref;
   };
@@ -676,9 +706,9 @@ test("a checkpoint taken during the steered ledger write (turn settling) still p
   await entered.promise;
   const sessions = () => [...h.sessions.values()];
   let snapshotDuringWrite: string[] = [];
-  const enroll = store.enrollTask.bind(store);
-  store.enrollTask = async (...args: Parameters<typeof store.enrollTask>) => {
-    const ref = await enroll(...args);
+  const clarify = store.clarifyTaskFromSteering.bind(store);
+  store.clarifyTaskFromSteering = async (...args: Parameters<typeof store.clarifyTaskFromSteering>) => {
+    const ref = await clarify(...args);
     if (args[2] === "Also move the bugs.") {
       release.resolve(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 300))]);
       // What a crash right now would recover from: the durable inbox snapshot.
