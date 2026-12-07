@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { open, opendir, realpath } from "node:fs/promises";
 import path from "node:path";
 import type { SessionProvider } from "./sessions.js";
+import { historyDirectoryKey, matchesHistoryOperator, type HistoryOperator } from "./history-ownership.js";
 
 export interface HistorySession { session_id: string; title: string; updated_at: string; source_revision: string }
 export interface HistoryEvent {
@@ -12,7 +13,7 @@ export interface HistoryEvent {
 export interface HistoryToolCall { session_id: string; event_id: string; call_id: string; tool_name: string; arguments: string }
 export interface HistoryToolResult { session_id: string; event_id: string; call_id: string; tool_name: string; is_error: number | null; text: string }
 export interface HistorySnapshot {
-  version: 1; scope: "conversation" | "local-workspace"; sessions: HistorySession[];
+  version: 1; scope: "conversation" | "local-workspace" | "agent-operator"; sessions: HistorySession[];
   events: HistoryEvent[]; tool_calls: HistoryToolCall[]; tool_results: HistoryToolResult[];
   coverage: { complete: boolean; reasons: string[]; sessionOffset: number; nextSessionOffset?: number; indexedAt: string };
 }
@@ -27,9 +28,10 @@ const MAX_FILE = 8 * 1024 * 1024, MAX_INPUT = 16 * 1024 * 1024, MAX_EVENTS = 500
  * Each request is a bounded fresh snapshot, not an eventually consistent cache.
  */
 export class LocalSessionHistory implements SessionHistorySource {
-  constructor(private readonly home: string, private readonly provider: () => SessionProvider | undefined = () => undefined) {}
+  constructor(private readonly home: string, private readonly provider: () => SessionProvider | undefined = () => undefined,
+    private readonly operator?: HistoryOperator) {}
 
-  private async names(parts: string[], pattern: RegExp, limit: number, reasons: Set<string>): Promise<string[]> {
+  private async names(parts: string[], pattern: RegExp, limit: number, reasons: Set<string>, directories = false): Promise<string[]> {
     const dir = path.join(this.home, ...parts);
     try {
       const root = await realpath(this.home);
@@ -40,7 +42,7 @@ export class LocalSessionHistory implements SessionHistorySource {
         for await (const entry of handle) {
           if (++inspected > 10000) { reasons.add("directory_scan_limit"); break; }
           if (!pattern.test(entry.name)) continue;
-          if (!entry.isFile() || entry.isSymbolicLink()) { reasons.add("unsafe_source"); continue; }
+          if (!(directories ? entry.isDirectory() : entry.isFile()) || entry.isSymbolicLink()) { reasons.add("unsafe_source"); continue; }
           names.push(entry.name);
           if (names.length > limit) {
             reasons.add("source_catalog_limit");
@@ -86,7 +88,7 @@ export class LocalSessionHistory implements SessionHistorySource {
     // Only host-generated local conversation slots have this exact form. Validate
     // against authoritative private catalog metadata, not transcript cwd claims.
     const local = /^(local-[a-f0-9]{24}-)([a-f0-9-]{36})$/.exec(key);
-    if (local) {
+    if (local && !this.operator) {
       const names = await this.names(["local-sessions"], /^local-[a-f0-9]{24}-[a-f0-9-]{36}\.json$/, 1000, reasons);
       const rows: Array<{ key: string; workspace: string; id: string }> = [];
       for (const name of names.filter(n => n.startsWith(local[1]!))) {
@@ -102,15 +104,39 @@ export class LocalSessionHistory implements SessionHistorySource {
       if (owner) { keys = rows.filter(row => row.workspace === owner.workspace).map(row => row.key); scope = "local-workspace"; }
       else reasons.add("local_catalog_unavailable");
     }
+    const provider = this.provider();
+    if (this.operator && !provider) {
+      // Identity is installation-supplied, not chosen by the model. Only explicit
+      // per-directory provenance grants own-agent cross-conversation access.
+      keys = []; scope = "agent-operator";
+      try {
+        const currentDirectory = historyDirectoryKey(key);
+        const current = JSON.parse(await this.read(["sessions", currentDirectory, ".hayate-history-operator.json"], 4096));
+        if (!matchesHistoryOperator(current, this.operator, currentDirectory)) throw Error("Current operator not proven");
+        const directories = await this.names(["sessions"], /^[a-zA-Z0-9._-]{1,120}$/, 1000, reasons, true);
+        for (const directory of directories) {
+          signal?.throwIfAborted();
+          try {
+            const identity = JSON.parse(await this.read(["sessions", directory, ".hayate-history-operator.json"], 4096));
+            if (matchesHistoryOperator(identity, this.operator, directory)) keys.push(directory);
+            else reasons.add("other_operator_excluded");
+          } catch { reasons.add("operator_identity_unproven"); }
+        }
+      } catch { reasons.add("operator_identity_unproven"); }
+    } else if (this.operator && provider) {
+      // A provider with only conversation list/load cannot attest operator scope.
+      // Do not quietly fall back to a potentially foreign conversation here.
+      keys = []; scope = "agent-operator"; reasons.add("provider_operator_catalog_unavailable");
+    }
     const snapshot: HistorySnapshot = { version: 1, scope, sessions: [], events: [], tool_calls: [], tool_results: [],
       coverage: { complete: false, reasons: [], sessionOffset: offset, indexedAt: new Date().toISOString() } };
     let inputBytes = 0;
     const candidates: Array<{ key: string; name?: string; id?: string }> = [];
-    const provider = this.provider();
     const claimedNativeKeys = new Map<string, string>();
     // Unlike native JSONL, provider internals must never be guessed from files.
-    if (keys.length > 100) reasons.add("conversation_catalog_limit");
-    for (const conversation of keys.slice(0, 100)) {
+    const conversationLimit = scope === "agent-operator" ? 1000 : 100;
+    if (keys.length > conversationLimit) reasons.add("conversation_catalog_limit");
+    for (const conversation of keys.slice(0, conversationLimit)) {
       signal?.throwIfAborted();
       if (provider) {
         try {
@@ -121,13 +147,23 @@ export class LocalSessionHistory implements SessionHistorySource {
       } else {
         // safeKey is legacy lossy encoding. Restrict ambiguous keys instead of
         // allowing collisions/traversal to expose another conversation's files.
-        if (!(scope === "local-workspace" && /^local-[a-f0-9]{24}-[a-f0-9-]{36}$/.test(conversation))) {
+        if (scope !== "agent-operator" && !(scope === "local-workspace" && /^local-[a-f0-9]{24}-[a-f0-9-]{36}$/.test(conversation))) {
           try {
             const owner = JSON.parse(await this.read(["sessions", safeKey(conversation), ".hayate-history-owner.json"], 4096));
             if (owner.version !== 1 || owner.key !== conversation) throw Error("Wrong history owner");
           } catch { reasons.add("native_owner_not_proven"); continue; }
         }
         const directoryKey = safeKey(conversation);
+        // A persisted operator boundary also constrains compatibility readers:
+        // removing startup policy must never restore conversation-only access.
+        try {
+          const identity = JSON.parse(await this.read(["sessions", directoryKey, ".hayate-history-operator.json"], 4096));
+          if (!this.operator || !matchesHistoryOperator(identity, this.operator, directoryKey)) throw Error("Operator changed");
+        } catch (error) {
+          if (scope === "agent-operator" || (error as NodeJS.ErrnoException).code !== "ENOENT") {
+            reasons.add("operator_identity_unproven"); continue;
+          }
+        }
         if (directoryKey === "." || directoryKey === "..") { reasons.add("unsafe_conversation_key"); continue; }
         if (claimedNativeKeys.has(directoryKey) && claimedNativeKeys.get(directoryKey) !== conversation) { reasons.add("ambiguous_native_conversation_key"); continue; }
         claimedNativeKeys.set(directoryKey, conversation);
