@@ -122,6 +122,8 @@ export function losslessMandate(text: string, minimum = 160): string {
 export function hostTimeContext(input: Inbound, authorization: CompletionAuthorization, clock: number): string {
   const zone = authorization.timezone;
   if (!zone) return "";
+  const operatorSentAt = input.completionAnchor?.operatorSentAt;
+  if (typeof operatorSentAt !== "number" || !Number.isSafeInteger(operatorSentAt) || operatorSentAt <= 0) return "";
   let formatter: Intl.DateTimeFormat | undefined;
   const local = (ms: unknown) => {
     if (typeof ms !== "number" || !Number.isSafeInteger(ms) || ms <= 0) return undefined;
