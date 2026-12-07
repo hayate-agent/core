@@ -21,7 +21,15 @@ export function guardResultOrchestration(harness: Harness, key: string, tool: st
   // the limit. Do not misreport exhausted productive budget as revoked authority.
   const session = harness.sessions.get(key)!;
   const task = session.tasks?.find(task => task.id === mandate.taskId) ?? session.task;
-  if ((!task || repetitions(task) >= 20) &&
+  // A completed task-bound result must be readable before the independent
+  // assessor can recognize a novel milestone. Keep effects fenced until that
+  // assessment settles and renews the parent's semantic allowance. Never exempt
+  // arbitrary shell or recovery/control tools merely because they claim to read.
+  const reconciliationRead = !!task && harness.resultReconciliationAllowed(key) && (
+    ["read", "grep", "find", "ls"].includes(tool) ||
+    tool === "plugin_subagent" && ["list", "result"].includes(String(plan?.action)) ||
+    tool === "plugin_task_continuation");
+  if ((!task || repetitions(task) >= 20) && !reconciliationRead &&
       !(tool === "plugin_task_continuation" && plan?.state !== "continue") &&
       !(["plugin_dispatch", "plugin_worker_tasks"].includes(tool) && plan?.action === "status"))
     throw new ToolGuardError("continuation_budget_exhausted", `Task ${mandate.taskId}: productive continuation budget exhausted; status rechecks only`);
