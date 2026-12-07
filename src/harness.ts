@@ -1815,10 +1815,8 @@ export class Harness {
       JSON.stringify(view.laterOperatorInput(s.key)) === JSON.stringify(assessedLater ?? []) && !assessedLater?.some(item => item.truncated) &&
       (!openTodos || !!assessedLater?.length);
     if (!guard({ executions: store.list(s.key), laterOperatorInput: key => store.laterOperatorInput(key, ref), operatorMark: key => store.operatorMark(key) })) return "refused";
-    // The conversation already moved on (later operator messages exist): closing such a backlog
-    // order is bookkeeping, not news. It closes silently (receipt + /orders); only an order the
-    // operator is still waiting on (nothing later) gets the one notice.
-    if (assessedLater?.length) notify = false;
+    // Operator decision "Option 1": every evidence closure is announced with exactly one notice
+    // (veto via /orders reopen), also for backlog orders of a conversation that already moved on.
     let closed = false;
     // Serialized with operator ingress of this conversation (see accept): the guard's view of
     // accepted input stays valid until the close is committed.
@@ -1910,7 +1908,11 @@ export class Harness {
     if (!order || order.scheduled || order.operatorStatus !== "open" || order.generation !== ref.generation) return;
     // A locally final result whose verdict was independently "completed" (also pre-upgrade
     // settlements that left the order's technical state open) is reassessed for closure only.
-    if (task.state === "completed" && (order.technical.state === "completed" || task.supervisorDecision?.verdict === "completed")) {
+    // So is a locally final result whose last turn was interrupted, failed or cancelled: the
+    // settlement recorded "failed" and no verdict closed it, so it would otherwise stay open
+    // forever. Read-only: a continue verdict never restarts the work, it ends in one question.
+    if (task.state === "completed" && (order.technical.state === "completed" || order.technical.state === "failed" ||
+        task.supervisorDecision?.verdict === "completed")) {
       task.evidenceReconciled = ref.generation;
       task.closureOnly = true; // the result was already final: reassess for closure only, never restart work
       this.retainForReassessment(task, s);
@@ -4913,7 +4915,7 @@ export class Harness {
             const assessedRevision = order && input.taskRevision !== undefined && last?.id === input.executionTurnId && last.kind === "outcome" &&
               order.revision === input.taskRevision + 1 ? order.revision : order?.revision === input.taskRevision ? input.taskRevision : undefined;
             orderClosure = { task, eventId: input.executionTurnId, evidence: `Independent completion assessment of turn ${input.executionTurnId}. Result:\n${task.lastReply}`,
-              notify: input.source !== "channel", assessedRevision, liveChild: !!liveChild,
+              notify: true, assessedRevision, liveChild: !!liveChild,
               assessedLater: structuredClone(input.completionContext?.retained?.order?.laterOperatorMessagesSameConversation),
               assessedMark: this.operatorSnapshot.get(input) };
           }
