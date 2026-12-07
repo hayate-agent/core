@@ -5833,7 +5833,7 @@ export class Harness {
     // Recorded together with the turn's completion; pump delivers it (and retries on failure).
     const routine = !foregroundReply && routineWait(input, outcome);
     const entry = { ...this.outbox.create(s.key, dest, reply, outcome, input.outputTags),
-      ...(routine ? { statusKey: `wait:${s.key}:${input.taskId}` } : {}),
+      ...(routine ? { statusKey: `wait:${s.key}:${input.taskId}` } : !outcome ? { finalReply: true as const } : {}),
       ...(replyInput.progressId ? { progressId: replyInput.progressId } : {}) };
     s.outbox.push(entry);
   }

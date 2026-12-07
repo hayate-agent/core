@@ -350,6 +350,8 @@ export interface SendMeta {
   notice?: true;
   /** Stable delivery id: retries of the same reply reuse it (channels derive idempotency keys). */
   deliveryId?: string;
+  /** Durable normal turn answer, not a lifecycle or tool message. Only Core sets this. */
+  finalReply?: true;
   /** The turn behind this reply failed or was cancelled (text is the error/partial output). */
   outcome?: TurnOutcome;
   /** Host-staged, origin-conversation-bound bytes; never arbitrary adapter paths. */
