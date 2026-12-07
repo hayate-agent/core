@@ -1282,8 +1282,8 @@ async function main(argv: string[]): Promise<void> {
     throw err;
   }
 
-  // Replay only after outbound channels are authenticated and ready. Entries remain in the
-  // durable inbox until both their reply and the completion-state write succeed.
+  // Replay after channel initialization. Optional transports may still be connecting;
+  // undelivered replies remain durable and the outbox retries them.
   // A crash can land between the Harness snapshot and child-ledger saves.
   // Finish retained conversation revocation before any child is admitted.
   await startupStage("conversation revocations", async () => {
@@ -1324,7 +1324,7 @@ async function main(argv: string[]): Promise<void> {
   // breaks a later stage keeps its attempt count and is disabled after repeated failed starts.
   if (componentPlugins.length) await components.confirmStartup().catch(error => log(`component confirmation failed: ${error instanceof Error ? error.message : error}`));
   // Never acknowledge from the old process or before structural recovery,
-  // revocation reconciliation and channel authentication succeed. Read-only
+  // revocation reconciliation and required channel startup succeed. Read-only
   // semantic reassessments remain independently pending, never effect grants.
   const startupNotice = new StartupNotice({ agent: config.agent,
     build: readSoftwareVersions(BUILD_INFO), restarted: !!saved, language: resolveLanguage(settings.effective().language, { kind: "system" }),
