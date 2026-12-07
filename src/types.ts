@@ -379,6 +379,8 @@ export interface ChannelMessaging {
 
 /** Host controls offered to a channel for its OWN inputs. */
 export interface ChannelControl {
+  /** Literal channels receive a durable final reply, empty if the turn produced none. */
+  readonly finalReplies?: 1;
   /** Cancel one accepted input of this channel: queued inputs are dropped, a running turn is aborted. */
   cancel(sessionKey: string, inputId: string): Promise<"queued" | "running" | false>;
 }
