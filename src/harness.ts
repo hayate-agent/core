@@ -438,6 +438,7 @@ export class Harness {
    * this channel's inputs reply to. */
   private channelControl(channel: Channel): import("./types.js").ChannelControl {
     return Object.freeze({
+      ...(channel.literalInput ? { finalReplies: 1 as const } : {}),
       cancel: async (sessionKey: string, inputId: string) => {
         const s = this.sessions.get(sessionKey);
         if (!s) return false;
@@ -5810,6 +5811,11 @@ export class Harness {
       const entry = { ...this.outbox.create(s.key, replyInput.replyTo, reply === NO_REPLY ? "" : reply, outcome, input.outputTags), ...(replyInput.progressId ? { progressId: replyInput.progressId } : {}) };
       s.outbox.push(entry);
       return;
+    }
+    if (replyInput.literal && replyInput.replyTo && !outcome && (!reply || reply === NO_REPLY)) {
+      // A polling channel needs to distinguish an empty settled answer from a
+      // reply still in the durable outbox. Do not copy wait/status text into it.
+      s.outbox.push({ ...this.outbox.create(s.key, replyInput.replyTo, ""), finalReply: true });
     }
     if (!reply || reply === NO_REPLY) {
       const locale = resolveLanguage(this.opts.language?.() ?? {}, { kind: "conversation", sessionKey: s.key, language: input.language ?? input.completionAnchor?.language });
