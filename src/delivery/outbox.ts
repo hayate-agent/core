@@ -18,6 +18,8 @@ export interface OutboxEntry {
   presentation?: "progress";
   /** Reply to an operator command (see SendMeta.notice). */
   notice?: true;
+  /** Persisted provenance of the normal turn answer for retry/restart. */
+  finalReply?: true;
 }
 
 export interface OutboxDeps {
@@ -86,7 +88,7 @@ export class OutboxDelivery {
       if (this.blocked.has(entry)) return false;
       try {
         entry.id ??= randomUUID();
-        await this.deps.deliver(entry.to, labelOutput(entry.text, entry.to.channel === "dispatch" ? undefined : entry.outputTags), { deliveryId: entry.id, ...(entry.statusKey ? { statusKey: entry.statusKey } : {}), ...(entry.progressId ? { progressId: entry.progressId } : {}), ...(entry.outcome ? { outcome: entry.outcome } : {}), ...(entry.maintenance ? { maintenance: entry.maintenance } : {}), ...(entry.presentation ? { presentation: entry.presentation } : {}), ...(entry.notice ? { notice: true as const } : {}) });
+        await this.deps.deliver(entry.to, labelOutput(entry.text, entry.to.channel === "dispatch" ? undefined : entry.outputTags), { deliveryId: entry.id, ...(entry.statusKey ? { statusKey: entry.statusKey } : {}), ...(entry.progressId ? { progressId: entry.progressId } : {}), ...(entry.outcome ? { outcome: entry.outcome } : {}), ...(entry.maintenance ? { maintenance: entry.maintenance } : {}), ...(entry.presentation ? { presentation: entry.presentation } : {}), ...(entry.notice ? { notice: true as const } : {}), ...(entry.finalReply === true ? { finalReply: true as const } : {}) });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         const wait = retryAfterMs(err);
