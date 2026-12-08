@@ -23,6 +23,14 @@ test("orders and steps are bounded and cut", () => {
   assert.equal(views[0].original.length, 300); assert.equal(views[0].steps.length, 60); assert.equal(views[0].steps[0].title.length, 300);
 });
 
+test("recent closed orders cannot crowd an older open order out of the conversation view", () => {
+  const all = [task("open"), ...Array.from({ length: 20 }, (_, i) => task(`closed-${i}`, { operatorStatus: "done" }))];
+  const views = orderViews(store(all, { chat: all.map(order => order.id) })).list("chat");
+  assert.equal(views.length, 12);
+  assert.equal(views[0].id, "open");
+  assert.equal(views.at(-1)?.id, "closed-19");
+});
+
 test("open orders carry their runtime state and the applicable operator command; closed ones none", () => {
   const states: Record<string, string> = { a: "angehalten (Rückfrage offen) – /orders start", b: "läuft", c: "läuft" };
   const views = orderViews(store([task("a"), task("b"), task("c", { operatorStatus: "done" }), task("d")], { k: ["a", "b", "c", "d"] }), id => states[id]).list("k");
