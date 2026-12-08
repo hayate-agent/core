@@ -5245,7 +5245,14 @@ export class Harness {
       context: s.key.startsWith("dispatch:") ? "worker" : input.source === "host" ? "host" : input.source === "channel" || input.source === "api" ? "operator" : "scheduled" },
       event => { if (to && this.opts.activity?.enabled !== false) typingCh?.taskActivity?.(to, event, input); }, this.opts.activity, this.now);
     this.activities.set(input, { activity, outcome: "failed" });
-    let telemetry = Promise.resolve().then(() => typingCh?.turnStatus?.(to!, input, "started")).catch(() => undefined);
+    let telemetry = Promise.resolve().then(() => {
+      if (!typingCh?.turnStatus) return;
+      const policy = this.opts.language?.() ?? {};
+      const configured = Object.hasOwn(policy.conversations ?? {}, s.key) || policy.default !== undefined;
+      const language = resolveLanguage(policy, { kind: this.turnLanguageContext(input) ?? "conversation", sessionKey: s.key,
+        language: input.language ?? input.completionAnchor?.language ?? (configured ? undefined : inferTextLanguage(input.text)) });
+      return typingCh.turnStatus(to!, { ...input, language }, "started");
+    }).catch(() => undefined);
     let telemetryEvents = 0;
     let telemetryTools = 0;
     let memoryTools = 0;
