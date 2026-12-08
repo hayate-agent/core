@@ -1296,7 +1296,7 @@ export class ExecutionStore {
       task.settledEffect = { key, result };
       // The bridge now owns the durable result; the common worker settlement
       // is redundant even if its Harness completion acknowledgement raced us.
-      draft.turns = draft.turns?.filter(turn => turn.sessionKey !== `dispatch:${id}:${token}`);
+      draft.turns = draft.turns?.filter(turn => turn.sessionKey !== `dispatch:${id}:${token}` || turn.toolEvidence?.calls.some(call => call.state !== "settled"));
       // Preserve the outcome independently of the strategy's next checkpoint.
       delete task.intent;
       task.restarts = 0;
@@ -1819,7 +1819,7 @@ export class ExecutionStore {
             const result = replies[0]!.text.slice(0, 64000);
             task.settledEffect = { key: task.intent.key, result };
             task.checkpoint = result;
-            draft.turns = draft.turns?.filter(turn => turn.sessionKey !== `dispatch:${key}`);
+            draft.turns = draft.turns?.filter(turn => turn.sessionKey !== `dispatch:${key}` || turn.toolEvidence?.calls.some(call => call.state !== "settled"));
             delete task.intent;
             task.restarts = 0;
           }

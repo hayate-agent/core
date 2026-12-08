@@ -587,15 +587,18 @@ test("restart before the effect boundary resumes the original turn exactly once 
   let beforeTurn = 0, labeled = 0;
   const harness = new Harness({ runtime, executionStore: reopened, tickMs: 60_000, busyMode: "queue",
     beforeTurn: async () => { beforeTurn++; }, topicLabeler: async () => { labeled++; return []; } });
-  harness.restorePending([{ source: "channel", sessionKey: "main", text: "original", executionTurnId: "turn", taskRef: ref, taskRevision: 1, started: true, replays: 10 }]);
-  const state = harness.state("main");
   try {
+    harness.restorePending([{ source: "channel", sessionKey: "main", text: "original", executionTurnId: "turn", taskRef: ref, taskRevision: 1, started: true, replays: 10 }]);
+    const state = harness.state("main");
     harness.releaseRestored();
-    await harness.drained();
+    // releaseRestored starts the pump synchronously, but its ledger I/O is asynchronous.
+    await harness.waitForSessionIdle("main");
     assert.equal(runtime.opened.length, 1, "proven effect-free turn is resumed");
     assert.deepEqual(runtime.sessions.get("main")?.prompts.filter(text => text.includes("original")).length, 1);
     assert.equal(beforeTurn, 1, "each hook runs exactly once");
     assert.equal(labeled, 0, "topic preparation is not repeated");
+    assert.equal(state.queue.length, 0, "the restored input is not retained for another attempt");
+    assert.notEqual(reopened.turn("turn", "main")?.state, "running", "the recovered turn is no longer running in the ledger");
     assert.ok(!state.outbox.some(entry => /Turn interrupted/.test(entry.text)));
     assert.ok(!JSON.stringify(reopened.snapshot().turns ?? []).includes("Turn interrupted"));
   } finally {
