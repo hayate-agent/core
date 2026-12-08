@@ -14,7 +14,7 @@ test('changing tool observations never replenish the continuation budget', () =>
  assert.equal(task.repetition?.attempts, 20);
  assert.ok(task.repetition?.evidence.includes('tool:read-status-with-new-time-19'), 'evidence retained, not permission');
  accountRepetition(task, 'new-tree', 'newer-tree', { receipt: 'another-result' });
- assert.equal(repetitions(task), 20, 'exhausted budget does not reopen itself');
+ assert.equal(repetitions(task), 0, 'real observed advancement is accounted even beyond the review signal; accounting grants no authority');
 });
 
 test('installed legacy receipt-only loop is exhausted immediately after restore', () => {
@@ -48,7 +48,9 @@ test('real main pump stops changing status-read loop instead of burning endless 
  h.addChannel(new MemoryChannel()); h.onStateChange = async () => {};
  try {
   await h.submit(msg('Complete the authorized implementation')); await h.drained();
-  assert.equal(turns, 20); assert.equal(h.snapshotSessions()[0]!.task?.state, 'blocked');
+  assert.equal(turns, 20); assert.equal(h.snapshotSessions()[0]!.task?.state, 'active');
+  assert.equal(h.state('mem:room1').task?.recoveryRetry?.diagnostic, 'invalid_response');
+  assert.equal(h.state('mem:room1').task?.recoveryAdmission, undefined);
   await h.tick(); await h.drained(); assert.equal(turns, 20, 'tick cannot authorize another read loop');
  } finally { await h.stop(0); }
 });

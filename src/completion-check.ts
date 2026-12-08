@@ -30,10 +30,17 @@ export interface CompletionCrossCheck { backend: ReviewBackend; model?: string }
 const gaps = new WeakMap<Inbound, import("./done-contract.js").AcceptanceGap>();
 function observeUncertainty<P extends { assess(request: any): Promise<unknown> }>(provider: P) {
   let uncertainty: ReturnType<typeof completionFailureDetail>;
+  let reviewed: { next: string; review: NonNullable<NonNullable<Inbound['continuation']>['repetitionReview']> } | undefined;
   const observed = { ...provider, async assess(request: Parameters<P["assess"]>[0]) {
+    reviewed = undefined;
     const result = await provider.assess(request);
     if (result && typeof result === "object" && !Array.isArray(result)) {
       const answer = result as Record<string, unknown>;
+      const review = answer.repetitionReview as { evidence?: unknown; reason?: unknown } | undefined;
+      if (answer.state === 'continue' && typeof answer.next === 'string' && answer.next.trim() && answer.next.length <= 4000 &&
+          review && typeof review.evidence === 'string' && review.evidence.trim() && review.evidence.length <= 2000 &&
+          typeof review.reason === 'string' && review.reason.trim() && review.reason.length <= 2000)
+        reviewed = { next: answer.next.trim(), review: { evidence: review.evidence.trim(), reason: review.reason.trim() } };
       if (answer.state === "uncertain") {
         const own = [answer.reason, answer.next].find(value => typeof value === "string" && value.trim());
         uncertainty = completionFailureDetail(own ? { cause: "uncertain", reason: own } :
@@ -52,7 +59,9 @@ function observeUncertainty<P extends { assess(request: any): Promise<unknown> }
     }
     return result;
   } } as P;
-  return { observed, uncertainty: () => uncertainty };
+  return { observed, uncertainty: () => uncertainty,
+    attach: (result: Inbound['continuation']): Inbound['continuation'] => result?.state === 'continue' && reviewed && reviewed.next === result.next
+      ? { ...result, repetitionReview: reviewed.review } : result };
 }
 
 export async function assessCompletion(backend: ReviewBackend, input: Inbound, reply: string,
@@ -77,14 +86,21 @@ export async function assessCompletion(backend: ReviewBackend, input: Inbound, r
   if (!registry) throw Error("Completion-check provider registry is required; no implicit validator fallback");
   const provider = registry.current;
   if (!provider || !promptStrategy) { diagnostic?.("unavailable"); return; }
+  // A choice-only provider cannot account for semantic advancement. Its
+  // contract-gap/uncertainty cross-check returns early below, so attach this
+  // requirement BEFORE freezing the shared prompt, not just in the later
+  // classifier-success branch. Optional progress silently charged productive
+  // research/test turns as stagnation when the Git cwd was unchanged.
+  const accountingRequired = progressNeeded;
+  const strategy = accountingRequired ? ((...args: Parameters<CompletionPrompt>) => `${promptStrategy(...args)}\nHOST REPETITION REVIEW: A repetition count signals missing advancement evidence, not proof of futile work or revoked authority. Independently compare concrete retained outcomes, previous attempts and the open acceptance criterion. For continue, include repetitionReview:{evidence:string,reason:string}: cite specific existing evidence and explain why this exact next action is useful and not replay of a failed/unchanged approach. A genuinely useful diagnostic or alternative step may be admitted without claiming a completed milestone. Keep the SAME evidence/reason for the SAME substantive justification; changing wording is not new evidence. If all safe approaches are exhausted and another attempt would change neither evidence nor outcome, return blocked with the specific evidence. An assessment error/unknown is uncertain, not semantic blockage; real stops, dependencies, deadlines and uncertain effects still bind.\nHOST PROGRESS ACCOUNTING: In the independent model response, include progress:{advanced:boolean,fingerprint:string} for every decided verdict. Compare THIS turn's actual evidence with the retained prior results. A newly verified diagnosis, base/candidate comparison, test correction, research conclusion or delivered outcome can advance the authorized work even when the default Git cwd is unchanged and publication is still pending. Merely running checks, writing a report, rewording a next step, repeated unchanged results, timestamps and durations do not. Use advanced=false if no distinct advancement is evidenced. For the same substantive outcome keep the SAME fingerprint: 1-200 ASCII letters/digits/spaces or ._:/-, starting with a letter/digit. This accounting is independent of permission: preserve the original scope, real stops, dependency holds and acceptance gap; never manufacture progress to avoid a hold.`) : promptStrategy;
   let prompt: string | undefined;
   try {
-    prompt = renderCompletionPrompt(promptStrategy, input, reply, authorization!, now, provider.maxPromptBytes);
+    prompt = renderCompletionPrompt(strategy, input, reply, authorization!, now, provider.maxPromptBytes);
     // A provider's declared bound remains hard unless its trusted binding
     // explicitly opts into a larger authority budget backed by its transport.
     // Authority is never shortened; optional evidence is still projected.
     if (prompt === undefined && provider.maxAuthorityPromptBytes !== undefined)
-      prompt = renderCompletionPrompt(promptStrategy, input, reply, authorization!, now, provider.maxAuthorityPromptBytes);
+      prompt = renderCompletionPrompt(strategy, input, reply, authorization!, now, provider.maxAuthorityPromptBytes);
   }
   catch { diagnostic?.("unavailable"); return; }
   if (prompt === undefined) { diagnostic?.("unavailable"); return; }
@@ -92,9 +108,9 @@ export async function assessCompletion(backend: ReviewBackend, input: Inbound, r
     if (!permitted()) { diagnostic?.("unavailable"); return; }
     // The execution timeout belongs to actual provider work, NOT time spent
     // queued behind already-running workers for shared host model capacity.
-    const { observed, uncertainty } = observeUncertainty(provider);
-    return validate(backend, input, reply, authorization, signal, model, now, promptStrategy,
-      (category, detail) => diagnostic?.(category, category === "inconclusive" ? uncertainty() : detail), timeoutMs, observed, prompt);
+    const { observed, uncertainty, attach } = observeUncertainty(provider);
+    return attach(await validate(backend, input, reply, authorization, signal, model, now, promptStrategy,
+      (category, detail) => diagnostic?.(category, category === "inconclusive" ? uncertainty() : detail), timeoutMs, observed, prompt));
   };
   // A classifier below its confidence floor is not a semantic blocker. When a
   // model judge is configured, it decides once on the SAME exact authority and
@@ -117,7 +133,7 @@ export async function assessCompletion(backend: ReviewBackend, input: Inbound, r
       const judged = observeUncertainty(legacyLLMProvider);
       const run = () => validate(judge!.backend, input, reply, authorization, signal, judge!.model, now, promptStrategy,
         (category, detail) => original?.(category, category === "inconclusive" ? judged.uncertainty() : detail), timeoutMs, judged.observed, prompt);
-      try { result = judge.backend.admit ? await judge.backend.admit(run, signal) : await run(); }
+      try { result = judged.attach(judge.backend.admit ? await judge.backend.admit(run, signal) : await run()); }
       catch { original?.(signal.aborted ? "unavailable" : "technical"); return; }
       return permitted() ? finalize(result) : undefined;
     }
@@ -133,12 +149,19 @@ export async function assessCompletion(backend: ReviewBackend, input: Inbound, r
     let judge: CompletionCrossCheck | undefined;
     try { judge = await crossCheck!(); } catch { /* missing progress is not progress */ }
     if (judge?.model) {
+      const judged = observeUncertainty(legacyLLMProvider);
       const run = () => validate(judge!.backend, input, reply, authorization, signal, judge!.model, now, promptStrategy,
-        undefined, timeoutMs, observeUncertainty(legacyLLMProvider).observed, prompt);
+        undefined, timeoutMs, judged.observed, prompt);
       try {
-        const assessed = judge.backend.admit ? await judge.backend.admit(run, signal) : await run();
+        const assessed = judged.attach(judge.backend.admit ? await judge.backend.admit(run, signal) : await run());
         if (assessed && ["blocked", "waiting", "completed"].includes(assessed.state)) result = assessed;
-        else if (assessed?.state === "continue" && assessed.progress) result = { ...result, progress: assessed.progress };
+        else if (assessed?.state === "continue") {
+          // Review must justify the action actually scheduled. A progress-only
+          // cross-check cannot attach a permit for a different suggested step.
+          result = { ...result, ...(assessed.progress ? { progress: assessed.progress } : {}),
+            ...(assessed.next === result.next && result.state === 'continue' && assessed.repetitionReview
+              ? { repetitionReview: assessed.repetitionReview } : {}) };
+        }
       } catch { /* retain classifier verdict without progress credit */ }
     }
   }

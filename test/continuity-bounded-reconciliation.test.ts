@@ -119,7 +119,7 @@ test("retry cannot bypass revoked authority, pending dependencies or stale concu
       if (mode === "anchor") t.anchor = { id: "other", task: "proposal only", receivedAt: 1 };
       if (mode === "depth") t.depth = 20;
       now += 60000; await Promise.all([h.tick(), h.tick()]);
-      assert.equal(calls, 1, mode); assert.equal(runtime.sessions.size, 0, mode);
+      assert.equal(calls, mode === "depth" ? 2 : 1, mode); assert.equal(runtime.sessions.size, 0, mode);
     } finally { await h.stop(0); }
   }
 });

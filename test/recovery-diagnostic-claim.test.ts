@@ -7,7 +7,7 @@ import { Harness } from "../src/harness.js";
 import { ExecutionStore } from "../src/execution.js";
 import { FakeRuntime } from "./fakes.js";
 
-test("exhausted dependency assessment retains the child fence without buying another inference", async () => {
+test("technical dependency assessment retries read-only with backoff and retains child effects", async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "dependency-drain-"));
   const store = new ExecutionStore(path.join(home, "executions.json")); await store.load();
   const child = await store.submit("mem:room1", "child", "edit", "direct", 1,
@@ -23,9 +23,11 @@ test("exhausted dependency assessment retains the child fence without buying ano
   h.onStateChange = async () => {};
   try {
     await h.recoverTasks(); await h.tick();
-    assert.equal(assessments, 0);
-    assert.equal(h.state("mem:room1").task?.termination, "recovery_assessment_failed");
-    assert.equal(h.state("mem:room1").task?.recoveryRetry?.attempts, 69);
+    assert.equal(assessments, 1);
+    assert.equal(h.state("mem:room1").task?.termination, undefined);
+    assert.equal(h.state("mem:room1").task?.recoveryRetry?.attempts, 70);
+    assert.ok(h.state("mem:room1").task!.recoveryRetry!.nextAt > 1000);
+    assert.equal(h.state("mem:room1").task?.recoveryAdmission, undefined);
     assert.equal(store.list()[0]?.intent?.key, "edit");
     assert.equal(store.list()[0]?.status, "blocked");
   } finally { await h.stop(0); await rm(home, { recursive: true, force: true }); }

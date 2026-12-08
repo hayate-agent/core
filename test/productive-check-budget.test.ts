@@ -80,7 +80,9 @@ test('repeated checker-approved fingerprint is still bounded despite changing pr
   h.addChannel(new MemoryChannel()); h.onStateChange = async () => {};
   try {
     await h.submit(msg('Complete the approved requirement')); await h.drained();
-    assert.equal(turns, 21); assert.equal(h.snapshotSessions()[0].task?.state, 'blocked');
+    assert.equal(turns, 21); assert.equal(h.snapshotSessions()[0].task?.state, 'active');
+    assert.equal(h.state('mem:room1').task?.termination, undefined);
+    assert.equal(h.state('mem:room1').task?.recoveryRetry?.diagnostic, 'invalid_response');
     await h.tick(); await h.drained(); assert.equal(turns, 21);
   } finally { await h.stop(0); }
 });

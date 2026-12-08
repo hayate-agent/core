@@ -9,6 +9,7 @@ import { ValidatorRegistry } from "../src/validator.js";
 import { Harness } from "../src/harness.js";
 import { FakeRuntime, MemoryChannel } from "./fakes.js";
 import { repetitions } from "../src/repetition-budget.js";
+import { createDoneContract } from "../src/done-contract.js";
 import { PluginHost } from "../src/plugins.js";
 import { assessCompletion } from "../src/completion-check.js";
 import { typeSafeDecisionPlugin, createTypeSafeAPIPlugin, typeSafeMinConfidence, DEFAULT_TYPESAFE_MIN_CONFIDENCE, TYPESAFE_VALIDATOR } from "../src/typesafe-decisions.js";
@@ -188,6 +189,53 @@ for (const outcome of ['unavailable', 'uncertain', 'throws'] as const) test(`wai
       return '{"state":"uncertain"}';
     } } }), true);
   assert.equal(result?.state, 'waiting'); assert.equal(result?.progress, undefined);
+});
+
+test('contract-gap cross-check receives explicit accounting in the SAME frozen prompt near stagnation', async t => {
+  const env = await fixture(t, 'more', 0.99);
+  const current = { ...input, doneContract: createDoneContract('Verify and publish existing change', input.sessionKey) };
+  let calls = 0, renders = 0;
+  const verdict = await assessCompletion({ review: async () => { throw Error('unused'); } }, current,
+    'Candidate and unchanged base differ only in a test setup race, now corrected and verified', { task: current.doneContract.request },
+    new AbortController().signal, undefined, Date.now, () => { renders++; return 'FROZEN-AUTHORITY-AND-RESULT'; }, undefined, 2000, env.registry,
+    async () => ({ model: 'p/judge', backend: { review: async prompt => {
+      calls++;
+      assert.match(prompt, /HOST PROGRESS ACCOUNTING/);
+      assert.match(prompt, /1-200 ASCII/);
+      assert.match(prompt, /base\/candidate comparison/);
+      assert.match(prompt, /FROZEN-AUTHORITY-AND-RESULT/);
+      return JSON.stringify({ state: 'continue', next: 'Run remaining authorized publication checks',
+        acceptance: { contractVersion: current.doneContract.version, criterionId: 'K0', observed: 'Test setup race corrected and verified', missing: 'Publication checks' },
+        progress: { advanced: true, fingerprint: 'test-setup-admission-race-corrected' } });
+    } } }), true);
+  assert.equal(calls, 1, 'contract-gap judge does not need a second progress-only inference');
+  assert.equal(renders, 1, 'cross-check must reuse the exact frozen snapshot');
+  assert.equal(verdict?.progress?.advanced, true);
+  assert.equal(verdict?.acceptance?.contractVersion, current.doneContract.version);
+});
+
+test('productive contract-carrying diagnostic work survives 30 charged turns without default-cwd edits', async t => {
+  const env = await fixture(t, 'more', 0.99);
+  const key = 'mem:room1'; let turns = 0;
+  const runtime = new FakeRuntime((_text, sessionKey) => {
+    turns++;
+    h.planContinuation(sessionKey, { state: 'continue', next: 'Verify the next existing failing check' });
+    return `New independently checkable base/candidate finding ${turns}`;
+  });
+  const h = new Harness({ runtime, progressEvidence: async () => 'unchanged-default-cwd',
+    completionCheck: (current, reply, signal) => assessCompletion({ review: async () => { throw Error('unused'); } }, current, reply,
+      { task: current.completionAnchor!.task }, signal, undefined, Date.now, strategy, undefined, 2000, env.registry,
+      async () => ({ model: 'p/judge', backend: { review: async prompt => {
+        assert.match(prompt, /HOST PROGRESS ACCOUNTING/);
+        return JSON.stringify({ state: turns < 30 ? 'continue' : 'completed', next: 'Verify next existing failing check',
+          acceptance: { contractVersion: current.doneContract!.version, criterionId: 'K0', observed: `Distinct verified finding ${turns}`, missing: 'Remaining original checks' },
+          progress: { advanced: true, fingerprint: `verified-comparison-${turns}` } });
+      } } }), true) });
+  h.addChannel(new MemoryChannel()); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  await h.accept({ id: 'operator', source: 'channel', sessionKey: key, text: 'Diagnose and verify all existing failures' });
+  await h.drained();
+  assert.equal(turns, 30); assert.equal(h.state(key).task?.state, 'completed');
+  assert.equal(repetitions(h.state(key).task!), 0);
 });
 
 test("an uncertain cross-check reports the judge's own question, never the classifier's rationale", async t => {

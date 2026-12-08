@@ -65,6 +65,9 @@ export interface Inbound {
     contextPreparation?: "compact" | "handover";
     /** Independent assessor's stable substantive milestone, not working-model authority. */
     progress?: { fingerprint: string; advanced: boolean };
+    /** Independent evidence-bound justification for useful work despite repeated observations.
+     * Never copied from the working model's checkpoint. Not itself progress credit. */
+    repetitionReview?: { evidence: string; reason: string };
     acceptance?: import("./done-contract.js").AcceptanceGap;
     /** Positive designation of the ENTIRE reply, not just the wait. Absent means ordinary chat.
      * The pinned continuation tool does not yet expose this core contract. */
@@ -111,6 +114,7 @@ export interface Inbound {
       runtime?: { phase: "process-started"; version: string; revision?: string; startedAt: number };
       technical: { verdict?: string; diagnostic?: import("./completion-check.js").CompletionDiagnostic;
         assessment?: string; attempts?: number; nextAt?: number;
+        repetitions?: number;
         runtimeProvenance?: import("./dispatcher-sequential.js").WorkerRuntimeProvenance;
         retryDiagnostic?: import("./completion-check.js").CompletionDiagnostic; termination?: string };
       /** Persisted conversation messages (bounded); untrusted evidence, survives reload. */

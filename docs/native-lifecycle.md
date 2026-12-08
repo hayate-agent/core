@@ -196,28 +196,35 @@ attempts ending in an explicit unresolved question, automatic inference pauses e
 if the question is rephrased. Task-bound orders ask once through the existing
 operator-question path; the operator's answer re-arms assessment. Legacy exhausted
 uncertainty is held before another model call, with evidence retained. Technical
-failures and generated placeholder uncertainty retain their backoff, but pause after
-twelve failed retained-task assessments rather than polling indefinitely. The
-operator can explicitly restart the still-open order; no result is discarded or
-promoted to completion. Scheduled occurrences retain their stricter existing limit.
+failures and generated placeholder uncertainty retain read-only retry ownership
+with bounded backoff; attempt counts never turn an outage into a semantic stop or
+admit productive replay. No result is discarded or promoted to completion. This
+also applies to scheduled occurrences and held-child assessment.
 
 Task depth and bounded evidence storage are not lifetime work limits. Main keeps
 256 recent progress identities and continues while tracked source bytes or an
 independently verified novel milestone advance. Repeated observations, timestamps,
-status polls and unchanged tests do not earn credit. Twenty consecutive stagnant
-turns still pause work visibly; restart alone does not reset that hold.
+status polls and unchanged tests do not earn credit. Repeated observations trigger
+an independent evidence-bound review, not a hard twenty-turn veto. That review
+must cite concrete retained evidence and explain why the exact next action is useful
+rather than replay. It can admit a diagnostic or alternative step without fabricating
+a milestone or resetting the counter. Reusing the same evidence/justification in the
+same stagnation episode holds the incomplete result for reconciliation. Missing or
+failed review is a technical non-decision, not proof of futile work.
 
 A newly completed, task-bound worker result is independently assessed even if
-its parent previously reached that stagnation hold. Only a novel independently
-verified milestone renews that parent's progress allowance. Status polling,
-questions, failed workers, repeated receipts, refusals, explicit blocks, stops,
-expiry and operator holds do not renew it. No worker effect is replayed.
+its parent previously reached an arithmetic hold. A novel independently verified
+milestone receives progress credit; a useful independently justified next action can
+receive one execution admission without credit. Status polling and receipts alone
+never supply either. Refusals, explicit blocks, stops, expiry and operator holds
+remain enforced. No worker effect is replayed.
 
-Sequential workers can exceed twelve corrections of one step when the independent
-step assessor identifies new satisfied acceptance outcomes with stable progress
-fingerprints. Twelve consecutive corrections without such advancement still
-require parent reconciliation; differing tool output alone cannot sustain an
-unbounded loop. The short identical-result stall limit remains in force.
+Sequential workers use the same distinction: independently verified milestones or
+novel evidence-bound useful corrections can exceed twelve rounds of one step. The
+three/twelve observation signals request semantic reconciliation rather than vetoing
+a valid review. An unchanged acceptance gap without advancement or a useful new
+justification remains held; differing tool output or reworded requests alone cannot
+sustain an unbounded loop. Worker/validator scope and effect fences remain binding.
 
 Native `bash` operations default to **120 seconds per command**, not per task.
 Intentional longer builds can supply an explicit finite `timeout` in seconds.

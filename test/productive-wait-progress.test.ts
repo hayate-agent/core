@@ -31,6 +31,7 @@ for (const advanced of [true, false]) test(`productive wait credits settled sema
   assert.equal(turns, advanced ? 2 : 1);
   assert.equal(checks, advanced ? 2 : 1, 'last charged wait still gets independent assessment');
   assert.equal(repetitions(task), advanced ? 1 : 20);
-  assert.equal(task.state, advanced ? 'completed' : 'blocked');
+  assert.equal(task.state, advanced ? 'completed' : 'active');
+  if (!advanced) { assert.equal(task.termination, undefined); assert.equal(task.recoveryRetry?.diagnostic, 'invalid_response'); }
   await h.tick(); await h.drained(); assert.equal(turns, advanced ? 2 : 1, 'no replay from ticks');
 });
