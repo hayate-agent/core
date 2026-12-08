@@ -126,7 +126,8 @@ for (const state of ['continue', 'blocked', 'waiting', 'completed'] as const) te
   assert.equal(result?.state, state);
   assert.equal(result?.next, state === 'continue' ? 'Original permitted step' : undefined,
     'independent stop is respected; a continuing progress check cannot invent a new operation');
-  assert.equal(result?.progress?.advanced, true);
+  assert.equal(result?.progress?.advanced, state === 'continue' ? undefined : true,
+    'novel milestone from a different action cannot authorize the classifier action');
 });
 
 for (const state of ['continue', 'blocked', 'waiting', 'completed'] as const) test(`waiting classifier reconciles progress without upgrading its authority: ${state}`, async t => {

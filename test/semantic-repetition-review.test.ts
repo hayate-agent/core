@@ -138,6 +138,22 @@ test(`cross-check review belongs only to a valid exact continue verdict: ${mode}
   assert.deepEqual(result?.repetitionReview, mode === 'matching-action' ? useful.repetitionReview : undefined);
 });
 
+test('novel milestone from a mismatched cross-check never admits the retained classifier action above 20', async t => {
+  const registry = new ValidatorRegistry(); registry.register({ apiVersion: 1, name: 'classifier', version: 1, requiresModel: false,
+    assess: async request => ({ state: 'continue', next: useful.next, acceptance: { contractVersion: request.input.doneContract!.version,
+      criterionId: 'K0', observed: 'Retained comparison', missing: 'Remaining verification' } }) }); registry.select('classifier');
+  const runtime = new FakeRuntime();
+  const h = new Harness({ runtime, completionCheck: (input, reply, signal) => assessCompletion({ review: async () => '' }, input, reply,
+    { task: input.completionAnchor!.task }, signal, undefined, Date.now, () => 'Authority', undefined, 2000, registry,
+    async () => ({ model: 'judge', backend: { review: async () => JSON.stringify({ state: 'continue', next: 'Different unreviewed action',
+      progress: { advanced: true, fingerprint: 'novel-but-different-action' }, acceptance: { contractVersion: input.doneContract!.version,
+        criterionId: 'K0', observed: 'Other result', missing: 'Other check' } }) } }), true) });
+  h.onStateChange = async () => {}; t.after(() => h.stop(0)); h.restoreSessions([{ key, task: task() }]);
+  await h.recoverTasks(); h.releaseRestored(); await h.drained();
+  assert.equal(runtime.sessions.size, 0); assert.equal(h.state(key).task?.recoveryAdmission, undefined);
+  assert.equal(h.state(key).task?.recoveryRetry?.diagnostic, 'invalid_response');
+});
+
 test('production completion adapter retains independent review but not working-model checkpoint authority', async () => {
   const registry = new ValidatorRegistry(); registry.register({ apiVersion: 1, name: 'judge', version: 1,
     assess: async request => {

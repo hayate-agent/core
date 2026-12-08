@@ -158,8 +158,9 @@ export async function assessCompletion(backend: ReviewBackend, input: Inbound, r
         else if (assessed?.state === "continue") {
           // Review must justify the action actually scheduled. A progress-only
           // cross-check cannot attach a permit for a different suggested step.
-          result = { ...result, ...(assessed.progress ? { progress: assessed.progress } : {}),
-            ...(assessed.next === result.next && result.state === 'continue' && assessed.repetitionReview
+          const sameAction = assessed.next === result.next;
+          result = { ...result, ...(assessed.progress && (sameAction || result.state === 'waiting') ? { progress: assessed.progress } : {}),
+            ...(sameAction && result.state === 'continue' && assessed.repetitionReview
               ? { repetitionReview: assessed.repetitionReview } : {}) };
         }
       } catch { /* retain classifier verdict without progress credit */ }
