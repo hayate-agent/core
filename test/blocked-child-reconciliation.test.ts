@@ -198,5 +198,6 @@ for(const condition of ["expiry","budget","queue","pause"]) test(`${condition} p
  if(condition==="pause") f.h.paused=true;
  f.h.restoreSessions([{key:"mem:room1",task}]);
  if(condition==="queue") f.h.restorePending([{source:"channel",sessionKey:"mem:room1",text:"new work"}]);
- await f.h.recoverTasks();assert.equal(f.calls(),0);
+ await f.h.recoverTasks();assert.equal(f.calls(),condition==="budget"?1:0);
+ if(condition==="budget") assert.equal(f.h.pendingInputs().length,0,"review without semantic evidence grants no work");
 });

@@ -65,10 +65,14 @@ async function continueCase(t: import("node:test").TestContext, deliver: boolean
   const home = await mkdtemp(path.join(os.tmpdir(), "lost-input-continue-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   const store = new ExecutionStore(path.join(home, "executions.json"), { now: () => Date.now() }); await store.load();
-  let now = 1_000_000, answered = false;
+  let now = 1_000_000, answered = false, admitted = false;
   const h = new Harness({ runtime: new FakeRuntime(() => "Ok."), executionStore: store, taskLifecycle: { enabled: true }, now: () => now,
     completionCheck: async (input, _reply, _signal, diagnostic) => {
-      if (answered && input.source !== "channel") return { state: "continue", next: "Zielsystem val-s-01 neu starten" };
+      if (answered && input.source !== "channel") {
+        if (admitted) return { state: 'completed' }; // one authorized step, not an endless fake retry loop
+        admitted = true;
+        return { state: "continue", next: "Zielsystem val-s-01 neu starten" };
+      }
       diagnostic?.("inconclusive", { cause: "uncertain", reason: QUESTION }); return undefined;
     } });
   const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
@@ -89,6 +93,6 @@ async function continueCase(t: import("node:test").TestContext, deliver: boolean
 test("an independent continue verdict after the host re-arm is handled exactly as after the delivered answer", async t => {
   const delivered = await continueCase(t, true), lost = await continueCase(t, false);
   assert.equal(delivered.stalled, false); assert.equal(lost.stalled, false, "the lost answer no longer leaves the order paused");
-  assert.equal(delivered.verdict, "continue", "the delivered answer lets the independent assessor continue");
+  assert.equal(delivered.verdict, "completed", "the delivered answer lets the assessor admit and settle the authorized step");
   assert.deepEqual(lost, delivered, "same reassessment outcome as if the message had been delivered");
 });

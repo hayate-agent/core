@@ -21,7 +21,7 @@ test('scheduled exhaustion retains task and marker without posting diagnostic', 
     await h.tick(); await h.drained();
     assert.equal(channel.sent.length, 0); assert.equal(h.outboxEntries().length, 0);
     const t = h.state(key).tasks![0]!;
-    assert.ok(t.budgetAttentionId); assert.equal(t.state, 'blocked'); assert.equal(t.next, 'PRIVATE next');
+    assert.equal(t.budgetAttentionId, undefined); assert.equal(t.state, 'blocked'); assert.equal(t.next, 'PRIVATE next');
   } finally { await h.stop(0); }
 });
 

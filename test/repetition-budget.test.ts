@@ -47,7 +47,7 @@ test('missing evidence, prose changes and cycling old effects consume allowance;
   assert.equal(repetitions(task), 1);
 });
 
-test('real pump runs 35 evidenced productive turns, then exactly 20 stagnant turns', async () => {
+test('real pump runs productive work then retains independent review ownership when accounting is missing', async () => {
   let h: Harness; let tree = 0; let turns = 0;
   const runtime = new FakeRuntime(() => {
     turns++; if (turns <= 35) tree++;
@@ -60,7 +60,9 @@ test('real pump runs 35 evidenced productive turns, then exactly 20 stagnant tur
   h.onStateChange = async () => {};
   await h.accept(msg('original authorized task')); await h.drained();
   const task = h.snapshotSessions()[0]!.tasks![0]!;
-  assert.equal(turns, 55); assert.equal(task.state, 'blocked');
+  assert.equal(turns, 55); assert.equal(task.state, 'active');
+  assert.equal(task.termination, undefined); assert.equal(task.recoveryRetry?.diagnostic, 'invalid_response');
+  assert.equal(task.recoveryAdmission, undefined);
   assert.equal(task.depth, 54); assert.equal(repetitions(task), 20);
   await h.tick(); await h.drained(); assert.equal(turns, 55);
 });

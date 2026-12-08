@@ -48,8 +48,8 @@ for (const guard of ['none','semantic','terminated','expired','budget','paused',
   try{
    await h.recoverTasks();assert.equal(checks,0);
    const saved=h.snapshotSessions()[0].tasks![0];
-   assert.equal(saved.state,guard==='none'?'active':'blocked');
-   if(guard==='none'){
+   assert.equal(saved.state,guard==='none'||guard==='budget'?'active':'blocked');
+   if(guard==='none'||guard==='budget'){
     assert.equal(saved.explicitBlocked,false);now+=60001;await h.recoverTasks();
     assert.equal(checks,1);assert.equal(h.snapshotSessions()[0].tasks![0].state,'blocked');
     assert.equal(h.pendingInputs().length,0);

@@ -1,5 +1,6 @@
 import { archiveCompletedPrefix, validPlanHistory } from "./rolling-plan.js";
 import { createHash } from "node:crypto";
+import { consumeReview, reviewConsumed, validReviewFilter } from "./repetition-review.js";
 import { createDoneContract, validDoneContract, renderDoneContract, gapIdentity, type DoneContract } from "./done-contract.js";
 import { assessmentRetryDelay } from "./assessment-retry.js";
 import type { AgentRuntime } from "./types.js";
@@ -55,9 +56,9 @@ export interface SequentialState {
   /** Last non-complete attempt of the current step; reconciled, never replayed blindly. */
   /** Bounded validator correction of the CURRENT step's retained worker; survives restart, binds the continuation budget. */
   correction?: { index: number; rounds: number; note: string; previousReport?: string; reportOnly?: boolean; decisionRevision?: number; admissionRounds?: number };
-  /** Independently assessed acceptance milestones, never raw observation output.
-   * Three consecutive no-progress corrections hold the step, never mark it complete. */
-  progress?: { index: number; stalls: number; receipts: string[]; gaps?: string[]; policy?: 2 };
+  /** Independent milestones and review justifications; counts request review,
+   * never veto a useful independently justified next correction. */
+  progress?: { index: number; stalls: number; receipts: string[]; gaps?: string[]; reviews?: string[]; reviewFilter?: string; policy?: 2 };
   prior?: { index: number; result: string; validation?: { diagnostic: CompletionDiagnostic; timeoutMs: number; failure?: CompletionFailureDetail } };
   /** Settled worker result and bounded inference budget; restart revalidates, never replays its effects. */
   assessment?: StepAssessment;
@@ -214,6 +215,9 @@ function readState(task: Readonly<Execution>): SequentialState | undefined | "in
     if (p !== undefined && (!p || p.index !== state.outcomes.length || !Number.isSafeInteger(p.stalls) || p.stalls < 0 ||
         !Array.isArray(p.receipts) || p.receipts.length > 64 || p.receipts.some(r => typeof r !== "string" || !/^[a-f0-9]{64}$/.test(r)) || (p.policy !== undefined && p.policy !== 2) || p.gaps !== undefined &&
         (!Array.isArray(p.gaps) || p.gaps.length > 64 || p.gaps.some(r => typeof r !== "string" || !/^[a-f0-9]{64}$/.test(r))))) return "invalid";
+    if (p?.reviews !== undefined && (!Array.isArray(p.reviews) || p.reviews.length > 64 ||
+        p.reviews.some(r => typeof r !== 'string' || !/^[a-f0-9]{64}$/.test(r)))) return 'invalid';
+    if (p?.reviewFilter !== undefined && !validReviewFilter(p.reviewFilter)) return 'invalid';
     const a = state.assessment;
     if (a !== undefined && (!a || typeof a !== "object" || a.index !== state.outcomes.length ||
         (a.effectsUnknown !== undefined && typeof a.effectsUnknown !== "boolean") || (a.reopenedReviewOnly !== undefined && typeof a.reopenedReviewOnly !== "boolean") || typeof a.reply !== "string" || a.reply.length > 64000 || !Number.isSafeInteger(a.tools) || a.tools < 0 ||
@@ -922,7 +926,11 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
           const milestone = verdict?.progress?.advanced
             ? createHash("sha256").update(`milestone:${verdict.progress.fingerprint}`).digest("hex") : undefined;
           const milestoneAdvanced = !!milestone && !state.progress!.receipts.includes(milestone);
-          if (!reportOnly && (!gapKey || state.progress!.gaps?.includes(gapKey) && !milestoneAdvanced && decisionRevision <= (priorCorrection?.decisionRevision ?? decisionRevision))) {
+          const review = verdict?.repetitionReview;
+          const reviewKey = review && createHash('sha256').update(JSON.stringify([review.evidence, review.reason]
+            .map(s => s.replace(/\s+/g, ' ').trim().toLowerCase()))).digest('hex');
+          const usefulReview = !!reviewKey && !state.progress!.reviews?.includes(reviewKey) && !reviewConsumed(state.progress!.reviewFilter, reviewKey);
+          if (!reportOnly && (!gapKey || state.progress!.gaps?.includes(gapKey) && !milestoneAdvanced && !usefulReview && decisionRevision <= (priorCorrection?.decisionRevision ?? decisionRevision))) {
             await context.status?.("DoD-Widerspruch: gleiche Abnahmelücke ohne belegten Fortschritt; erhaltener Bericht muss neu bewertet werden, keine Worker-Wiederholung.");
             throw new ExecutionAssessmentStalled("Acceptance gap repeated without semantic advancement; reconcile validator against retained evidence.");
           }
@@ -933,12 +941,16 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
           if (milestoneAdvanced) {
             state.progress!.receipts = [...state.progress!.receipts, milestone!].slice(-64);
             state.progress!.stalls = 0;
+            state.progress!.reviews = undefined; state.progress!.reviewFilter = undefined;
           }
-          if (!reportOnly && state.progress!.stalls >= MAX_STALLED_CORRECTIONS) throw new ExecutionAssessmentStalled();
+          if (!reportOnly && state.progress!.stalls >= MAX_STALLED_CORRECTIONS && !usefulReview) throw new ExecutionAssessmentStalled(
+            'Independent evidence-bound repetition review is missing or repeats its earlier justification; retained report requires reconciliation, not worker replay.');
           const admissionRounds = milestoneAdvanced || priorCorrection?.decisionRevision !== undefined && priorCorrection.decisionRevision !== decisionRevision
             ? 0 : priorCorrection?.admissionRounds ?? priorCorrection?.rounds ?? 0;
-          if (admissionRounds >= MAX_UNVERIFIED_CORRECTIONS) throw new ExecutionAssessmentStalled(
-            "No independently verified advancement in 12 consecutive corrections. Retained results require parent reconciliation; this is a stagnation hold, not a lifetime step limit.");
+          if (admissionRounds >= MAX_UNVERIFIED_CORRECTIONS && !milestoneAdvanced && !usefulReview) throw new ExecutionAssessmentStalled(
+            'Independent evidence-bound repetition review did not justify another useful correction. Retain the report for parent reconciliation; the count does not revoke the mandate.');
+          if (reviewKey && usefulReview) { state.progress!.reviews = [...state.progress!.reviews ?? [], reviewKey].slice(-64);
+            state.progress!.reviewFilter = consumeReview(state.progress!.reviewFilter, reviewKey); }
           const correction: SequentialState = structuredClone(state!);
           const settledReport = state.assessment?.reply ?? reply;
           const previousReport = settledReport.length <= STEP_RESULT_LIMIT ? settledReport : `${settledReport.slice(0, 3900)}\n[earlier report shortened; original source transcript retained]\n${settledReport.slice(-3900)}`;

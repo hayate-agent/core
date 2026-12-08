@@ -24,7 +24,7 @@ function fixture() {
   return { h, channel, runtime, time: (n: number) => { now = n; } };
 }
 
-test('pending wait -> shell status charge -> exhaustion -> blocked next and durable once-only attention -> restart', async () => {
+test('productive wait at repeated observations requests review without semantic budget termination', async () => {
   const f = fixture();
   const open = f.runtime.open.bind(f.runtime);
   let checks = 0;
@@ -38,8 +38,8 @@ test('pending wait -> shell status charge -> exhaustion -> blocked next and dura
         f.h.planContinuation(key, { state: 'waiting', next: 'Inspect existing dependency',
           wait: { reason: 'pending dependency', retryAfterMs: 60000, deadline: 1000000 } });
       } else {
-        await assert.rejects(f.h.guardWaitTool(key, 'bash', {}), /budget exhausted/);
-        await assert.rejects(f.h.guardWaitTool(key, 'bash', {}), /budget exhausted/);
+        await assert.rejects(f.h.guardWaitTool(key, 'bash', {}), /independent review required/);
+        await assert.rejects(f.h.guardWaitTool(key, 'bash', {}), /independent review required/);
         await f.h.guardWaitTool(key, 'plugin_dispatch', { action: 'status' });
         f.h.planContinuation(key, { state: 'blocked', next: 'Dependency complete; further integration needs operator mandate' });
       }
@@ -51,11 +51,11 @@ test('pending wait -> shell status charge -> exhaustion -> blocked next and dura
   assert.equal(f.h.state(key).task!.depth, 20);
   f.time(121000); await f.h.tick(); await f.h.drained();
   const task = f.h.snapshotSessions()[0].task!;
-  assert.equal(task.state, 'blocked');
-  assert.equal(task.termination, 'productive_budget_exhausted');
-  assert.match(task.next!, /Dependency complete/);
-  assert.equal(f.channel.sent.length, 1);
-  assert.match(f.channel.sent[0].text, /could not make progress.*continue/i);
+  assert.equal(task.state, 'active');
+  assert.equal(task.termination, undefined);
+  assert.ok(['invalid_response','inconclusive'].includes(task.recoveryRetry?.diagnostic ?? ''));
+  assert.equal(task.recoveryAdmission, undefined);
+  assert.equal(f.channel.sent.length, 0, 'a review requirement is not a request for operator continue');
   const sessions = JSON.parse(JSON.stringify(f.h.snapshotSessions()));
   await f.h.stop(0);
   const r = new FakeRuntime(); const h = new Harness({ completionCheck: confirmNonproductive, runtime: r, now: () => 181000 });
@@ -107,7 +107,7 @@ test('later completed dependency is consumed once at exhausted depth without wor
     s.prompt = async () => {
       consumed++;
       guardResultOrchestration(h, key, 'plugin_dispatch', { action: 'status' });
-      assert.throws(() => guardResultOrchestration(h, key, 'plugin_dispatch', { action: 'submit' }), /budget exhausted/);
+      assert.throws(() => guardResultOrchestration(h, key, 'plugin_dispatch', { action: 'submit' }), /independent assessment required/);
       h.planContinuation(key, { state: 'blocked', next: 'Review consumed; operator mandate needed for integration' });
       return 'Review result received; no effects replayed.';
     };
@@ -122,12 +122,12 @@ test('later completed dependency is consumed once at exhausted depth without wor
     assert.equal(consumed, 1);
     assert.equal(store.list(key).length, 1);
     assert.equal(h.state(key).task!.depth, 20);
-    assert.equal(channel.sent.filter(s => /could not make progress.*continue/i.test(s.text)).length, 1);
+    assert.equal(channel.sent.filter(s => /could not make progress.*continue/i.test(s.text)).length, 0);
   } finally { await h.stop(0); }
 });
 
 
-test('legacy blocked checkpoint persists attention before delivery and retries storage without model work', async () => {
+test('ambiguous legacy blocked checkpoint stays untouched without arithmetic stall notice', async () => {
   const f = fixture(); const task = f.h.state(key).task!;
   task.state = 'blocked'; task.depth = 20;
   let offline = true;
@@ -135,12 +135,12 @@ test('legacy blocked checkpoint persists attention before delivery and retries s
   try {
     await f.h.tick(); await new Promise(r => setTimeout(r, 10));
     assert.equal(f.channel.sent.length, 0);
-    assert.equal(f.h.outboxEntries().length, 1);
-    assert.ok(task.budgetAttentionId);
+    assert.equal(f.h.outboxEntries().length, 0);
+    assert.equal(task.budgetAttentionId, undefined);
     offline = false;
     await f.h.tick(); await f.h.drained();
     await f.h.tick(); await f.h.drained();
-    assert.equal(f.channel.sent.length, 1);
+    assert.equal(f.channel.sent.length, 0);
     assert.equal(f.runtime.sessions.size, 0);
   } finally { await f.h.stop(0); }
 });
