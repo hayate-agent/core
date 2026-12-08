@@ -227,7 +227,7 @@ test('atomic StateStore persistence roundtrip keeps audit, deadline, scope and i
 });
 
 
-test('unassessed twentieth proposal is blocked and cannot masquerade as host budget admission', async () => {
+test('unassessed twentieth proposal retains review ownership and cannot masquerade as host budget admission', async () => {
   for (const state of ['continue', 'blocked'] as const) {
     const runtime = new FakeRuntime();
     const h = new Harness({ runtime });
@@ -239,15 +239,11 @@ test('unassessed twentieth proposal is blocked and cannot masquerade as host bud
     await h.drained();
     const status = h.taskBudgetStatus(key, 'a');
     assert.equal(status.task.depth, 20);
-    assert.equal(status.task.termination, 'productive_budget_exhausted');
-    const reset = h.controlTaskBudget(key, 'a', 'reset', status.token, 'twenty', 'owner');
-    if (state === 'continue') await assert.rejects(reset, /not host budget-blocked/);
-    else {
-      // An unassessed model blocker is no longer terminal proof. The host,
-      // not that self-claim, seals the actually exhausted repetition budget.
-      await reset;
-      assert.equal(h.taskBudgetStatus(key, 'a').task.original, 'work');
-    }
+    assert.equal(status.task.termination, undefined);
+    assert.equal(status.task.state, 'active');
+    assert.equal(status.task.recoveryRetry?.diagnostic, 'unavailable');
+    assert.equal(status.task.recoveryAdmission, undefined);
+    await assert.rejects(h.controlTaskBudget(key, 'a', 'reset', status.token, 'twenty', 'owner'), /not host budget-blocked/);
   }
 });
 
@@ -295,13 +291,12 @@ test('legacy blocked checkpoints remain ambiguous even with exhaustion prose', a
   }
 });
 
-test('stagnation notice gives a simple continuation without internal mechanics', async () => {
+test('arithmetic count alone does not ask the operator for continuation', async () => {
   const f = fixture({ state: 'active', termination: undefined, explicitBlocked: undefined });
   await f.h.tick(); await f.h.drained();
   const text = f.ch.sent.map(s => s.text).join('\n');
-  assert.match(text, /authorized task/);
-  assert.match(text, /continue/i);
-  assert.doesNotMatch(text, /budget|administrator|task-budget/i);
+  assert.equal(text, '', 'no false semantic-stall notice from arithmetic alone');
+  assert.equal(f.task().termination, undefined);
 });
 
 

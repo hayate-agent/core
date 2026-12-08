@@ -26,7 +26,9 @@ for (const mode of ["tool-free", "dispatcher-metadata"] as const) test(`${mode}:
   await h.submit(msg("Inspect the existing result once")); await h.drained();
   assert.equal(turns, 20, "a fresh validation verdict or changing scheduler metadata is not task progress");
   assert.equal(repetitions(h.snapshotSessions()[0].tasks![0]), 20);
-  assert.equal(h.snapshotSessions()[0].tasks![0].termination, "productive_budget_exhausted");
+  assert.equal(h.snapshotSessions()[0].tasks![0].termination, undefined);
+  assert.equal(h.state('mem:room1').task?.recoveryRetry?.diagnostic, 'invalid_response');
+  assert.equal(h.state('mem:room1').task?.recoveryAdmission, undefined);
   await h.tick(); await h.drained(); assert.equal(turns, 20);
 });
 

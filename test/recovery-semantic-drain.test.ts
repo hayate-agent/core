@@ -35,7 +35,7 @@ test("semantic recovery uncertainty cannot poll forever by rephrasing the same q
 });
 
 for (const diagnostic of ["technical", "invalid_response", "unavailable"] as const) {
-  test(`${diagnostic}: exhausted retained assessment cannot buy unlimited inference after restart`, async () => {
+  test(`${diagnostic}: retained assessment retries with backoff after restart, never arithmetic termination`, async () => {
     let assessments = 0;
     const h = new Harness({ runtime: new FakeRuntime(() => assert.fail("no working replay")),
       completionCheck: async () => { assessments++; return undefined; } });
@@ -46,10 +46,12 @@ for (const diagnostic of ["technical", "invalid_response", "unavailable"] as con
     try {
       await h.recoverTasks(); await h.tick();
       const task = h.state(key).task!;
-      assert.equal(assessments, 0);
-      assert.equal(task.state, "blocked");
-      assert.equal(task.termination, "recovery_assessment_failed");
-      assert.equal(task.recoveryRetry?.attempts, 68);
+      assert.equal(assessments, 1);
+      assert.equal(task.state, "active");
+      assert.equal(task.termination, undefined);
+      assert.equal(task.recoveryRetry?.attempts, 69);
+      assert.ok(task.recoveryRetry!.nextAt > Date.now());
+      assert.equal(task.recoveryAdmission, undefined);
       assert.equal(h.pendingInputs().length, 0);
     } finally { await h.stop(0); }
   });
