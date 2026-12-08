@@ -69,7 +69,7 @@ completion. A generated continuation, worker grant or saved plan is not a new hu
 instruction and cannot invent an operator prohibition or broaden permission.
 
 An independent `continue` admits one concrete next step under the original scope,
-stop/expiry, dependency and budget fences. Technical/invalid judgments retain the
+stop/expiry, dependency and independent repetition-review fences. Technical/invalid judgments retain the
 settled Main reply for existing bounded assessment retry; they never replay the
 productive turn. Genuine semantic uncertainty grants no execution. The prompt
 strategy remains replaceable through the existing completion-strategy extension;

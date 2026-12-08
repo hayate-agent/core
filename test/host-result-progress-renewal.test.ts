@@ -25,9 +25,14 @@ for (const mode of ['progress', 'no-progress', 'replayed-progress', 'explicit-bl
       for (const [tool, args] of [['read', {path: 'retained-result'}], ['plugin_dispatch', {action: 'status', field: 'result', id: child.id}], ['plugin_subagent', {action: 'result'}]] as const)
         assert.doesNotThrow(() => guardResultOrchestration(h, key, tool, args), 'retained result evidence must be readable before assessment');
       for (const tool of ['bash', 'write', 'edit', 'plugin_dispatch_recovery'])
-        assert.throws(() => guardResultOrchestration(h, key, tool), /budget exhausted/, 'read-only reconciliation never grants effects');
-      assert.throws(() => guardResultOrchestration(h, key, 'plugin_dispatch', {action: 'submit'}), /budget exhausted/);
+        assert.throws(() => guardResultOrchestration(h, key, tool), /independent assessment required/, 'read-only reconciliation never grants effects');
+      assert.throws(() => guardResultOrchestration(h, key, 'plugin_dispatch', {action: 'submit'}), /independent assessment required/);
       assert.doesNotThrow(() => guardResultOrchestration(h, key, 'plugin_task_continuation', {state: 'continue'}));
+      const task = h.state(key).task!;
+      task.recoveryAdmission = { id: 'different-parent-turn', depth: task.depth + 1, original: task.original,
+        next: 'Independent parent step', repetitionReviewed: true };
+      assert.throws(() => guardResultOrchestration(h, key, 'bash', { command: 'borrow pending parent permit' }), /independent assessment required/);
+      task.recoveryAdmission = undefined;
     }
     if (turns === 2) {
       assert.ok(repetitions(h.state(key).task!) < 20, 'independent renewal precedes the productive follow-up');
@@ -58,8 +63,8 @@ for (const mode of ['progress', 'no-progress', 'replayed-progress', 'explicit-bl
   const task = h.snapshotSessions()[0]!.task!;
   if (mode !== 'explicit-block' && mode !== 'refusal') assert.ok(checks >= 1, 'child result gets independent assessment despite parent stagnation');
   assert.equal(turns, renew ? 2 : 1, 'only a novel independent milestone admits further work');
-  assert.equal(repetitions(task), renew ? 1 : 20);
-  assert.equal(task.state, renew ? 'completed' : 'blocked');
+  assert.equal(repetitions(task), renew ? 1 : mode === 'explicit-block' || mode === 'refusal' ? 20 : 21);
+  assert.equal(task.state, renew ? 'completed' : mode === 'no-progress' || mode === 'replayed-progress' ? 'active' : 'blocked');
   if (renew) assert.equal(task.termination, undefined);
   await h.tick(); await h.drained(); assert.equal(turns, renew ? 2 : 1);
 });

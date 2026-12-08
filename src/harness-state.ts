@@ -56,6 +56,9 @@ export interface DurableTask {
   contextPreparation?: "compact" | "handover";
   depth: number;
   repetition?: RepetitionBudget;
+  /** Recent independent justifications, not counter resets or working-model claims. */
+  repetitionReviews?: string[];
+  repetitionReviewFilter?: string;
   expiresAt?: number;
   anchor?: Inbound["completionAnchor"];
   /** Cron occurrence context; unfinished occurrences reopen this exact transcript. */
@@ -92,6 +95,8 @@ export interface DurableTask {
   recoveryAdmission?: { id: string; depth: number; next: string; original: string; expiresAt?: number;
     /** Operator-input watermark the admitting assessment saw; any newer operator input voids the admission. */
     operatorMark?: string;
+    /** Host checked independent semantic justification at this exact admission. */
+    repetitionReviewed?: true;
     /** Scheduler permission for this parent step only, never worker replay authority. */
     independent?: { evidence: string; taskId: string; sessionKey: string } };
   recoveryAttentionId?: string;

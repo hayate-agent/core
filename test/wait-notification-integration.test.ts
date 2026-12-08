@@ -29,7 +29,7 @@ for (const depth of [19, 20]) {
       assert.equal(h.state(key).task!.depth, depth, 'status is budget-free');
       if (depth === 20) {
         await assert.rejects(h.guardWaitTool(key, 'bash', {}), error => {
-          assert.match(toolGuardDenialReason(error), /^continuation_budget_exhausted:/);
+          assert.match(toolGuardDenialReason(error), /^continuation_assessment_required:/);
           return true;
         });
       } else {
@@ -48,8 +48,7 @@ for (const depth of [19, 20]) {
     try {
       await h.tick(); await h.drained();
       assert.ok(checked);
-      assert.equal(channel.sent.length, depth === 20 ? 2 : 1);
-      if (depth === 20) assert.match(channel.sent[0].text, /could not make progress.*continue/i);
+      assert.equal(channel.sent.length, 1, 'review signal does not ask operator to renew authority');
       assert.equal(channel.sent.at(-1)!.meta?.presentation, 'progress');
       const task = h.snapshotSessions()[0].task!;
       assert.equal(task.depth, 20);

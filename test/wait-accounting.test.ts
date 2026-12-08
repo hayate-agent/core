@@ -72,8 +72,8 @@ test("productive tool in wait charges once, persists before effect; waiting pros
   try {
     await f.h.tick(); await f.h.drained(); assert.equal(effects, 1);
     f.runtime.sessions.get(key)!.prompt = async () => {
-      await assert.rejects(f.h.guardWaitTool(key, "bash", {}), /budget exhausted/);
-      await assert.rejects(f.h.guardWaitTool(key, "plugin_dispatch", { action: "submit" }), /budget exhausted/);
+      await assert.rejects(f.h.guardWaitTool(key, "bash", {}), /independent review required/);
+      await assert.rejects(f.h.guardWaitTool(key, "plugin_dispatch", { action: "submit" }), /independent review required/);
       wait(f.h); return "NO_REPLY";
     };
     f.time(121000); await f.h.tick(); await f.h.drained();
@@ -91,11 +91,11 @@ test("wait to productive continuation spends next step, depth20 retains blocked 
     try {
       await f.h.tick(); await f.h.drained();
       const task = f.h.state(key).task!;
-      assert.equal(calls, depth === 19 ? 2 : 1);
-      assert.equal(task.depth, 20); assert.equal(task.state, "blocked");
-      assert.equal(task.termination, "productive_budget_exhausted");
-      assert.equal(task.next, "Perform remaining authorized work");
-      assert.equal(task.wait?.reason, "delivery running");
+      assert.equal(calls, 1);
+      assert.equal(task.depth, depth); assert.equal(task.state, "active");
+      assert.equal(task.termination, undefined);
+      assert.equal(task.recoveryAdmission, undefined);
+      assert.equal(task.recoveryRetry?.diagnostic, 'invalid_response');
     } finally { await f.h.stop(0); }
   }
 });

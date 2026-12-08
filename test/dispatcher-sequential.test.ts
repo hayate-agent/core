@@ -2097,6 +2097,35 @@ test("verified milestones permit more than twelve corrections of the same step",
   assert.equal(turns, 40);
 });
 
+test('independent useful corrections exceed twelve rounds without claiming milestone progress', async t => {
+  let turns = 0;
+  const env = await setup(t, {
+    worker: () => ++turns < 18 ? 'Diagnostic outcome retained\nSTEP-STATUS: progress: next branch' : 'All authorized outcomes verified\nSTEP-STATUS: complete',
+    verdict: prompt => {
+      if (turns >= 3 && turns < 18) assert.match(prompt, /HOST REPETITION REVIEW/);
+      return turns < 18 ? JSON.stringify({ state: 'continue', next: 'Resolve remaining original criterion',
+        repetitionReview: { evidence: `Eliminated diagnostic branch ${turns}`, reason: `Untried branch ${turns + 1} can resolve the same criterion` } }) : '{"state":"completed"}';
+    },
+  });
+  const result = await env.run('Diagnose and deliver the authorized correction');
+  assert.equal(result.status, 'completed'); assert.equal(turns, 18);
+});
+
+test('worker review history cannot replay an identity evicted from the recent window', async t => {
+  let turns = 0;
+  const env = await setup(t, {
+    worker: () => { turns++; return 'Diagnostic branch inspected\nSTEP-STATUS: progress: next branch'; },
+    verdict: () => {
+      const n = turns <= 65 ? turns : 1;
+      return JSON.stringify({ state: 'continue', next: 'Resolve remaining original criterion',
+        repetitionReview: { evidence: `Verified branch ${n}`, reason: `Untried alternative ${n}` } });
+    },
+  });
+  const result = await env.run('Diagnose and deliver the authorized correction');
+  assert.equal(result.diagnosticCode, 'assessment-stalled'); assert.equal(turns, 66);
+  assert.equal(state(result.checkpoint).progress?.reviews?.length, 64);
+});
+
 test("repeated milestone claims cannot bypass no-tool stagnation", async t => {
   const env = await setup(t, {
     worker: () => "unchanged analysis\nSTEP-STATUS: progress: continue",

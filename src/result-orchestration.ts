@@ -29,8 +29,10 @@ export function guardResultOrchestration(harness: Harness, key: string, tool: st
     ["read", "grep", "find", "ls"].includes(tool) ||
     tool === "plugin_subagent" && ["list", "result"].includes(String(plan?.action)) ||
     tool === "plugin_task_continuation");
+  // A queued parent admission belongs to its exact non-host turn. An unrelated
+  // child result can never borrow it for productive effects.
   if ((!task || repetitions(task) >= 20) && !reconciliationRead &&
       !(tool === "plugin_task_continuation" && plan?.state !== "continue") &&
       !(["plugin_dispatch", "plugin_worker_tasks"].includes(tool) && plan?.action === "status"))
-    throw new ToolGuardError("continuation_budget_exhausted", `Task ${mandate.taskId}: productive continuation budget exhausted; status rechecks only`);
+    throw new ToolGuardError("continuation_assessment_required", `Task ${mandate.taskId}: independent assessment required before effects; retained result/status reconciliation only`);
 }

@@ -75,7 +75,7 @@ try {
  // child can propose its read-only reconciliation for independent assessment;
  // the proposal itself never renews allowance or executes another worker.
  task.depth=0;task.repetition.repetitions=20;task.repetition.progressPolicy=2;
- assert.match((await emit('plugin_dispatch',{action:'submit'})).reason,/budget/i);
+ assert.match((await emit('plugin_dispatch',{action:'submit'})).reason,/continuation_assessment_required/i);
  assert.notEqual((await emit('plugin_task_continuation',{state:'continue',next:'Assess retained result'}))?.block,true);
  assert.throws(()=>harness.planContinuation('main',{state:'continue',next:'Assess retained result'}),/active working turn/, 'a synthetic tool-hook check is still not an active working turn');
  assert.equal(task.repetition.repetitions,20);
