@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { Dispatcher } from "../src/dispatcher.js";
 import { ExecutionStore } from "../src/execution.js";
 
 for (const mode of ["settleIntent", "recovery-adoption"] as const) test(`${mode} retains unresolved worker receipts and prunes resolved receipts`, async t => {
@@ -32,4 +33,41 @@ for (const mode of ["settleIntent", "recovery-adoption"] as const) test(`${mode}
   assert.equal(store.list().find(row => row.id === task.id)?.settledEffect?.result, "done");
   assert.equal(store.turn("uncertain", session)?.toolEvidence?.calls[0]?.state, "unknown");
   assert.equal(store.turn("resolved", session), undefined);
+});
+
+test("dispatcher restart preserves a paused worker's unresolved tool receipt without replay", async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "paused-worker-evidence-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "ledger.json");
+  const original = new ExecutionStore(file); await original.load();
+  const task = await original.submit("parent", "request", "work", "direct");
+  const claim = await original.claim(task.id);
+  assert.ok(claim.token);
+  const session = `dispatch:${task.id}:${claim.token}`;
+  await original.beginTurn("worker", session);
+  await original.recordTurnToolDispatch("worker", session, "call", "write", {});
+  await original.control(task.id, "pause");
+  assert.equal(original.list()[0]?.status, "paused");
+  assert.equal(original.turn("worker", session)?.toolEvidence?.calls[0]?.state, "pending");
+
+  const restored = new ExecutionStore(file); await restored.load();
+  await restored.reconcileSettledTurns(new Set());
+  let workerRuns = 0;
+  const dispatcher = new Dispatcher(restored, { name: "direct", version: 1, replaySafe: false,
+    execute: async () => { workerRuns++; return "unexpected replay"; },
+  }, 1, async () => {}, () => {});
+  try {
+    await dispatcher.start();
+    await dispatcher.activateParent("parent");
+    assert.equal(workerRuns, 0);
+  } finally {
+    await dispatcher.stop();
+  }
+
+  const persisted = new ExecutionStore(file); await persisted.load();
+  assert.equal(persisted.list()[0]?.status, "paused");
+  const calls = persisted.turn("worker", session)?.toolEvidence?.calls;
+  assert.deepEqual(calls?.map(({ id, name, state }) => ({ id, name, state })), [
+    { id: "call", name: "write", state: "unknown" },
+  ]);
 });
