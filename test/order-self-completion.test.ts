@@ -1505,3 +1505,88 @@ test("agent evidence closure (Option 1) closes a stalled order with one notice a
   await assert.rejects(h.agentEvidenceClose("mem:room1", ref.id, store.coreTask(ref.id)!.revision, "again"), /not open/);
   assert.equal(store.coreTask(other.id)!.operatorStatus, "open", "other orders stay untouched");
 });
+
+// Live shape of the stuck Option-1 orders: closure-only, interrupted, paused with one question under
+// evidence policy 2 because the assessor demanded proof that the closure itself had already happened.
+// The stub models that circular assessor: without the host closure framing it can only say "continue".
+const circularAssessor = (checks: string[], remaining = false) => async (_input: unknown, evidence: string) => {
+  checks.push(evidence);
+  const framed = (JSON.parse(evidence) as { closureReassessment?: string }).closureReassessment;
+  if (remaining) return { state: "continue" as const, next: "Implement the remaining endpoint", acceptance: { missing: "The endpoint is not implemented yet." } };
+  return framed && /consequence of a completed verdict/.test(framed) ? { state: "completed" as const }
+    : { state: "continue" as const, acceptance: { missing: "Proof that the Option-1 flow closed this order." } };
+};
+
+async function stalledClosureOnly(t: import("node:test").TestContext, checks: string[], remaining = false) {
+  const store = await storeFixture(t);
+  const seen: string[] = [];
+  const h = new Harness({ runtime: new FakeRuntime(text => (seen.push(text), "unused")), executionStore: store, taskLifecycle: { enabled: true },
+    completionCheck: circularAssessor(checks, remaining) as never });
+  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const original = "Close this properly via Option 1";
+  const ref = await store.enrollTask("mem:room1", "order", original, "order", "operator");
+  await store.beginTurn("turn-1", "mem:room1");
+  await store.settleTurn("turn-1", "mem:room1", { consumed: [], outbox: [], taskOutcome: { ref, expectedRevision: 1, eventId: "turn-1",
+    technical: { state: "failed", evidence: "⚠️ Turn interrupted. Its effects could not be fully verified, so it was not run again." } } });
+  h.restoreSessions([{ key: "mem:room1", replyTo: ROOM, tasks: [{ id: "order", taskRef: ref, original, state: "blocked", depth: 0,
+    recoveryEnrollment: "current", lastReply: "⚠️ Turn interrupted. Its effects could not be fully verified, so it was not run again.",
+    closureOnly: true, evidenceReconciled: ref.generation, evidenceStalled: true, evidencePolicy: 2, evidenceQuestion: ref.generation,
+    evidenceMissing: "Proof that the Option-1 flow closed this order.", recoveryAttentionId: "task-recovery:mem:room1:order",
+    supervisorDecision: { verdict: "continue" }, anchor: { id: "order", task: original, receivedAt: 1, replyTo: ROOM } }] }]);
+  const s = h.sessions.get("mem:room1")!;
+  const settle = async (rounds = 5) => {
+    for (let i = 0; i < rounds && store.coreTask(ref.id)!.operatorStatus === "open"; i++) {
+      const task = h["tasks"](s).find((item: { id: string }) => item.id === "order");
+      if (task?.recoveryRetry) task.recoveryRetry.nextAt = 0;
+      await h["pump"](s); await h.tick(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 200))]); await store.quiesce();
+    }
+  };
+  return { store, h, channel, ref, s, seen, settle };
+}
+
+test("a stalled closure-only order closes without operator input under the closure framing, with one notice and the reopen veto", async t => {
+  const checks: string[] = [];
+  const { store, h, channel, ref, s, seen, settle } = await stalledClosureOnly(t, checks);
+  await h.recoverTasks(); // restart/activation only: no operator message
+  await settle();
+  assert.ok(checks.length >= 1, "independent read-only reassessment ran");
+  assert.ok(checks.every(evidence => JSON.parse(evidence).closureReassessment), "closure reassessment carries the host framing");
+  assert.equal(seen.length, 0, "no work started or replayed");
+  assert.equal(store.coreTask(ref.id)!.operatorStatus, "done", "closed without operator input");
+  assert.equal(store.coreTask(ref.id)!.receipts.at(-1)!.kind, "evidence-close");
+  for (let i = 0; i < 10 && !channel.sent.some(m => m.text.includes(`/orders reopen ${ref.id}`)); i++) {
+    await h["pump"](s); await h.tick(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 100))]);
+  }
+  assert.equal(channel.sent.filter(m => m.text.includes(`/orders reopen ${ref.id}`)).length, 1, "exactly one closure notice with the veto");
+  assert.equal(channel.sent.filter(m => m.text.includes("/orders done")).length, 0, "no further question");
+  const task = h["tasks"](s).find((item: { id: string }) => item.id === "order");
+  assert.equal(task.state, "completed");
+  // Veto: the operator's /orders reopen restores the order (new generation), the host does not re-close it on restart.
+  await h.operatorTaskDecision(ref.id, "reopen", "command:veto", "Not done yet", "mem:room1");
+  assert.equal(store.coreTask(ref.id)!.operatorStatus, "open");
+  assert.equal(store.coreTask(ref.id)!.generation, ref.generation + 1);
+  await h.recoverTasks(); await h.tick(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 200))]); await store.quiesce();
+  assert.equal(store.coreTask(ref.id)!.operatorStatus, "open", "a vetoed order is not closed again by the host");
+  assert.ok(!h["tasks"](s).some((item: { taskRef?: { generation: number }; closureOnly?: boolean }) =>
+    item.taskRef?.generation === ref.generation + 1 && item.closureOnly), "the reopened generation is an ordinary order, not a closure-only owner");
+  assert.equal(channel.sent.filter(m => m.text.includes(`/orders reopen ${ref.id}`)).length, 1, "no second closure notice");
+});
+
+test("a stalled closure-only order with genuinely remaining work is neither closed nor restarted", async t => {
+  const checks: string[] = [];
+  const { store, h, channel, ref, s, seen, settle } = await stalledClosureOnly(t, checks, true);
+  await h.recoverTasks();
+  await settle(6);
+  assert.ok(checks.length >= 1, "reassessed once under the new policy");
+  assert.equal(seen.length, 0, "never restarted: a continue verdict admits no work for a closure-only owner");
+  assert.equal(store.coreTask(ref.id)!.operatorStatus, "open", "not closed");
+  assert.equal(channel.sent.filter(m => m.text.includes("/orders reopen")).length, 0, "no closure notice");
+  const task = h["tasks"](s).find((item: { id: string }) => item.id === "order");
+  assert.equal(task.closureOnly, true); assert.equal(task.recoveryAdmission, undefined); assert.equal(task.next, undefined);
+  // Re-armed once per policy, not per restart.
+  task.state = "blocked"; task.evidenceStalled = true; task.recoveryRetry = undefined; task.recoveryAssessment = undefined;
+  const before = checks.length;
+  await h.recoverTasks(); await settle(2);
+  assert.equal(checks.length, before, "no further automatic reassessment loop");
+  assert.equal(seen.length, 0);
+});
