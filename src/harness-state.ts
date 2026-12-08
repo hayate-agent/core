@@ -56,6 +56,9 @@ export interface DurableTask {
   contextPreparation?: "compact" | "handover";
   depth: number;
   repetition?: RepetitionBudget;
+  /** Recent independent justifications, not counter resets or working-model claims. */
+  repetitionReviews?: string[];
+  repetitionReviewFilter?: string;
   expiresAt?: number;
   anchor?: Inbound["completionAnchor"];
   /** Cron occurrence context; unfinished occurrences reopen this exact transcript. */
@@ -92,6 +95,8 @@ export interface DurableTask {
   recoveryAdmission?: { id: string; depth: number; next: string; original: string; expiresAt?: number;
     /** Operator-input watermark the admitting assessment saw; any newer operator input voids the admission. */
     operatorMark?: string;
+    /** Host checked independent semantic justification at this exact admission. */
+    repetitionReviewed?: true;
     /** Scheduler permission for this parent step only, never worker replay authority. */
     independent?: { evidence: string; taskId: string; sessionKey: string } };
   recoveryAttentionId?: string;
@@ -120,6 +125,8 @@ export interface DurableTask {
   silentTurns?: number;
   /** Order generation for which the single evidence-stalled question was already issued (never repeated). */
   evidenceQuestion?: number;
+  /** Latest concrete acceptance gap the independent assessor named for a refused closure (shown in the question). */
+  evidenceMissing?: string;
   /** This stalled order carries the conversation's one unanswered question (others pause silently). */
   evidenceAsked?: true;
   /** Visible assessor questions issued for this order (bounded; one per operator round). */
@@ -173,6 +180,8 @@ export interface SessionState {
   tasks?: DurableTask[];
   /** Historical generated inbox entries retained by the upgrade boundary, never pumped. */
   heldRecoveryInputs?: Inbound[];
+  /** Delivery IDs known to have been rejected before native delivery. */
+  rejectedNativeInputs?: Record<string, string>;
   completionRecent?: NonNullable<Inbound["completionContext"]>["recent"];
   statusDelivered?: Record<string, string>;
   /** Most recent main-turn silence observation; not a failure or a stop. */

@@ -50,7 +50,7 @@ test("later operator messages of the same conversation are evidence for older or
   assert.deepEqual(laterOperatorInput(book, "room", old).map(m => m.text), ["The sprint is already started"]);
 });
 
-test("an independently completed foreground turn closes its order without an extra notice", async t => {
+test("an independently completed foreground turn closes its order with exactly one notice (Option 1)", async t => {
   const store = await storeFixture(t);
   let calls = 0;
   const h = new Harness({ runtime: new FakeRuntime(() => "All To Do tickets are already in the new sprint; nothing left."), executionStore: store,
@@ -61,7 +61,7 @@ test("an independently completed foreground turn closes its order without an ext
   const order = store.tasks()[0];
   assert.equal(order.operatorStatus, "done");
   assert.equal(order.receipts.at(-1)!.kind, "evidence-close");
-  assert.equal(channel.sent.filter(s => s.text.includes("/orders reopen")).length, 0, "the reply itself is the single message");
+  assert.equal(channel.sent.filter(s => s.text.includes("/orders reopen")).length, 1, "exactly one closure notice with veto");
 });
 
 test("a retained background order assessed as completed closes with exactly one notice and no reminders", async t => {
@@ -279,15 +279,13 @@ test("a pre-upgrade admission without watermark fails closed once later operator
   assert.ok(!seen.some(text => /Resume the explicitly authorized task/.test(text)), "legacy unmarked continuation withdrawn");
 });
 
-test("later operator input that was cut or omitted marks truncation and blocks self-closure", async t => {
+test("a cut operator message marks truncation and blocks self-closure", async t => {
   const store = await storeFixture(t);
   const old = await store.enrollTask("mem:room1", "old", "Plan the sprint", "old", "operator");
-  await store.enrollTask("mem:room1", "long", "x".repeat(2500), "long", "operator");
+  await store.enrollTask("mem:room1", "long", "x".repeat(8500), "long", "operator");
   const later = store.laterOperatorInput("mem:room1", old);
   assert.equal(later[0].truncated, true);
-  for (let i = 0; i < 5; i++) await store.enrollTask("mem:room1", `m${i}`, `message ${i} ` + "y".repeat(1900), `m${i}`, "operator");
-  const bounded = store.laterOperatorInput("mem:room1", old);
-  assert.equal(bounded.length, 4); assert.equal(bounded[0].truncated, true, "omitted older later messages are signalled");
+
   let h!: Harness;
   h = new Harness({ runtime: new FakeRuntime(() => "unused"), executionStore: store, taskLifecycle: { enabled: true }, completionCheck: async () => ({ state: "completed" }) });
   const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
@@ -297,7 +295,7 @@ test("later operator input that was cut or omitted marks truncation and blocks s
   assert.equal(store.coreTask(old.id)!.operatorStatus, "open", "incompletely assessed later input never closes");
 });
 
-test("cut later input never stands in for the order's own open todos either", async t => {
+test("omitted older input never overrides the order's own open todos", async t => {
   const store = await storeFixture(t);
   const old = await store.enrollTask("mem:room1", "old", "Plan the sprint", "old", "operator");
   await store.beginTurn("plan", "mem:room1");
@@ -309,7 +307,7 @@ test("cut later input never stands in for the order's own open todos either", as
   h.restoreSessions([{ key: "mem:room1", replyTo: ROOM, tasks: [{ id: "old", taskRef: old, original: "Plan the sprint", state: "active", depth: 1,
     recoveryEnrollment: "current", lastReply: "Planned.", anchor: { id: "old", task: "Plan the sprint", receivedAt: 1, replyTo: ROOM } }] }]);
   const s = h.sessions.get("mem:room1")!; const task = h["tasks"](s).find((item: { id: string }) => item.id === "old");
-  const later = store.laterOperatorInput("mem:room1", old); assert.ok(later[0].truncated);
+  const later = store.laterOperatorInput("mem:room1", old); assert.match(later[0].text, /Older operator messages omitted/);
   assert.equal(await h["closeOrderByEvidence"](s, task, "e1", "Planned", true, store.coreTask(old.id)!.revision, later, store.operatorMark("mem:room1")), "refused");
 });
 
@@ -370,6 +368,72 @@ test("a pre-upgrade completed verdict whose order stayed technically open is rea
   }
   assert.equal(seen.length, 0, "no work");
   assert.equal(store.coreTask(ref.id)!.operatorStatus, "done");
+});
+
+test("a final result whose last turn was interrupted (technical failed) is reassessed for closure only and closes", async t => {
+  const store = await storeFixture(t);
+  const seen: string[] = []; let checks = 0;
+  const h = new Harness({ runtime: new FakeRuntime(text => (seen.push(text), "unused")), executionStore: store, taskLifecycle: { enabled: true },
+    completionCheck: async () => (checks++, { state: "completed" }) });
+  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const ref = await store.enrollTask("mem:room1", "order", "Carry over", "order", "operator");
+  await store.beginTurn("turn-1", "mem:room1");
+  await store.settleTurn("turn-1", "mem:room1", { consumed: [], outbox: [], taskOutcome: { ref, expectedRevision: 1, eventId: "turn-1", technical: { state: "failed", evidence: "Turn interrupted." } } });
+  h.restoreSessions([{ key: "mem:room1", replyTo: ROOM, tasks: [{ id: "order", taskRef: ref, original: "Carry over", state: "completed", depth: 1,
+    recoveryEnrollment: "current", lastReply: "Moved.", anchor: { id: "order", task: "Carry over", receivedAt: 1, replyTo: ROOM } }] }]);
+  await h.recoverTasks();
+  const s = h.sessions.get("mem:room1")!; const task = h["tasks"](s).find((item: { id: string }) => item.id === "order");
+  assert.ok(task.recoveryRetry && task.closureOnly, "closure-only owner for an interrupted final result");
+  task.recoveryRetry.nextAt = 0;
+  for (let i = 0; i < 5 && store.coreTask(ref.id)!.operatorStatus === "open"; i++) {
+    await h["pump"](s); await h.tick(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 300))]); await store.quiesce();
+  }
+  assert.equal(seen.length, 0, "no work restarted");
+  assert.ok(checks >= 1, "independent check ran");
+  assert.equal(store.coreTask(ref.id)!.operatorStatus, "done");
+});
+
+test("an order whose turn was interrupted before any result (task still active) is reassessed for closure only and closes", async t => {
+  const store = await storeFixture(t);
+  const seen: string[] = []; let checks = 0;
+  const h = new Harness({ runtime: new FakeRuntime(text => (seen.push(text), "unused")), executionStore: store, taskLifecycle: { enabled: true },
+    completionCheck: async () => (checks++, { state: "completed" }) });
+  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const ref = await store.enrollTask("mem:room1", "order", "Close it properly", "order", "operator");
+  await store.beginTurn("turn-1", "mem:room1");
+  await store.settleTurn("turn-1", "mem:room1", { consumed: [], outbox: [], taskOutcome: { ref, expectedRevision: 1, eventId: "turn-1", technical: { state: "failed", evidence: "Turn interrupted." } } });
+  h.restoreSessions([{ key: "mem:room1", replyTo: ROOM, tasks: [{ id: "order", taskRef: ref, original: "Close it properly", state: "active", depth: 0,
+    recoveryEnrollment: "current", lastReply: "Turn interrupted.", anchor: { id: "order", task: "Close it properly", receivedAt: 1, replyTo: ROOM } }] }]);
+  await h.recoverTasks();
+  const s = h.sessions.get("mem:room1")!; const task = h["tasks"](s).find((item: { id: string }) => item.id === "order");
+  assert.ok(task.closureOnly, "closure-only owner for an interrupted turn without result");
+  if (task.recoveryRetry) task.recoveryRetry.nextAt = 0;
+  for (let i = 0; i < 5 && store.coreTask(ref.id)!.operatorStatus === "open"; i++) {
+    await h["pump"](s); await h.tick(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 300))]); await store.quiesce();
+  }
+  assert.equal(seen.length, 0, "the interrupted turn is never replayed");
+  assert.ok(checks >= 1, "independent check ran");
+  assert.equal(store.coreTask(ref.id)!.operatorStatus, "done");
+});
+
+test("an interrupted order whose independent check says work remains is not restarted", async t => {
+  const store = await storeFixture(t);
+  const seen: string[] = [];
+  const h = new Harness({ runtime: new FakeRuntime(text => (seen.push(text), "unused")), executionStore: store, taskLifecycle: { enabled: true },
+    completionCheck: async () => ({ state: "continue", next: "Do the remaining work" }) });
+  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const ref = await store.enrollTask("mem:room1", "order", "Build it", "order", "operator");
+  await store.beginTurn("turn-1", "mem:room1");
+  await store.settleTurn("turn-1", "mem:room1", { consumed: [], outbox: [], taskOutcome: { ref, expectedRevision: 1, eventId: "turn-1", technical: { state: "failed", evidence: "Turn interrupted." } } });
+  h.restoreSessions([{ key: "mem:room1", replyTo: ROOM, tasks: [{ id: "order", taskRef: ref, original: "Build it", state: "active", depth: 0,
+    recoveryEnrollment: "current", anchor: { id: "order", task: "Build it", receivedAt: 1, replyTo: ROOM } }] }]);
+  await h.recoverTasks();
+  const s = h.sessions.get("mem:room1")!;
+  for (let i = 0; i < 3; i++) {
+    await h["pump"](s); await h.tick(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 300))]); await store.quiesce();
+  }
+  assert.equal(seen.length, 0, "no work restarted");
+  assert.equal(store.coreTask(ref.id)!.operatorStatus, "open");
 });
 
 test("a busy conversation (dozens of later messages) is assessed in full and a finished order closes", async t => {
@@ -537,14 +601,44 @@ test("a steered follow-up whose ledger write fails is not steered but runs as it
   await entered.promise;
   const session = h.sessions.get("mem:room1")!.session!; const steer = session.steer.bind(session);
   session.steer = async (text: string) => { steers++; return steer(text); };
-  const enroll = store.enrollTask.bind(store); let failOnce = true;
-  store.enrollTask = async (...args: Parameters<typeof store.enrollTask>) => { if (failOnce) { failOnce = false; throw Error("disk full"); } return enroll(...args); };
+  const clarify = store.clarifyTaskFromSteering.bind(store); let failOnce = true;
+  store.clarifyTaskFromSteering = async (...args: Parameters<typeof store.clarifyTaskFromSteering>) => { if (failOnce) { failOnce = false; throw Error("disk full"); } return clarify(...args); };
   await h.submit({ ...msg("Also move the bugs."), id: "steer-2" });
   assert.equal(steers, 0, "unledgered operator input never reaches the running turn");
   release.resolve(); await h.drained();
   assert.ok(seen.some(text => text.includes("Also move the bugs.")), "it ran as its own turn");
   assert.ok(store.tasks().some(task => task.sources.some(src => src.text === "Also move the bugs.")), "and was ledgered then");
 });
+
+for (const mode of ["steer", "followUp"] as const) for (const failure of ["clarify", "enroll"] as const) {
+  test(`explicit ${mode} is held when ${failure} ledger write fails`, async t => {
+    const store = await storeFixture(t);
+    const release = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
+    const seen: string[] = [];
+    const runtime = new FakeRuntime(async text => { seen.push(text); if (text.includes("Carry over")) { entered.resolve(); await release.promise; } return "ok"; });
+    const h = new Harness({ runtime, executionStore: store, taskLifecycle: { enabled: true }, busyMode: "steer", completionCheck: async () => ({ state: "waiting", reason: "x" }) });
+    h.addChannel(new MemoryChannel()); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+    void h.submit({ ...msg("Carry over all To Do tickets"), id: "op" });
+    await entered.promise;
+    const session = h.sessions.get("mem:room1")!.session!;
+    let deliveries = 0;
+    session.steer = async () => { deliveries++; };
+    session.followUp = async () => { deliveries++; };
+    if (failure === "clarify") store.clarifyTaskFromSteering = async () => { throw Error("disk full"); };
+    else {
+      store.taskIsOpen = () => false;
+      store.enrollTask = async () => { throw Error("disk full"); };
+    }
+    await h.submit({ ...msg("Also move the bugs."), id: `explicit-${mode}-${failure}`, deliveryMode: mode });
+    const state = h.sessions.get("mem:room1")!;
+    assert.equal(deliveries, 0);
+    assert.equal(state.heldRecoveryInputs?.[0]?.deliveryMode, mode);
+    assert.equal(state.queue.length, 0);
+    release.resolve(); await h.drained();
+    assert.equal(seen.some(text => text.includes("Also move the bugs.")), false);
+    assert.equal(h.snapshotSessions().find(s => s.key === "mem:room1")?.heldRecoveryInputs?.[0]?.deliveryMode, mode);
+  });
+}
 
 test("a turn that settles during the steered ledger write gets the follow-up as its own next turn", async t => {
   const store = await storeFixture(t);
@@ -557,9 +651,9 @@ test("a turn that settles during the steered ledger write gets the follow-up as 
   await entered.promise;
   const session = h.sessions.get("mem:room1")!.session!; const steer = session.steer.bind(session);
   session.steer = async (text: string) => { steers++; return steer(text); };
-  const enroll = store.enrollTask.bind(store);
-  store.enrollTask = async (...args: Parameters<typeof store.enrollTask>) => {
-    const ref = await enroll(...args);
+  const clarify = store.clarifyTaskFromSteering.bind(store);
+  store.clarifyTaskFromSteering = async (...args: Parameters<typeof store.clarifyTaskFromSteering>) => {
+    const ref = await clarify(...args);
     if (args[2] === "Also move the bugs.") { release.resolve(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 300))]); }
     return ref;
   };
@@ -578,9 +672,9 @@ test("a stop during the steered ledger write discards the follow-up instead of r
   const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
   void h.submit({ ...msg("Carry over all To Do tickets"), id: "op" });
   await entered.promise;
-  const enroll = store.enrollTask.bind(store);
-  store.enrollTask = async (...args: Parameters<typeof store.enrollTask>) => {
-    const ref = await enroll(...args);
+  const clarify = store.clarifyTaskFromSteering.bind(store);
+  store.clarifyTaskFromSteering = async (...args: Parameters<typeof store.clarifyTaskFromSteering>) => {
+    const ref = await clarify(...args);
     if (args[2] === "Also move the bugs.") { const stopping = h.stopConversation("mem:room1"); release.resolve(); await stopping.catch(() => {}); }
     return ref;
   };
@@ -676,9 +770,9 @@ test("a checkpoint taken during the steered ledger write (turn settling) still p
   await entered.promise;
   const sessions = () => [...h.sessions.values()];
   let snapshotDuringWrite: string[] = [];
-  const enroll = store.enrollTask.bind(store);
-  store.enrollTask = async (...args: Parameters<typeof store.enrollTask>) => {
-    const ref = await enroll(...args);
+  const clarify = store.clarifyTaskFromSteering.bind(store);
+  store.clarifyTaskFromSteering = async (...args: Parameters<typeof store.clarifyTaskFromSteering>) => {
+    const ref = await clarify(...args);
     if (args[2] === "Also move the bugs.") {
       release.resolve(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 300))]);
       // What a crash right now would recover from: the durable inbox snapshot.
@@ -1288,7 +1382,7 @@ test("the upgrade re-arm never touches a paused order with remaining work (not c
   assert.equal(checks, 0); assert.equal(seen.length, 0, "no work");
 });
 
-test("a backlog order the conversation has moved past closes silently; only an awaited order notifies", async t => {
+test("a backlog order the conversation has moved past is closed with its own single notice (Option 1)", async t => {
   const store = await storeFixture(t);
   const h = new Harness({ runtime: new FakeRuntime(() => "unused"), executionStore: store, taskLifecycle: { enabled: true },
     completionCheck: async () => ({ state: "completed" }) });
@@ -1309,10 +1403,10 @@ test("a backlog order the conversation has moved past closes silently; only an a
   assert.equal(store.coreTask(old.id)!.receipts.at(-1)!.kind, "evidence-close");
   assert.equal(store.coreTask(latest.id)!.operatorStatus, "done");
   const notices = channel.sent.filter(m => m.text.includes("/orders reopen"));
-  assert.equal(notices.length, 1, "one notice, only for the order nothing later superseded");
-  assert.ok(notices[0].text.includes(latest.id));
+  assert.equal(notices.length, 2, "every evidence closure is announced exactly once");
+  assert.ok(notices.some(n => n.text.includes(old.id)) && notices.some(n => n.text.includes(latest.id)));
   await h.recoverTasks(); await h.tick(); await h.drained();
-  assert.equal(channel.sent.filter(m => m.text.includes("/orders reopen")).length, 1, "the silent close is not replayed as a notice");
+  assert.equal(channel.sent.filter(m => m.text.includes("/orders reopen")).length, 2, "recovery never replays a notice");
 });
 
 test("a closure notice names the order by its first line, cut at a word boundary", async t => {
@@ -1329,4 +1423,198 @@ test("a closure notice names the order by its first line, cut at a word boundary
   assert.ok(notice, "notified");
   assert.ok(/ist unbekannt \(Frage 2\)\. Von seinem …\./.test(notice.text), notice.text);
   assert.ok(!notice.text.includes("Checke das"), "only the first line");
+});
+
+test("closure question follows the order's language and names the assessor's concrete gap", async t => {
+  const store = await storeFixture(t);
+  const h = new Harness({ runtime: new FakeRuntime(() => "unused"), executionStore: store, taskLifecycle: { enabled: true } });
+  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const original = "Bitte plane den nächsten Sprint und übernehme sämtliche Tickets in den nächsten Sprint.";
+  const de = await store.enrollTask("mem:room1", "de", original, "de", "operator");
+  h.restoreSessions([{ key: "mem:room1", replyTo: ROOM, tasks: [{ id: "de", taskRef: de, original, state: "active", depth: 1,
+    recoveryEnrollment: "current", anchor: { id: "de", task: original, receivedAt: 1, replyTo: ROOM } }] }]);
+  const s = h.sessions.get("mem:room1")!; const task = h["tasks"](s)[0];
+  task.evidenceMissing = "Nachweis, dass alle Tickets im neuen Sprint liegen";
+  for (let i = 0; i < 3; i++) h["retainForReassessment"](task, s);
+  const question = s.outbox.find(entry => entry.id.startsWith("evidence-stalled:"))!;
+  assert.match(question.text, /^❓ Dieser Auftrag ist noch nicht abgeschlossen/, "German order, German question (no configured language)");
+  assert.match(question.text, /Es fehlt noch: Nachweis, dass alle Tickets im neuen Sprint liegen/);
+  assert.doesNotMatch(question.text, /looks done/);
+});
+
+test("an explicitly configured conversation language still wins over the order text", async t => {
+  const store = await storeFixture(t);
+  const h = new Harness({ runtime: new FakeRuntime(() => "unused"), executionStore: store, taskLifecycle: { enabled: true }, language: () => ({ default: "en" }) });
+  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const original = "Bitte schließe den Sprint und übernimm die Tickets.";
+  const ref = await store.enrollTask("mem:room1", "o", original, "o", "operator");
+  h.restoreSessions([{ key: "mem:room1", replyTo: ROOM, tasks: [{ id: "o", taskRef: ref, original, state: "active", depth: 1,
+    recoveryEnrollment: "current", anchor: { id: "o", task: original, receivedAt: 1, replyTo: ROOM } }] }]);
+  const s = h.sessions.get("mem:room1")!;
+  for (let i = 0; i < 3; i++) h["retainForReassessment"](h["tasks"](s)[0], s);
+  assert.match(s.outbox.find(entry => entry.id.startsWith("evidence-stalled:"))!.text, /^❓ This order looks done/);
+});
+
+class RetiringChannel extends MemoryChannel {
+  override readonly name = "pc" as any;
+  retired = new Set<string>();
+  conversationRetired(sessionKey: string) { return this.retired.has(sessionKey); }
+}
+
+test("a conversation the operator deleted gets no reassessment and no closure question", async t => {
+  const store = await storeFixture(t);
+  let assessed = 0;
+  const h = new Harness({ runtime: new FakeRuntime(() => "unused"), executionStore: store, taskLifecycle: { enabled: true },
+    completionCheck: async () => { assessed++; return { state: "continue", next: "more" }; } });
+  const channel = new RetiringChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const key = "plugin:pc:chat1", to = { channel: "pc", target: "chat1" };
+  const ref = await store.enrollTask(key, "o", "Order in a deleted chat", "o", "operator");
+  h.restoreSessions([{ key, replyTo: to, tasks: [{ id: "o", taskRef: ref, original: "Order in a deleted chat", state: "active", depth: 1,
+    recoveryEnrollment: "current", lastReply: "Done.", anchor: { id: "o", task: "Order in a deleted chat", receivedAt: 1, replyTo: to } }] }]);
+  channel.retired.add(key);
+  const s = h.sessions.get(key)!;
+  await h.tick(); await h.drained();
+  assert.equal(assessed, 0, "no assessor call for a deleted chat");
+  for (let i = 0; i < 3; i++) h["retainForReassessment"](h["tasks"](s)[0], s);
+  assert.equal(s.outbox.filter(entry => entry.id.startsWith("evidence-stalled:")).length, 0, "no question in a deleted chat");
+  assert.equal(store.coreTask(ref.id)!.operatorStatus, "open", "the order itself is untouched and restorable");
+});
+
+test("agent evidence closure (Option 1) closes a stalled order with one notice and fails closed on change", async t => {
+  const store = await storeFixture(t);
+  const h = new Harness({ runtime: new FakeRuntime(() => "unused"), executionStore: store, taskLifecycle: { enabled: true } });
+  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const ref = await store.enrollTask("mem:room1", "order", "Merge and deploy it", "order", "operator");
+  const other = await store.enrollTask("mem:room1", "other", "Second order", "other", "operator");
+  h.restoreSessions([{ key: "mem:room1", replyTo: ROOM, tasks: [
+    { id: "order", taskRef: ref, original: "Merge and deploy it", state: "blocked", termination: "productive_budget_exhausted", explicitBlocked: false, depth: 3,
+      recoveryEnrollment: "current", anchor: { id: "order", task: "Merge and deploy it", receivedAt: 1, replyTo: ROOM } }] }]);
+  const revision = store.coreTask(ref.id)!.revision;
+  await assert.rejects(h.agentEvidenceClose("mem:room1", ref.id, revision + 1, "merged"), /changed/, "stale revision never closes");
+  await assert.rejects(h.agentEvidenceClose("mem:room1", ref.id, revision, " "), /evidence required/i);
+  const result = await h.agentEvidenceClose("mem:room1", ref.id, revision, "PR merged, release active");
+  assert.match(result, /reopen/);
+  assert.equal(store.coreTask(ref.id)!.operatorStatus, "done");
+  assert.equal(store.coreTask(ref.id)!.receipts.at(-1)!.kind, "evidence-close");
+  const task = h["tasks"](h.sessions.get("mem:room1")!).find((item: { id: string }) => item.id === "order");
+  assert.equal(task.state, "completed");
+  await h.tick(); await h.drained();
+  assert.equal(channel.texts().filter(text => text.includes(ref.id)).length, 1, "exactly one closure notice");
+  await assert.rejects(h.agentEvidenceClose("mem:room1", ref.id, store.coreTask(ref.id)!.revision, "again"), /not open/);
+  assert.equal(store.coreTask(other.id)!.operatorStatus, "open", "other orders stay untouched");
+});
+
+// Live shape of the stuck Option-1 orders: closure-only, interrupted, paused with one question under
+// evidence policy 2 because the assessor demanded proof that the closure itself had already happened.
+// The stub models that circular assessor: without the host closure framing it can only say "continue".
+const circularAssessor = (checks: string[], remaining = false) => async (_input: unknown, evidence: string) => {
+  checks.push(evidence);
+  const framed = (JSON.parse(evidence) as { closureReassessment?: string }).closureReassessment;
+  if (remaining) return { state: "continue" as const, next: "Implement the remaining endpoint", acceptance: { missing: "The endpoint is not implemented yet." } };
+  return framed && /consequence of a completed verdict/.test(framed) ? { state: "completed" as const }
+    : { state: "continue" as const, acceptance: { missing: "Proof that the Option-1 flow closed this order." } };
+};
+
+async function stalledClosureOnly(t: import("node:test").TestContext, checks: string[], remaining = false) {
+  const store = await storeFixture(t);
+  const seen: string[] = [];
+  const h = new Harness({ runtime: new FakeRuntime(text => (seen.push(text), "unused")), executionStore: store, taskLifecycle: { enabled: true },
+    completionCheck: circularAssessor(checks, remaining) as never });
+  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const original = "Close this properly via Option 1";
+  const ref = await store.enrollTask("mem:room1", "order", original, "order", "operator");
+  await store.beginTurn("turn-1", "mem:room1");
+  await store.settleTurn("turn-1", "mem:room1", { consumed: [], outbox: [], taskOutcome: { ref, expectedRevision: 1, eventId: "turn-1",
+    technical: { state: "failed", evidence: "⚠️ Turn interrupted. Its effects could not be fully verified, so it was not run again." } } });
+  h.restoreSessions([{ key: "mem:room1", replyTo: ROOM, tasks: [{ id: "order", taskRef: ref, original, state: "blocked", depth: 0,
+    recoveryEnrollment: "current", lastReply: "⚠️ Turn interrupted. Its effects could not be fully verified, so it was not run again.",
+    closureOnly: true, evidenceReconciled: ref.generation, evidenceStalled: true, evidencePolicy: 2, evidenceQuestion: ref.generation,
+    evidenceMissing: "Proof that the Option-1 flow closed this order.", recoveryAttentionId: "task-recovery:mem:room1:order",
+    supervisorDecision: { verdict: "continue" }, anchor: { id: "order", task: original, receivedAt: 1, replyTo: ROOM } }] }]);
+  const s = h.sessions.get("mem:room1")!;
+  const settle = async (rounds = 5) => {
+    for (let i = 0; i < rounds && store.coreTask(ref.id)!.operatorStatus === "open"; i++) {
+      const task = h["tasks"](s).find((item: { id: string }) => item.id === "order");
+      if (task?.recoveryRetry) task.recoveryRetry.nextAt = 0;
+      await h["pump"](s); await h.tick(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 200))]); await store.quiesce();
+    }
+  };
+  return { store, h, channel, ref, s, seen, settle };
+}
+
+test("newer unseen operator input refuses closure after busy snapshot", async t => {
+  const checks: string[] = [];
+  const { store, h, ref, s } = await stalledClosureOnly(t, checks);
+  for (let i = 0; i < 20; i++) await store.enrollTask("mem:room1", `later-${i}`, "x".repeat(500), `later-${i}`, "operator");
+  const later = store.laterOperatorInput("mem:room1", ref);
+  assert.match(later[0]!.text, /Older operator messages omitted/);
+  const mark = store.operatorMark("mem:room1");
+  const revision = store.coreTask(ref.id)!.revision;
+  await store.enrollTask("mem:room1", "newest", "Do not close yet", "newest", "operator");
+  const task = h["tasks"](s).find((item: { id: string }) => item.id === "order")!;
+  assert.equal(await h["closeOrderByEvidence"](s, task, "test", "done", true, revision, later, mark), "refused");
+  assert.equal(store.coreTask(ref.id)!.operatorStatus, "open");
+});
+
+test("busy conversation: stalled policy 3 closure-only order closes once", async t => {
+  const checks: string[] = [];
+  const { store, h, channel, ref, s, seen, settle } = await stalledClosureOnly(t, checks);
+  h["tasks"](s).find((item: { id: string }) => item.id === "order")!.evidencePolicy = 3;
+  for (let i = 0; i < 20; i++) await store.enrollTask("mem:room1", `later-${i}`, `${i}: ${"x".repeat(500)}`, `later-${i}`, "operator");
+  await h.recoverTasks();
+  await settle();
+  assert.equal(checks.length, 1, "one fresh independent reassessment");
+  assert.equal(seen.length, 0, "no work was run");
+  assert.equal(store.coreTask(ref.id)!.operatorStatus, "done");
+  for (let i = 0; i < 10 && !channel.sent.some(m => m.text.includes(`/orders reopen ${ref.id}`)); i++) {
+    await h["pump"](s); await h.tick(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 100))]);
+  }
+  assert.equal(channel.sent.filter(m => m.text.includes(`/orders reopen ${ref.id}`)).length, 1);
+});
+
+test("a stalled closure-only order closes without operator input under the closure framing, with one notice and the reopen veto", async t => {
+  const checks: string[] = [];
+  const { store, h, channel, ref, s, seen, settle } = await stalledClosureOnly(t, checks);
+  await h.recoverTasks(); // restart/activation only: no operator message
+  await settle();
+  assert.ok(checks.length >= 1, "independent read-only reassessment ran");
+  assert.ok(checks.every(evidence => JSON.parse(evidence).closureReassessment), "closure reassessment carries the host framing");
+  assert.equal(seen.length, 0, "no work started or replayed");
+  assert.equal(store.coreTask(ref.id)!.operatorStatus, "done", "closed without operator input");
+  assert.equal(store.coreTask(ref.id)!.receipts.at(-1)!.kind, "evidence-close");
+  for (let i = 0; i < 10 && !channel.sent.some(m => m.text.includes(`/orders reopen ${ref.id}`)); i++) {
+    await h["pump"](s); await h.tick(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 100))]);
+  }
+  assert.equal(channel.sent.filter(m => m.text.includes(`/orders reopen ${ref.id}`)).length, 1, "exactly one closure notice with the veto");
+  assert.equal(channel.sent.filter(m => m.text.includes("/orders done")).length, 0, "no further question");
+  const task = h["tasks"](s).find((item: { id: string }) => item.id === "order");
+  assert.equal(task.state, "completed");
+  // Veto: the operator's /orders reopen restores the order (new generation), the host does not re-close it on restart.
+  await h.operatorTaskDecision(ref.id, "reopen", "command:veto", "Not done yet", "mem:room1");
+  assert.equal(store.coreTask(ref.id)!.operatorStatus, "open");
+  assert.equal(store.coreTask(ref.id)!.generation, ref.generation + 1);
+  await h.recoverTasks(); await h.tick(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 200))]); await store.quiesce();
+  assert.equal(store.coreTask(ref.id)!.operatorStatus, "open", "a vetoed order is not closed again by the host");
+  assert.ok(!h["tasks"](s).some((item: { taskRef?: { generation: number }; closureOnly?: boolean }) =>
+    item.taskRef?.generation === ref.generation + 1 && item.closureOnly), "the reopened generation is an ordinary order, not a closure-only owner");
+  assert.equal(channel.sent.filter(m => m.text.includes(`/orders reopen ${ref.id}`)).length, 1, "no second closure notice");
+});
+
+test("a stalled closure-only order with genuinely remaining work is neither closed nor restarted", async t => {
+  const checks: string[] = [];
+  const { store, h, channel, ref, s, seen, settle } = await stalledClosureOnly(t, checks, true);
+  await h.recoverTasks();
+  await settle(6);
+  assert.ok(checks.length >= 1, "reassessed once under the new policy");
+  assert.equal(seen.length, 0, "never restarted: a continue verdict admits no work for a closure-only owner");
+  assert.equal(store.coreTask(ref.id)!.operatorStatus, "open", "not closed");
+  assert.equal(channel.sent.filter(m => m.text.includes("/orders reopen")).length, 0, "no closure notice");
+  const task = h["tasks"](s).find((item: { id: string }) => item.id === "order");
+  assert.equal(task.closureOnly, true); assert.equal(task.recoveryAdmission, undefined); assert.equal(task.next, undefined);
+  // Re-armed once per policy, not per restart.
+  task.state = "blocked"; task.evidenceStalled = true; task.recoveryRetry = undefined; task.recoveryAssessment = undefined;
+  const before = checks.length;
+  await h.recoverTasks(); await settle(2);
+  assert.equal(checks.length, before, "no further automatic reassessment loop");
+  assert.equal(seen.length, 0);
 });

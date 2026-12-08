@@ -10,6 +10,8 @@ import { sessionQueryHost } from "../src/session-query-host.js";
 import { workflowTools } from "../src/workflow-tools.js";
 import { essentialPluginTools } from "../src/local-context.js";
 import { PiRuntime } from "../src/runtime/pi.js";
+import { migrateSingleOperatorHistory, reserveHistoryDirectory, validateSingleOperatorHistory } from "../src/history-ownership.js";
+import { defaultConfig } from "../src/config.js";
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 function history(id: string, text = "permission denied") {
@@ -137,6 +139,98 @@ test("source and output bounds remain visible and pre-aborted calls do not run",
  assert.equal(res.ok,true);assert.equal(res.truncated,true);assert.ok(Buffer.byteLength(JSON.stringify(res))<30000);assert.ok(res.coverage.reasons.includes("excerpt_only"));
  const controller=new AbortController();controller.abort();
  const aborted=JSON.parse(await tool.execute({op:"status"},{sessionKey:"conversation",signal:controller.signal}));assert.equal(aborted.ok,false);
+});
+
+test("explicit single-operator migration enables earlier conversations without rewriting originals",async t=>{
+ const {home,put}=await fixture(t);const original=await put("older",1,"PREVIOUS_APPROACH");await put("current",2);
+ await rm(path.join(home,"sessions","older",".hayate-history-owner.json"));
+ const before=await readFile(original,"utf8"), identity={agent:"fixture",operator:"karsten"};
+ const source=new LocalSessionHistory(home,undefined,identity);
+ assert.equal((await source.snapshot("current")).sessions.length,0,"no implicit legacy adoption");
+ const migration=await migrateSingleOperatorHistory(path.join(home,"sessions"),identity);
+ assert.deepEqual(migration,{adopted:2,conflicts:0});
+ const snapshot=await source.snapshot("current");assert.equal(snapshot.scope,"agent-operator");assert.equal(snapshot.sessions.length,2);
+ assert.ok(snapshot.events.some(row=>row.text==="PREVIOUS_APPROACH"));assert.equal(await readFile(original,"utf8"),before);
+ assert.deepEqual(await migrateSingleOperatorHistory(path.join(home,"sessions"),identity),{adopted:0,conflicts:0});
+ const host=new PluginHost();await host.load([],{home,agent:"fixture",cwd:home},[],[],[await sessionQueryHost(source)]);t.after(()=>host.stop());
+ const tool=host.tools.get("plugin_session_query")!;
+ const found=JSON.parse(await tool.execute({op:"search",search:"PREVIOUS_APPROACH"},{sessionKey:"current"}));
+ assert.equal(found.ok,true);assert.equal(found.rows.length,1);
+ const read=JSON.parse(await tool.execute({op:"read",sessionId:found.rows[0].session_id,eventId:"r"},{sessionKey:"current"}));
+ assert.equal(read.ok,true);assert.ok(read.rows.some((row:any)=>row.text==="PREVIOUS_APPROACH"));
+ const sql=JSON.parse(await tool.execute({op:"sql",sql:"SELECT count(*) AS n FROM sessions"},{sessionKey:"current"}));
+ assert.equal(sql.ok,true);assert.equal(sql.rows[0].n,2);
+});
+
+test("operator grants exclude unknown, conflicting, other-agent and aliased stores; revocations are fresh",async t=>{
+ const {home,put}=await fixture(t);const root=path.join(home,"sessions"),identity={agent:"fixture",operator:"one"};
+ await put("current",1);await migrateSingleOperatorHistory(root,identity);
+ await put("foreign",2,"OTHER_OPERATOR_PRIVATE");await reserveHistoryDirectory(root,"two",{agent:"fixture",operator:"two"});await put("two",3,"TWO_PRIVATE");
+ await reserveHistoryDirectory(root,"agent",{agent:"different",operator:"one"});await put("agent",4,"OTHER_AGENT_PRIVATE");
+ await symlink(path.join(root,"current"),path.join(root,"alias"));
+ const source=new LocalSessionHistory(home,undefined,identity);let snapshot=await source.snapshot("current");
+ assert.equal(snapshot.sessions.length,1);assert.doesNotMatch(JSON.stringify(snapshot),/OTHER_OPERATOR_PRIVATE|TWO_PRIVATE|OTHER_AGENT_PRIVATE/);
+ assert.ok(snapshot.coverage.reasons.includes("operator_identity_unproven"));
+ assert.equal((await source.snapshot("two")).sessions.length,0);
+ assert.equal((await new LocalSessionHistory(home).snapshot("two")).sessions.length,0,"removing policy cannot bypass persisted identity");
+ assert.equal((await source.snapshot("alias")).sessions.length,0);
+ assert.equal((await migrateSingleOperatorHistory(root,identity)).conflicts,2,"never overwrite another identity");
+ await assert.rejects(reserveHistoryDirectory(root,"two",identity),/identity conflict/);
+ await assert.rejects(reserveHistoryDirectory(root,"two"),/identity conflict/);
+ await rm(path.join(root,"current",".hayate-history-operator.json"));
+ snapshot=await source.snapshot("current");assert.equal(snapshot.sessions.length,0,"removed grants are not cached");
+});
+
+test("worker admission reserves native and operator provenance before first JSONL and resume",async t=>{
+ const {home}=await fixture(t),identity={agent:"fixture",operator:"karsten"},key="dispatch:execution:token";
+ const runtime=new PiRuntime({cwd:home,sessionsDir:path.join(home,"sessions"),historyOperator:identity,skillPaths:[],personaSections:async()=>[],approvals:{mode:"off",tools:[]}});
+ await runtime.prepareWorkerEvidence(key,{executionId:"execution",task:"test"});
+ const owner=JSON.parse(await readFile(path.join(home,"sessions","dispatch_execution_token",".hayate-history-owner.json"),"utf8"));
+ assert.equal(owner.key,key);
+ const source=new LocalSessionHistory(home,undefined,identity);
+ assert.equal((await source.snapshot(key)).sessions.length,1);
+ const session=await runtime.open(key);await session.dispose();
+ await assert.rejects(runtime.open("dispatch_execution_token"),/belongs to another conversation/);
+});
+
+test("operator-policy normal and preparation writers reject unadopted legacy JSONL",async t=>{
+ const {home,put}=await fixture(t),identity={agent:"fixture",operator:"karsten"};
+ await put("legacy",1);await put("dispatch_execution_token",2);
+ const runtime=new PiRuntime({cwd:home,sessionsDir:path.join(home,"sessions"),historyOperator:identity,skillPaths:[],personaSections:async()=>[],approvals:{mode:"off",tools:[]}});
+ await assert.rejects(runtime.open("legacy"),/explicit migration required/);
+ await rm(path.join(home,"sessions","dispatch_execution_token",".hayate-history-owner.json"));
+ await assert.rejects(runtime.prepareWorkerEvidence("dispatch:execution:token",{executionId:"execution",task:"test"}),/explicit migration required/);
+ const prepared=path.join(home,"sessions","dispatch_execution_token","2.jsonl");
+ await writeFile(prepared,(await readFile(prepared,"utf8")).replace('"cwd":"/not-authority"',`"cwd":${JSON.stringify(home)}`));
+ await migrateSingleOperatorHistory(path.join(home,"sessions"),identity,["dispatch:execution:token"]);
+ const session=await runtime.open("legacy");await session.dispose();
+ await runtime.prepareWorkerEvidence("dispatch:execution:token",{executionId:"execution",task:"test"});
+});
+
+test("adopted operator provenance does not let lossy aliases resume ownerless legacy history",async t=>{
+ const {home,put}=await fixture(t),identity={agent:"fixture",operator:"karsten"},root=path.join(home,"sessions");
+ await put("matrix_room",1);await rm(path.join(root,"matrix_room",".hayate-history-owner.json"));
+ await migrateSingleOperatorHistory(root,identity);
+ const runtime=new PiRuntime({cwd:home,sessionsDir:root,historyOperator:identity,skillPaths:[],personaSections:async()=>[],approvals:{mode:"off",tools:[]}});
+ for(const key of ["matrix:room","matrix_room"]) await assert.rejects(runtime.open(key),/conversation reconciliation required/);
+ await assert.rejects(migrateSingleOperatorHistory(root,identity,["matrix:room","matrix_room"]),/Ambiguous/);
+ await migrateSingleOperatorHistory(root,identity,["matrix:room"]);
+ await assert.rejects(runtime.open("matrix_room"),/belongs to another conversation/);
+ const session=await runtime.open("matrix:room");await session.dispose();
+});
+
+test("operator policy fails closed for a provider without an operator catalog",async t=>{
+ const {home}=await fixture(t);let loads=0;
+ const provider:any={list:async()=>{loads++;return[];}};
+ const snapshot=await new LocalSessionHistory(home,()=>provider,{agent:"fixture",operator:"one"}).snapshot("conversation");
+ assert.equal(loads,0);assert.equal(snapshot.sessions.length,0);
+ assert.ok(snapshot.coverage.reasons.includes("provider_operator_catalog_unavailable"));
+});
+
+test("single-operator policy requires explicit identity and validated startup fields",()=>{
+ assert.equal(defaultConfig().singleOperatorHistory,undefined);
+ for(const value of [null,{},[],{operator:""},{operator:"x",migrateLegacy:"yes"},{operator:"x",scope:"all"}]) assert.throws(()=>validateSingleOperatorHistory(value),/Invalid singleOperatorHistory/);
+ assert.deepEqual(defaultConfig({singleOperatorHistory:{operator:"karsten",migrateLegacy:true}}).singleOperatorHistory,{operator:"karsten",migrateLegacy:true});
 });
 
 test("tool remains eager and reachable under nonempty workflow selection; no-tools preserved",()=>{

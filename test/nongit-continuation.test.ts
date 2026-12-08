@@ -89,7 +89,9 @@ for (const mode of ['fresh', 'error', 'missing'] as const) {
     h.addChannel(new MemoryChannel()); h.onStateChange = async () => {};
     await h.accept(msg('Validate original scope')); await h.drained();
     assert.equal(turns, 20, 'new observations without independently verified advancement do not reset stagnation');
-    assert.equal(h.snapshotSessions()[0]!.tasks![0]!.state, 'blocked');
+    assert.equal(h.snapshotSessions()[0]!.tasks![0]!.state, 'active');
+    assert.equal(h.state('mem:room1').task?.recoveryAdmission, undefined);
+    assert.equal(h.state('mem:room1').task?.recoveryRetry?.diagnostic, 'invalid_response');
   });
 }
 

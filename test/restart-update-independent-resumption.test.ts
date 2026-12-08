@@ -49,6 +49,6 @@ for (const fence of ["stopped", "paused", "semantic", "same-depth", "budget", "e
     ...(fence === "expired" ? { expiresAt: 999 } : {}),
     supervisorDecision: { verdict: "unresolved", dependencyHold: { evidence: "prior", parentDepth: fence === "same-depth" ? 2 : 1, reason: "independent-next-proposed", next: "Old proposal" } } };
   h.restoreSessions([{ key: "mem:room1", task }]);
-  try { await h.recoverTasks(); assert.equal(calls, 0); assert.equal(h.pendingInputs().length, 0); assert.equal(runtime.sessions.size, 0); }
+  try { await h.recoverTasks(); assert.equal(calls, fence === 'budget' ? 1 : 0); assert.equal(h.pendingInputs().length, 0); assert.equal(runtime.sessions.size, 0); }
   finally { await h.stop(0); }
 });

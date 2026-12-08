@@ -39,6 +39,22 @@ export function resolveLanguage(policy: LanguagePolicy = {}, scope: LanguageScop
   return languageTag(scope.language ?? (scope.kind === "conversation" ? own(policy.conversations, scope.sessionKey) ?? base
     : scope.kind === "system" ? system : scope.kind === "mcp" ? own(policy.mcp, scope.server) ?? policy.background ?? system : own(policy.jobs, scope.job ?? scope.sessionKey) ?? policy.background ?? system));
 }
+/** Best-effort language of an operator's own text for host notices when no language is configured or
+ * supplied (so a German order is not asked about in English). Presentation only; `undefined` = unsure. */
+export function inferTextLanguage(text: string): string | undefined {
+  if (typeof text !== "string") return undefined;
+  const sample = text.slice(0, 4000).toLowerCase();
+  if ((sample.match(/[а-яё]/g)?.length ?? 0) >= 8) return "ru";
+  const words = sample.match(/[a-zäöüßáéíóúñ]+/g) ?? [];
+  const marks: Record<string, Set<string>> = {
+    de: new Set(["und", "der", "die", "das", "ich", "nicht", "bitte", "ist", "mit", "auf", "den", "dem", "auch", "noch", "wird", "für", "eine", "einen", "sind", "wie", "du", "zum", "zur", "schließe", "übernehme", "sämtliche"]),
+    en: new Set(["the", "and", "is", "are", "please", "with", "for", "this", "that", "not", "you", "to", "of", "it", "what", "be", "on", "all"]),
+    es: new Set(["el", "la", "los", "las", "que", "por", "favor", "para", "con", "una", "es", "del", "está", "también"]),
+  };
+  const scores = Object.entries(marks).map(([lang, set]) => [lang, words.filter(word => set.has(word)).length + (lang === "de" ? (sample.match(/[äöüß]/g)?.length ?? 0) : 0)] as const)
+    .sort((a, b) => b[1] - a[1]);
+  return scores[0][1] >= 2 && scores[0][1] > scores[1][1] ? scores[0][0] : undefined;
+}
 export type MessageKey = keyof typeof en;
 const catalogs: Record<string, Record<MessageKey, string>> = { en, de, es, ru };
 export function catalogLanguage(locale: string): string {

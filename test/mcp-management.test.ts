@@ -65,7 +65,7 @@ test("/mcp routes authenticated user management without model/skill turns, inclu
   assert.equal(runtime.sessions.size, 0, "no model session was opened");
 });
 
-for (const selector of ["server-name", "login-id"] as const) test(`real HTTP MCP OAuth by ${selector}: manual redirect, PKCE, durable credentials, restart and logout`, async t => {
+for (const selector of ["server-name", "login-id", "web"] as const) test(`real HTTP MCP OAuth by ${selector}: manual redirect, PKCE, durable credentials, restart and logout`, async t => {
   const f = await fixture(t);
   const token = randomBytes(24).toString("hex");
   let base = "", challenge = "", expectedRedirect = "", exchanges = 0, deletes = 0;
@@ -106,12 +106,19 @@ for (const selector of ["server-name", "login-id"] as const) test(`real HTTP MCP
   t.after(async () => { await f.manager.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); });
   await f.manager.execute(`add fixture ${JSON.stringify({ url: base + "/mcp", oauth: { clientId: "fixture-client" }, exposure: "direct" })}`, f.op);
   assert.match(await f.manager.execute("status fixture", f.op), /needs-auth/);
-  const started = await f.manager.execute("login fixture", f.op); const id = /Login ([\w-]+)\./.exec(started)![1];
-  await t.waitFor(() => assert.ok(f.notifications.some(text => text.includes("/authorize?")), f.notifications.join("\n")), { timeout: 10000 });
-  const message = f.notifications.find(text => text.includes("/authorize?"))!;
-  assert.ok(message.includes("/mcp auth fixture <redirect-url>"));
-  assert.ok(message.includes("/mcp cancel fixture"));
-  const auth = new URL(message.split("\n").find(line => line.startsWith(base))!);
+  const web = f.manager.webHost(f.home);
+  const id = selector === 'web' ? (await web.start('operator', 'fixture')).id : /Login ([\w-]+)\./.exec(await f.manager.execute('login fixture', f.op))![1];
+  let auth: URL;
+  if (selector === 'web') {
+    await t.waitFor(() => assert.equal(web.status('operator', id).status, 'waiting'), { timeout: 10000 });
+    assert.throws(() => web.status('other', id), /not found/);
+    auth = new URL(web.status('operator', id).url!);
+  } else {
+    await t.waitFor(() => assert.ok(f.notifications.some(text => text.includes('/authorize?')), f.notifications.join('\n')), { timeout: 10000 });
+    const message = f.notifications.find(text => text.includes('/authorize?'))!;
+    assert.ok(message.includes('/mcp auth fixture <redirect-url>'));
+    auth = new URL(message.split('\n').find(line => line.startsWith(base))!);
+  }
   challenge = auth.searchParams.get("code_challenge")!; expectedRedirect = auth.searchParams.get("redirect_uri")!;
   const callback = new URL(expectedRedirect); callback.searchParams.set("code", "browser-code"); callback.searchParams.set("state", auth.searchParams.get("state")!); callback.searchParams.set("iss", base);
   for (const target of [id, "fixture"]) {
@@ -120,14 +127,20 @@ for (const selector of ["server-name", "login-id"] as const) test(`real HTTP MCP
   }
   await assert.rejects(f.manager.execute(`auth unknown ${callback}`, f.op), /not found/);
   assert.equal(exchanges, 0);
-  await f.manager.execute(`auth ${selector === "server-name" ? "fixture" : id} ${callback}`, f.op);
-  await t.waitFor(() => assert.ok(f.notifications.some(text => /Login .*: complete/.test(text)), f.notifications.join("\n")), { timeout: 10000 });
+  if (selector === 'web') {
+    await assert.rejects(web.submit('other', id, callback.toString()), /not found/);
+    await web.submit('operator', id, callback.toString());
+    await t.waitFor(() => assert.equal(web.status('operator', id).status, 'complete'), { timeout: 10000 });
+  } else {
+    await f.manager.execute(`auth ${selector === 'server-name' ? 'fixture' : id} ${callback}`, f.op);
+    await t.waitFor(() => assert.ok(f.notifications.some(text => /Login .*: complete/.test(text)), f.notifications.join('\n')), { timeout: 10000 });
+  }
   assert.equal(exchanges, 1);
   await t.waitFor(() => assert.ok(deletes > 0), { timeout: 5000 });
   assert.doesNotMatch(f.notifications.join("\n"), new RegExp(token + "|private-refresh|browser-code"));
   assert.equal((await stat(path.join(f.home, "mcp-auth.json"))).mode & 0o777, 0o600);
   assert.ok((await readFile(path.join(f.home, "mcp-auth.json"), "utf8")).includes(token));
-  for (const target of [id, "fixture"]) await assert.rejects(f.manager.execute(`auth ${target} ${callback}`, f.op), /no longer pending/);
+  if (selector !== 'web') for (const target of [id, 'fixture']) await assert.rejects(f.manager.execute(`auth ${target} ${callback}`, f.op), /no longer pending/);
   const restarted = new McpManagement({ agentDir: f.home, enabled: () => true, setEnabled: async () => {}, changed: async () => {} }); t.after(() => restarted.close());
   assert.match(await restarted.execute("tools fixture", f.op), /connected[\s\S]*hello/);
   await restarted.execute("logout fixture", f.op);

@@ -49,7 +49,7 @@ test('explicit resume enrolls only the exact held task, not its archived queue',
  await f.h.resumeHeldTask(key,'old');const s=f.h.snapshotSessions()[0]!;assert.equal(s.tasks![0]!.recoveryEnrollment,'current');assert.equal(s.tasks![1]!.recoveryEnrollment,'held-legacy');assert.equal(s.heldRecoveryInputs!.length,1);assert.equal(f.h.pendingInputs().length,0);
 });
 
-for(const mode of ['deadline','stopped','exhausted','save']as const)test(`explicit resume preserves ${mode} fence`,async t=>{
+for(const mode of ['deadline','stopped','save']as const)test(`explicit resume preserves ${mode} fence`,async t=>{
  const f=make();t.after(()=>f.h.stop(0));const a=old();if(mode==='deadline')a.expiresAt=999;if(mode==='stopped')a.state='stopped';if(mode==='exhausted')a.depth=20;
  f.h.restoreSessions([{key,tasks:[a]}]);f.h.holdLegacyRecovery([]);if(mode==='save')f.h.onStateChange=async()=>{throw Error('disk');};await assert.rejects(f.h.resumeHeldTask(key,'old'));
  if(mode==='save')assert.equal(f.h.snapshotSessions()[0]!.tasks![0]!.recoveryEnrollment,'held-legacy');

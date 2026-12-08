@@ -1,3 +1,4 @@
+import { reserveHistoryDirectory, type HistoryOperator } from "../history-ownership.js";
 import { mcpLanguageInstructions, type LanguagePolicy } from "../language.js";
 import { retainedSessionFile } from "./retained-session-file.js";
 import { isModelRefusal, ModelRefusalError } from "../model-refusal.js";
@@ -17,6 +18,7 @@ import { currentRunContext, retireRunContexts, runContextPressure } from "../run
 import { reasoningEffortNoneModels as reasoningEffortNoneModelsFromEnv } from "../product-paths.js";
 import type { AdaptiveSkills } from "../adaptive-skills.js";
 import { toolGuardDenialReason } from "../tool-guard-error.js";
+import { NativeTurnEndedError, PreDeliveryError } from "./pre-delivery-error.js";
 import { childDeniedTools } from "../child-tools.js";
 import { compactContext, compactTaskReport, compactAccumulatedToolContext, retainContext, contextArtifactDirectory, COMPACT_WORKER_PROMPT } from "../context-artifacts.js";
 import { CONTEXT_RESULT_CONTRACT, DISPATCH_TOOL_GUIDANCE } from "../context-contract.js";
@@ -120,6 +122,8 @@ export interface PiRuntimeOptions {
   executionContext?: (sessionKey: string) => { cwd: string; directories: string[] } | Promise<{ cwd: string; directories: string[] }>;
   /** Per-agent session store, one subdirectory per session key. */
   sessionsDir: string;
+  /** Trusted installation assertion for this agent's single-operator store. */
+  historyOperator?: HistoryOperator;
   model?: string;
   thinking?: string;
   modelDefaults?: () => { revision: number; model?: string; thinking?: string };
@@ -494,7 +498,10 @@ function archiveBranch(manager: SessionManager): import("../session-archive.js")
 export class PiSession implements RuntimeSession {
   readonly executionObservation = true;
   /** The prompt in progress; abort() during its setup (before generation) cancels it. */
-  private turn?: { aborted: boolean };
+  private turn?: { aborted: boolean; nativeStarted?: boolean; nativeEnded?: boolean };
+  /** Native queue entries removed after their run settled unconsumed (never seen by the model). */
+  private undelivered: (string | object)[] = [];
+  private nativeInputs = new Set<{ identity: string | object; handle: object; settled: boolean; removed: boolean }>();
   /** Per-turn overrides could not be undone: restore before the next turn runs. */
   private restore?: { model: NonNullable<AgentSession["model"]>; thinking: AgentSession["thinkingLevel"] };
 
@@ -522,7 +529,9 @@ export class PiSession implements RuntimeSession {
 
   async prompt(text: string, options: PromptOptions = {}): Promise<string> {
     const { onEvent, instructions, model, thinking } = options;
-    const turn = { aborted: false };
+    // Leftovers of an earlier run must never reach this new run's first request.
+    this.sweepUndelivered();
+    const turn: { aborted: boolean; nativeStarted?: boolean; nativeEnded?: boolean } = { aborted: false };
     this.turn = turn;
     let unsubscribe: (() => void) | undefined;
     let last: Extract<AgentSession["messages"][number], { role: "assistant" }> | undefined;
@@ -611,6 +620,7 @@ export class PiSession implements RuntimeSession {
       }) }); } catch { /* Telemetry cannot fail execution. */ }
       if (options.images?.length && !this.session.model?.input?.includes("image")) throw Error("Selected model does not support inbound images");
       this.prepareCompaction?.();
+      turn.nativeStarted = true;
       // A rejected prompt is not itself proof that the underlying agent has stopped.
       // Keep the turn slot and its dispatch fence alive until PI reaches idle even
       // on failure, so an outstanding tool cannot outlive its recorded owner.
@@ -621,6 +631,10 @@ export class PiSession implements RuntimeSession {
         if (this.slot.resultPersistenceFailed) throw Error("Tool result persistence failed; execution fenced");
       }
     } finally {
+      // The native run settled (or never started): close native delivery for this turn
+      // before restore/checkpoint awaits, and pull anything it left unconsumed.
+      turn.nativeEnded = true;
+      this.sweepUndelivered();
       this.slot.active = false;
       this.slot.recoveryContinuation = undefined;
       this.slot.beforeExecution = undefined;
@@ -632,22 +646,30 @@ export class PiSession implements RuntimeSession {
       this.slot.modelWork = undefined;
       this.slot.instructions = undefined;
       this.slot.mcpInstructions = undefined;
-      unsubscribe?.();
-      // Model first: switching models may clamp the thinking level, which is restored after it.
-      if ((model || thinking === "off") && prevModel && this.session.model !== prevModel) {
-        try {
-          await this.session.setModel(prevModel);
-        } catch {
-          this.restore = { model: prevModel, thinking: prevThinking ?? this.session.thinkingLevel };
-        }
-      }
-      if (!this.restore && (model || thinking) && prevThinking && this.session.thinkingLevel !== prevThinking) {
-        this.session.setThinkingLevel(prevThinking);
-      }
       try {
-        await this.checkpoint?.();
+        unsubscribe?.();
+        // Model first: switching models may clamp the thinking level, which is restored after it.
+        if ((model || thinking === "off") && prevModel && this.session.model !== prevModel) {
+          try {
+            await this.session.setModel(prevModel);
+          } catch {
+            this.restore = { model: prevModel, thinking: prevThinking ?? this.session.thinkingLevel };
+          }
+        }
+        if (!this.restore && (model || thinking) && prevThinking && this.session.thinkingLevel !== prevThinking) {
+          try {
+            this.session.setThinkingLevel(prevThinking);
+          } catch (error) {
+            if (prevModel) this.restore = { model: prevModel, thinking: prevThinking };
+            throw error;
+          }
+        }
       } finally {
-        if (this.turn === turn) this.turn = undefined;
+        try {
+          await this.checkpoint?.();
+        } finally {
+          if (this.turn === turn) this.turn = undefined;
+        }
       }
     }
     // Keep cancellation live through idle, restoration and checkpoint barriers.
@@ -663,8 +685,62 @@ export class PiSession implements RuntimeSession {
     return last.content.filter(c => c.type === "text").map(c => c.text).join("").trim();
   }
 
-  async steer(text: string): Promise<void> {
-    await this.session.steer(text);
+  async steer(text: string, images?: import("../types.js").PromptImage[], identity?: object): Promise<void> {
+    if (images?.length && !this.session.model?.input?.includes("image")) throw new PreDeliveryError("Selected model does not support inbound images");
+    await this.deliverNative(identity ?? text, onQueued => this.session.steer(text, images, { source: "rpc", onQueued } as { source: "rpc" }));
+  }
+
+  async followUp(text: string, images?: import("../types.js").PromptImage[], identity?: object): Promise<"handled" | "queued"> {
+    if (images?.length && !this.session.model?.input?.includes("image")) throw new PreDeliveryError("Selected model does not support inbound images");
+    return this.deliverNative(identity ?? text, onQueued => this.session.followUp(text, images, { source: "rpc", onQueued } as { source: "rpc" }));
+  }
+
+  /**
+   * Native steer/followUp only while a run can still consume it: during the active SDK run,
+   * or before this turn's run starts (its first request drains the queue). After the run
+   * settled, the SDK would keep the entry for an unrelated future run, so reject it before
+   * invoking anything; the caller runs it as its own next turn.
+   */
+  private async deliverNative(identity: string | object, deliver: (onQueued: (handle: object) => void) => Promise<"handled" | "queued">): Promise<"handled" | "queued"> {
+    const turn = this.turn;
+    const open = this.session.isStreaming ? !turn?.nativeEnded : !!turn && !turn.nativeStarted && !turn.nativeEnded;
+    if (!open) throw new NativeTurnEndedError("Native run already ended; input was not delivered");
+    const sdk = this.session as AgentSession & { removeQueuedInput?: (handle: object) => boolean };
+    if (typeof sdk.removeQueuedInput !== "function") throw new PreDeliveryError("Native queue identity SDK support is unavailable");
+    let input: { identity: string | object; handle: object; settled: boolean; removed: boolean } | undefined;
+    // The callback is synchronous with enqueue; it also covers enqueue after the run ends.
+    const result = await deliver(handle => {
+      input = { identity, handle, settled: false, removed: false };
+      this.nativeInputs.add(input);
+      if (turn?.nativeEnded && sdk.removeQueuedInput!(handle)) {
+        input.removed = true;
+        this.nativeInputs.delete(input);
+      }
+    });
+    if (result === "queued" && !input) throw new Error("Native SDK queued input without an identity; delivery is uncertain");
+    if (input) {
+      input.settled = true;
+      if (input.removed) throw new NativeTurnEndedError("Native run ended before the input was consumed; removed from the native queue");
+    }
+    return result;
+  }
+
+  private sweepUndelivered(): void {
+    if (this.session.isStreaming) return;
+    const sdk = this.session as AgentSession & { removeQueuedInput?: (handle: object) => boolean };
+    if (!sdk.removeQueuedInput) return;
+    for (const input of this.nativeInputs) {
+      if (sdk.removeQueuedInput(input.handle)) {
+        input.removed = true;
+        if (input.settled) this.undelivered.push(input.identity);
+      }
+      this.nativeInputs.delete(input);
+    }
+  }
+
+  /** Caller identities (or legacy texts) of native inputs removed unconsumed after settle. */
+  takeUndeliveredInputs(): (string | object)[] {
+    return this.undelivered.splice(0);
   }
 
   async abort(): Promise<void> {
@@ -1114,7 +1190,7 @@ export class PiRuntime implements AgentRuntime {
         if (record.key !== key || record.format !== "pi-session-v1") throw Error("Worker preparation provider identity mismatch");
         return;
       }
-      const directory = path.join(this.opts.sessionsDir, safeKey(key)); await mkdir(directory, { recursive: true });
+      const directory = await reserveHistoryDirectory(this.opts.sessionsDir, key, this.opts.historyOperator);
       const retained = await retainedSessionFile(directory, cwd);
       if (!retained && (await readdir(directory)).some(name => name.endsWith(".jsonl"))) throw Error("Worker admission history exists but cannot be validated");
       if (retained) return;
@@ -1161,6 +1237,22 @@ export class PiRuntime implements AgentRuntime {
     } finally { lease?.release(); }
   }
 
+  /** After an explicit folder change: carry the stored native conversation into the new cwd.
+   * Native discovery is cwd-scoped, so without this the chat would silently start empty. Uses the
+   * SDK's own forkFrom (new id, parentSession link); the original file stays untouched. Provider
+   * records are cwd-independent and need no copy. */
+  async relocateSession(key: string, fromCwd: string, sessionId?: string): Promise<string | undefined> {
+    const cwd = (await this.opts.executionContext?.(key))?.cwd ?? this.opts.cwd;
+    if (path.resolve(cwd) === path.resolve(fromCwd)) return sessionId;
+    if (this.opts.sessionProvider?.() || await this.opts.legacySessionProvider?.active(key)) return sessionId;
+    const dir = path.join(this.opts.sessionsDir, safeKey(key));
+    const source = sessionId
+      ? (await SessionManager.list(fromCwd, dir)).find(row => row.id === sessionId)?.path
+      : (await retainedSessionFile(dir, fromCwd))?.file;
+    if (!source) return undefined;
+    return SessionManager.forkFrom(source, cwd, dir).getSessionId();
+  }
+
   async sessionHistory(key: string, id: string): Promise<import("../session-archive.js").ArchiveEntry[]> {
     const provider = this.opts.sessionProvider?.();
     let entries: unknown[];
@@ -1186,31 +1278,7 @@ export class PiRuntime implements AgentRuntime {
     const models = await this.modelRuntime();
     const openedModelRevision = this.modelRevision;
     const dir = path.join(sessionsDir, safeKey(sessionKey));
-    if (!options.ephemeral) {
-      await mkdir(dir, { recursive: true });
-      // Only a newly empty directory can acquire query ownership automatically.
-      // Legacy lossy safeKey directories cannot prove their original owner.
-      const ownerFile = path.join(dir, ".hayate-history-owner.json");
-      if (!(await readdir(dir)).length) {
-        // Publish the ownership reservation inode itself with O_EXCL, not via
-        // a temporary file + rename: concurrent opens must see either the
-        // reservation or an empty directory, never a misleading legacy store.
-        try {
-          const owner = await open(ownerFile, "wx", 0o600);
-          try { await owner.writeFile(JSON.stringify({ version: 1, key: sessionKey })); await owner.sync(); }
-          finally { await owner.close(); }
-        } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-      }
-      // A marker must constrain WRITERS as well as query readers. Otherwise a
-      // second lossy-key alias could append foreign sessions beneath its owner.
-      try {
-        const owner = JSON.parse(await readFile(ownerFile, "utf8"));
-        if (owner?.version !== 1 || owner.key !== sessionKey) throw Error("Native session directory belongs to another conversation");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        // Unmarked legacy stores are resumable but not assigned new query rights.
-      }
-    }
+    if (!options.ephemeral) await reserveHistoryDirectory(sessionsDir, sessionKey, this.opts.historyOperator);
     let provider = options.ephemeral ? undefined : this.opts.sessionProvider?.();
     if (!options.ephemeral && !provider && await this.opts.legacySessionProvider?.active(sessionKey)) provider = this.opts.legacySessionProvider;
     const lease = provider?.retain?.();

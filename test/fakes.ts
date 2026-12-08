@@ -22,6 +22,7 @@ export class FakeSession implements RuntimeSession {
   prompts: string[] = [];
   options: PromptOptions[] = [];
   steered: string[] = [];
+  followUps: string[] = [];
   aborted = 0;
   compacted = 0;
   model?: string;
@@ -58,8 +59,12 @@ export class FakeSession implements RuntimeSession {
       this.busy = false;
     }
   }
-  async steer(text: string): Promise<void> {
+  async steer(text: string, _images?: import('../src/types.js').PromptImage[]): Promise<void> {
     this.steered.push(text);
+  }
+  async followUp(text: string, _images?: import('../src/types.js').PromptImage[]): Promise<"handled" | "queued"> {
+    this.followUps.push(text);
+    return "queued";
   }
   async abort(): Promise<void> {
     this.aborted++;

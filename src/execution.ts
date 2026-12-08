@@ -249,6 +249,7 @@ export class ExecutionStore {
   private readonly dispatchEpoch = randomUUID();
   private queue: Promise<unknown> = Promise.resolve();
   private loaded = false;
+  private startupOrphanWorkerTurns = new Map<string, string>();
   private seqFloor = 0;
   /** Resolves once every already queued mutation (e.g. a submission) has committed or failed. */
   quiesce(): Promise<void> { return this.queue.then(() => undefined, () => undefined); }
@@ -588,13 +589,26 @@ export class ExecutionStore {
   }
   /** Startup-only: the persisted inbox is authoritative before any pumps run.
    * Reclaims a crash after completion save but before acknowledgeTurn. */
-  reconcileSettledTurns(pendingIds: ReadonlySet<string>): Promise<void> {
-    return this.mutate(draft => {
+  async reconcileSettledTurns(pendingIds: ReadonlySet<string>): Promise<void> {
+    const orphanWorkerTurns = new Map<string, string>();
+    await this.mutate(draft => {
       // No previous process can still persist a result for its dispatched calls.
-      for (const turn of draft.turns ?? []) abandonPendingCalls(turn);
+      for (const turn of draft.turns ?? []) {
+        abandonPendingCalls(turn);
+        if (!pendingIds.has(turn.id) && turn.toolEvidence?.calls.some(call => call.state !== "settled") &&
+            draft.executions.some(task => task.token && task.intent && ownsWorkerSession(task, turn.sessionKey))) {
+          orphanWorkerTurns.set(turn.id, turn.sessionKey);
+        }
+        if (!pendingIds.has(turn.id) && turn.toolEvidence?.calls.some(call => call.state !== "settled") &&
+            !draft.executions.some(task => task.token && task.intent && ownsWorkerSession(task, turn.sessionKey))) {
+          delete turn.takeoverTaskId;
+          delete turn.takeoverExecutionIds;
+        }
+      }
       draft.turns = draft.turns?.filter(turn => pendingIds.has(turn.id) || turn.toolEvidence?.calls.some(call => call.state !== "settled") ||
         draft.executions.some(task => task.token && task.intent && ownsWorkerSession(task, turn.sessionKey)));
     });
+    this.startupOrphanWorkerTurns = orphanWorkerTurns;
   }
   unresolvedOrderActions(orderId: string): Array<{ turnId: string; id: string; name: string; state: "pending" | "unknown" }> {
     return (this.data.turns ?? []).filter(turn => turn.orderRef?.id === orderId && !/^(dispatch|subagent):/.test(turn.sessionKey)).flatMap(turn =>
@@ -943,6 +957,24 @@ export class ExecutionStore {
         execution.dependency = { ...execution.dependency, taskRef: structuredClone(ref) };
       }
       validateTaskBook(book); return ref;
+    });
+  }
+  /** Append authentic steering to an existing order atomically, retaining ingress ordering
+   * and the same replay/conflict checks as an explicit operator clarification. */
+  clarifyTaskFromSteering(ref: TaskRef, eventId: string, text: string, reservedSeq?: number): Promise<TaskRef> {
+    return this.mutate(async draft => {
+      if (!draft.taskBook) throw Error("Task book unavailable");
+      const order = draft.taskBook.tasks.find(t => t.id === ref.id);
+      if (!order) throw Error("Task not found");
+      const archived = await this.archivedTaskReceipt(order.id, eventId);
+      if (archived) {
+        if (archived.digest !== taskDigest([ref.id, "clarify", text])) throw Error("Archived operator receipt identity conflict");
+        return { id: ref.id, generation: archived.generation };
+      }
+      await this.archiveTaskReceipts(order);
+      const result = operatorTransition(draft.taskBook, ref, order.revision, eventId, "clarify", text, this.now(), reservedSeq);
+      validateTaskBook(draft.taskBook);
+      return result;
     });
   }
   decideTask(ref: TaskRef, revision: number, eventId: string, action: "close" | "reopen" | "clarify", text: string, supersedes?: TaskRef, reservedSeq?: number): Promise<TaskRef> {
@@ -1793,6 +1825,18 @@ export class ExecutionStore {
           }
         }
         if (!task.recoverySession && task.token && task.intent) task.recoverySession = `dispatch:${task.id}:${task.token}`;
+        // Startup reconciliation may have retained this worker turn because the
+        // old token still existed. Once recovery revokes it, release only an
+        // orphan's takeover fence, retaining its uncertain tool evidence.
+        if (task.token) {
+          for (const turn of draft.turns ?? []) {
+            if (ownsWorkerSession(task, turn.sessionKey) && this.startupOrphanWorkerTurns.get(turn.id) === turn.sessionKey &&
+                turn.toolEvidence?.calls.some(call => call.state !== "settled")) {
+              delete turn.takeoverTaskId;
+              delete turn.takeoverExecutionIds;
+            }
+          }
+        }
         delete task.token;
         const reason = restartLimit !== undefined && task.restarts >= restartLimit
           ? `Recovery restart limit ${restartLimit} reached; inspect evidence and resolve before retrying.`

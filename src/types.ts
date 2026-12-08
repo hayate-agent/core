@@ -20,6 +20,10 @@ export interface Inbound {
   language?: string;
   /** Content-addressed blobs under the configured attachment root; never inline binary state. */
   attachments?: InboundAttachment[];
+  /** Explicit channel delivery selection; absent means the configured busy default. */
+  deliveryMode?: "steer" | "followUp" | "idle";
+  /** Native follow-up may already have taken effect; never replay without reconciliation. */
+  nativeFollowUpAttempted?: boolean;
   /** Channel-level id (e.g. Matrix event id) to drop duplicates on redelivery. */
   id?: string;
   /** Several channel messages merged into one turn; seen parts are dropped on redelivery. */
@@ -61,6 +65,9 @@ export interface Inbound {
     contextPreparation?: "compact" | "handover";
     /** Independent assessor's stable substantive milestone, not working-model authority. */
     progress?: { fingerprint: string; advanced: boolean };
+    /** Independent evidence-bound justification for useful work despite repeated observations.
+     * Never copied from the working model's checkpoint. Not itself progress credit. */
+    repetitionReview?: { evidence: string; reason: string };
     acceptance?: import("./done-contract.js").AcceptanceGap;
     /** Positive designation of the ENTIRE reply, not just the wait. Absent means ordinary chat.
      * The pinned continuation tool does not yet expose this core contract. */
@@ -107,6 +114,7 @@ export interface Inbound {
       runtime?: { phase: "process-started"; version: string; revision?: string; startedAt: number };
       technical: { verdict?: string; diagnostic?: import("./completion-check.js").CompletionDiagnostic;
         assessment?: string; attempts?: number; nextAt?: number;
+        repetitions?: number;
         runtimeProvenance?: import("./dispatcher-sequential.js").WorkerRuntimeProvenance;
         retryDiagnostic?: import("./completion-check.js").CompletionDiagnostic; termination?: string };
       /** Persisted conversation messages (bounded); untrusted evidence, survives reload. */
@@ -242,7 +250,14 @@ export interface RuntimeSession {
   /** Run one turn to completion (including tool calls) and return the final assistant text. */
   prompt(text: string, options?: PromptOptions): Promise<string>;
   /** Inject into the running turn after the next tool call. */
-  steer(text: string): Promise<void>;
+  steer(text: string, images?: PromptImage[], identity?: object): Promise<void>;
+  /** Native input disposition: a handler consumed it, or it was placed in the follow-up queue. */
+  followUp(text: string, images?: PromptImage[], identity?: object): Promise<"handled" | "queued">;
+  /**
+   * Identities of native inputs removed unconsumed after their run settled. Legacy runtimes
+   * may return text instead. Each removed input is returned once.
+   */
+  takeUndeliveredInputs?(): (string | object)[];
   abort(): Promise<void>;
   compact(instructions?: string, signal?: AbortSignal): Promise<void>;
   /** Tool-free native summary for handover (may compact the source session). */
@@ -296,6 +311,9 @@ export interface AgentRuntime {
   /** The same models with the reasoning levels each supports (for a model picker). */
   modelChoices?(): Promise<Array<{ ref: string; reasoning: string[] }>>;
   newChatDefaults?(cwd?: string): Promise<{ model?: string; thinking?: string }>;
+  /** Carry the stored conversation of `key` from `fromCwd` into its (already rebound) execution cwd.
+   * Returns the session id to resume, or undefined when there is nothing to carry. */
+  relocateSession?(key: string, fromCwd: string, sessionId?: string): Promise<string | undefined>;
   sessions?(key: string, offset?: number): Promise<import("./sessions.js").SessionSummary[]>;
   /** Read the exact resume binding without creating/activating a model session. */
   /** Metadata-only durable worker evidence, before any opaque execution intent. Never opens models/tools/MCP. */
@@ -336,6 +354,8 @@ export interface SendMeta {
   notice?: true;
   /** Stable delivery id: retries of the same reply reuse it (channels derive idempotency keys). */
   deliveryId?: string;
+  /** Durable normal turn answer, not a lifecycle or tool message. Only Core sets this. */
+  finalReply?: true;
   /** The turn behind this reply failed or was cancelled (text is the error/partial output). */
   outcome?: TurnOutcome;
   /** Host-staged, origin-conversation-bound bytes; never arbitrary adapter paths. */
@@ -363,6 +383,8 @@ export interface ChannelMessaging {
 
 /** Host controls offered to a channel for its OWN inputs. */
 export interface ChannelControl {
+  /** Literal channels receive a durable final reply, empty if the turn produced none. */
+  readonly finalReplies?: 1;
   /** Cancel one accepted input of this channel: queued inputs are dropped, a running turn is aborted. */
   cancel(sessionKey: string, inputId: string): Promise<"queued" | "running" | false>;
 }
@@ -378,6 +400,9 @@ export interface Channel {
   readonly messaging?: ChannelMessaging;
   /** Adapter enforces the shared conversation-policy contract before admitting input. */
   readonly conversationPolicy?: 1;
+  /** The operator deleted this conversation in the adapter (restorable): the host starts no reassessment,
+   * continuation or question for it. Synchronous, cheap and side-effect free. */
+  conversationRetired?(sessionKey: string): boolean;
   /** Resolved global/per-gateway policy, applied before start. */
   configureGateway?(settings: import("./gateway-settings.js").GatewaySettings): void;
   /** Inputs are always literal turns: never slash commands or budget phrases. For external
@@ -385,6 +410,10 @@ export interface Channel {
   readonly literalInput?: true;
   /** `deliverInbound` resolves once the input is durably accepted (safe to acknowledge upstream). */
   start(deliverInbound: (input: Inbound) => Promise<void>, dedup?: DedupPins, control?: ChannelControl): Promise<void>;
+  /** Optional boot hook: schedule transport setup without waiting for remote readiness.
+   * The adapter owns failure handling/recovery and stops that work in stop().
+   * Explicit candidate activation still uses start() so it can reject an unready replacement. */
+  startAtBoot?(deliverInbound: (input: Inbound) => Promise<void>, dedup?: DedupPins, control?: ChannelControl): Promise<void>;
   send(to: Address, text: string, meta?: SendMeta): Promise<void>;
   /** Supports stable logical progress IDs and final replacement through send(). */
   editableProgress?: boolean;

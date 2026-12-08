@@ -86,7 +86,7 @@ test("deterministic revocation/expiry and worker checks do not classify result s
   task.expiresAt = undefined; task.depth = 20;
   task.repetition = { version: 1, repetitions: 20, attempts: 20, evidence: [] };
   assert.equal(harness.resultMandate(input)?.depth, 20);
-  assert.throws(() => guardResultOrchestration(harness, "main", "plugin_dispatch", { action: "submit" }), /budget exhausted/);
+  assert.throws(() => guardResultOrchestration(harness, "main", "plugin_dispatch", { action: "submit" }), /independent assessment required/);
   assert.doesNotThrow(() => guardResultOrchestration(harness, "main", "plugin_dispatch", { action: "status" }));
   task.depth = 0;
   await store.cancelParent("main"); assert.equal(harness.resultMandate(input), undefined);

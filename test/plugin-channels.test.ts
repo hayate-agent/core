@@ -24,6 +24,23 @@ const transport = `api.registerChannel({name:'remote',
   async stop(){globalThis.testPluginStopped=true}
 });`;
 
+test("plugin channel preserves explicit delivery modes and rejects invalid ones", async () => {
+  await fixture(transport, async (host) => {
+    const inputs: any[] = [];
+    await host.channels.get("remote")!.start(async input => { inputs.push(input); }, undefined as any);
+    const deliver = (globalThis as any).testPluginDeliver;
+    for (const deliveryMode of ["steer", "followUp", "idle"]) {
+      await deliver({ session: "chat", target: "chat", text: "/literal", deliveryMode });
+      assert.equal(inputs.at(-1).deliveryMode, deliveryMode);
+      assert.equal(inputs.at(-1).text, "/literal");
+    }
+    await deliver({ session: "chat", target: "chat", text: "default" });
+    assert.equal(inputs.at(-1).deliveryMode, undefined);
+    await assert.rejects(deliver({ session: "chat", target: "chat", text: "bad", deliveryMode: "other" }), /Invalid delivery mode/);
+    assert.equal(inputs.length, 4);
+  });
+});
+
 test("plugin channel routes through Harness, namespaces inputs and preserves admin checks", async () => {
   (globalThis as any).testPluginReplies = [];
   const harness = new Harness({ runtime: new FakeRuntime(), tickMs: 60000, log: () => {} });
@@ -125,10 +142,21 @@ test("a literal-input channel (external clients) never runs commands, is never t
       await harness.drained();
       assert.equal(harness.paused, false, "the command did not run");
       assert.equal((globalThis as any).testPluginReplies.at(-1).text, "echo: /pause");
+      assert.equal((globalThis as any).testPluginReplies.at(-1).meta.finalReply, true);
+      await harness.deliver({ channel: 'clients', target: 'run-1' }, 'internal detail', { presentation: 'progress' });
+      assert.equal((globalThis as any).testPluginReplies.at(-1).meta.finalReply, undefined);
       await deliver({ session: "c1", target: "run-2", text: "weiter", sender: "operator", id: "run-2" });
       await harness.drained();
       assert.equal((globalThis as any).testPluginReplies.at(-1).text, "echo: weiter", "a budget phrase is a literal turn too");
       assert.deepEqual(operatorInputs, [false, false]);
+      assert.equal(control.finalReplies, 1);
+      runtime.answer = () => 'NO_REPLY';
+      await deliver({ session: 'c1', target: 'silent', text: 'silent turn', id: 'silent' });
+      await harness.drained();
+      const silent = (globalThis as any).testPluginReplies.filter((event: any) => event.to.target === 'silent');
+      assert.equal(silent.length, 1);
+      assert.equal(silent[0].text, '');
+      assert.equal(silent[0].meta.finalReply, true);
       // Cancel: own running input, then foreign/unknown ids are refused.
       const session = () => runtime.sessions.get("plugin:clients:c1")!;
       session().hold();

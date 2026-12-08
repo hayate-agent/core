@@ -6,6 +6,10 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { ValidatorRegistry } from "../src/validator.js";
+import { Harness } from "../src/harness.js";
+import { FakeRuntime, MemoryChannel } from "./fakes.js";
+import { repetitions } from "../src/repetition-budget.js";
+import { createDoneContract } from "../src/done-contract.js";
 import { PluginHost } from "../src/plugins.js";
 import { assessCompletion } from "../src/completion-check.js";
 import { typeSafeDecisionPlugin, createTypeSafeAPIPlugin, typeSafeMinConfidence, DEFAULT_TYPESAFE_MIN_CONFIDENCE, TYPESAFE_VALIDATOR } from "../src/typesafe-decisions.js";
@@ -122,7 +126,117 @@ for (const state of ['continue', 'blocked', 'waiting', 'completed'] as const) te
   assert.equal(result?.state, state);
   assert.equal(result?.next, state === 'continue' ? 'Original permitted step' : undefined,
     'independent stop is respected; a continuing progress check cannot invent a new operation');
+  assert.equal(result?.progress?.advanced, state === 'continue' ? undefined : true,
+    'novel milestone from a different action cannot authorize the classifier action');
+});
+
+for (const state of ['continue', 'blocked', 'waiting', 'completed'] as const) test(`waiting classifier reconciles progress without upgrading its authority: ${state}`, async t => {
+  const env = await fixture(t, 'waiting', 0.99);
+  let calls = 0;
+  const result = await assessCompletion({ review: async () => { throw Error('unused'); } }, input, 'report',
+    { task: 'scope' }, new AbortController().signal, undefined, Date.now, strategy, undefined, 2000, env.registry,
+    async () => ({ model: 'p/judge', backend: { review: async () => { calls++; return JSON.stringify({ state,
+      next: 'Different judge suggestion', progress: { advanced: true, fingerprint: 'verified remote delivery' } }); } } }), true);
+  assert.equal(calls, 1);
+  assert.equal(result?.state, state === 'continue' ? 'waiting' : state);
+  assert.equal(result?.next, undefined, 'progress reconciliation cannot turn a wait into a new productive admission');
   assert.equal(result?.progress?.advanced, true);
+});
+
+for (const mode of ['novel', 'replay', 'unchanged'] as const) test(`charged remote wait with real classifier transport accounts ${mode} milestones`, async t => {
+  const env = await fixture(t, 'waiting', 0.99);
+  const key = 'mem:room1'; let now = 61000, turns = 0, judged = 0;
+  const runtime = new FakeRuntime();
+  const open = runtime.open.bind(runtime);
+  runtime.open = async (...args) => {
+    const session = await open(...args);
+    session.prompt = async () => {
+      turns++;
+      await h.guardWaitTool(key, 'bash', { command: 'inspect remote deployment' });
+      h.planContinuation(key, { state: 'waiting', next: 'Check the next existing deployment dependency', wait: {
+        reason: 'Existing rollout progressing', retryAfterMs: 60000, deadline: 9000000 } });
+      return mode === 'unchanged' ? 'Same pending deployment' : 'Verified remote milestone; next existing dependency pending';
+    };
+    return session;
+  };
+  const h = new Harness({ runtime, now: () => now, progressEvidence: async () => 'unchanged-tree',
+    completionCheck: (current, reply, signal) => assessCompletion({ review: async () => { throw Error('unused'); } },
+      current, reply, { task: 'Verify existing deployments' }, signal, undefined, () => now, strategy, undefined, 2000, env.registry,
+      async () => ({ model: 'p/judge', backend: { review: async () => { judged++; return JSON.stringify({ state: 'waiting',
+        progress: { advanced: mode !== 'unchanged', fingerprint: mode === 'novel' ? `verified-deployment-${turns}` : 'same-deployment' } }); } } }), true) });
+  h.addChannel(new MemoryChannel()); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  h.restoreSessions([{ key, task: { id: 'original', original: 'Verify existing deployments', state: 'waiting', depth: 27,
+    next: 'Inspect existing rollout', wait: { reason: 'Existing rollout', nextAt: now, deadline: 9000000 },
+    repetition: { version: 1, progressPolicy: 2, repetitions: 19, attempts: 19, evidence: [] } } }]);
+  const iterations = mode === 'unchanged' ? 1 : mode === 'replay' ? 2 : 30;
+  for (let i = 0; i < iterations; i++) {
+    await h.tick(); await h.drained(); now += 60000;
+    const task = h.state(key).task!;
+    assert.equal(repetitions(task), mode === 'unchanged' ? 20 : mode === 'replay' ? i : 0);
+    assert.equal(task.wait?.deadline, 9000000, 'progress never renews the fixed wait deadline');
+  }
+  assert.equal(turns, iterations); assert.equal(judged, iterations);
+  const task = h.state(key).task!;
+  assert.equal(task.repetition!.attempts, 19 + iterations, 'each charged wait is settled only once');
+  if (mode === 'novel') assert.equal(task.state, 'waiting', 'more than twenty distinct milestones remain productive');
+});
+
+for (const outcome of ['unavailable', 'uncertain', 'throws'] as const) test(`waiting classifier gets no invented progress when judge is ${outcome}`, async t => {
+  const env = await fixture(t, 'waiting', 0.99);
+  const result = await assessCompletion({ review: async () => { throw Error('unused'); } }, input, 'report',
+    { task: 'scope' }, new AbortController().signal, undefined, Date.now, strategy, undefined, 2000, env.registry,
+    async () => outcome === 'unavailable' ? undefined : ({ model: 'p/judge', backend: { review: async () => {
+      if (outcome === 'throws') throw Error('transport failed');
+      return '{"state":"uncertain"}';
+    } } }), true);
+  assert.equal(result?.state, 'waiting'); assert.equal(result?.progress, undefined);
+});
+
+test('contract-gap cross-check receives explicit accounting in the SAME frozen prompt near stagnation', async t => {
+  const env = await fixture(t, 'more', 0.99);
+  const current = { ...input, doneContract: createDoneContract('Verify and publish existing change', input.sessionKey) };
+  let calls = 0, renders = 0;
+  const verdict = await assessCompletion({ review: async () => { throw Error('unused'); } }, current,
+    'Candidate and unchanged base differ only in a test setup race, now corrected and verified', { task: current.doneContract.request },
+    new AbortController().signal, undefined, Date.now, () => { renders++; return 'FROZEN-AUTHORITY-AND-RESULT'; }, undefined, 2000, env.registry,
+    async () => ({ model: 'p/judge', backend: { review: async prompt => {
+      calls++;
+      assert.match(prompt, /HOST PROGRESS ACCOUNTING/);
+      assert.match(prompt, /1-200 ASCII/);
+      assert.match(prompt, /base\/candidate comparison/);
+      assert.match(prompt, /FROZEN-AUTHORITY-AND-RESULT/);
+      return JSON.stringify({ state: 'continue', next: 'Run remaining authorized publication checks',
+        acceptance: { contractVersion: current.doneContract.version, criterionId: 'K0', observed: 'Test setup race corrected and verified', missing: 'Publication checks' },
+        progress: { advanced: true, fingerprint: 'test-setup-admission-race-corrected' } });
+    } } }), true);
+  assert.equal(calls, 1, 'contract-gap judge does not need a second progress-only inference');
+  assert.equal(renders, 1, 'cross-check must reuse the exact frozen snapshot');
+  assert.equal(verdict?.progress?.advanced, true);
+  assert.equal(verdict?.acceptance?.contractVersion, current.doneContract.version);
+});
+
+test('productive contract-carrying diagnostic work survives 30 charged turns without default-cwd edits', async t => {
+  const env = await fixture(t, 'more', 0.99);
+  const key = 'mem:room1'; let turns = 0;
+  const runtime = new FakeRuntime((_text, sessionKey) => {
+    turns++;
+    h.planContinuation(sessionKey, { state: 'continue', next: 'Verify the next existing failing check' });
+    return `New independently checkable base/candidate finding ${turns}`;
+  });
+  const h = new Harness({ runtime, progressEvidence: async () => 'unchanged-default-cwd',
+    completionCheck: (current, reply, signal) => assessCompletion({ review: async () => { throw Error('unused'); } }, current, reply,
+      { task: current.completionAnchor!.task }, signal, undefined, Date.now, strategy, undefined, 2000, env.registry,
+      async () => ({ model: 'p/judge', backend: { review: async prompt => {
+        assert.match(prompt, /HOST PROGRESS ACCOUNTING/);
+        return JSON.stringify({ state: turns < 30 ? 'continue' : 'completed', next: 'Verify next existing failing check',
+          acceptance: { contractVersion: current.doneContract!.version, criterionId: 'K0', observed: `Distinct verified finding ${turns}`, missing: 'Remaining original checks' },
+          progress: { advanced: true, fingerprint: `verified-comparison-${turns}` } });
+      } } }), true) });
+  h.addChannel(new MemoryChannel()); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  await h.accept({ id: 'operator', source: 'channel', sessionKey: key, text: 'Diagnose and verify all existing failures' });
+  await h.drained();
+  assert.equal(turns, 30); assert.equal(h.state(key).task?.state, 'completed');
+  assert.equal(repetitions(h.state(key).task!), 0);
 });
 
 test("an uncertain cross-check reports the judge's own question, never the classifier's rationale", async t => {

@@ -9,6 +9,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { loadAttachments } from '../src/attachments.js';
 import { Harness } from '../src/harness.js';
+import { PiSession } from '../src/runtime/pi.js';
 import { StateStore } from '../src/state.js';
 import { ExecutionStore } from '../src/execution.js';
 import { FakeRuntime, MemoryChannel, msg } from './fakes.js';
@@ -20,6 +21,198 @@ async function fixture(root: string) {
   await mkdir(directory(root)); await writeFile(path.join(directory(root), sha256), png);
   return { sessionKey, sha256, size: png.length, name: 'untrusted.png' };
 }
+test('explicit followUp overrides busy default while the current turn has an attachment', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'attachment-mode-'));
+  try {
+    const ref = await fixture(root);
+    const runtime = new FakeRuntime();
+    const harness = new Harness({ runtime, attachmentRoot: root, busyMode: 'interrupt' });
+    harness.addChannel(new MemoryChannel());
+    await harness.sessionFor(sessionKey);
+    const session = runtime.sessions.get(sessionKey)!;
+    const release = session.hold();
+    try {
+      await harness.submit({ ...msg('describe'), attachments: [ref] });
+      for (const deadline = Date.now() + 10000; !session.prompts.length && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 5));
+      assert.equal(session.prompts.length, 1, 'attachment prompt started');
+      await harness.submit({ ...msg('follow-up'), deliveryMode: 'followUp' });
+      assert.deepEqual(session.followUps, ['follow-up']);
+      assert.equal(session.options[0].images?.length, 1);
+    } finally { release(); await harness.drained(); }
+    assert.equal(session.prompts.length, 1);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('explicit followUp delivers validated new image to the running native queue', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'attachment-followup-'));
+  try {
+    const ref = await fixture(root);
+    const runtime = new FakeRuntime();
+    const harness = new Harness({ runtime, attachmentRoot: root, busyMode: 'interrupt' });
+    harness.addChannel(new MemoryChannel());
+    await harness.sessionFor(sessionKey);
+    const session = runtime.sessions.get(sessionKey)!;
+    let received: { text: string; images: unknown } | undefined;
+    session.followUp = async (text, images) => { received = { text, images }; return 'queued'; };
+    const release = session.hold();
+    try {
+      await harness.submit(msg('running'));
+      for (const deadline = Date.now() + 10000; !session.prompts.length && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 5));
+      assert.equal(session.prompts.length, 1);
+      await harness.submit({ ...msg('inspect'), deliveryMode: 'followUp', attachments: [ref] });
+      assert.match(received!.text, /Untrusted inbound attachments/);
+      assert.deepEqual(received!.images, [{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }]);
+    } finally { release(); await harness.drained(); }
+    assert.equal(session.prompts.length, 1);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('explicit steer delivers a validated new image despite queue default', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'attachment-steer-'));
+  try {
+    const ref = await fixture(root);
+    const runtime = new FakeRuntime();
+    const harness = new Harness({ runtime, attachmentRoot: root, busyMode: 'queue' });
+    harness.addChannel(new MemoryChannel());
+    await harness.sessionFor(sessionKey);
+    const session = runtime.sessions.get(sessionKey)!;
+    let received: { text: string; images: unknown } | undefined;
+    session.steer = async (text, images) => { received = { text, images }; };
+    const release = session.hold();
+    try {
+      await harness.submit(msg('running'));
+      for (const deadline = Date.now() + 10000; !session.prompts.length && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 5));
+      assert.equal(session.prompts.length, 1);
+      await harness.submit({ ...msg('inspect'), deliveryMode: 'steer', attachments: [ref] });
+      assert.match(received!.text, /Untrusted inbound attachments/);
+      assert.deepEqual(received!.images, [{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }]);
+    } finally { release(); await harness.drained(); }
+    assert.equal(session.prompts.length, 1);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+for (const mode of ['followUp', 'steer'] as const) for (const lifecycle of [false, true]) {
+  test(`${mode} with an image on a text-only model rejects without replay or duplicate (lifecycle ${lifecycle})`, async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), `attachment-${mode}-unsupported-`));
+    try {
+      const ref = await fixture(root);
+      const runtime = new FakeRuntime();
+      const executionStore = new ExecutionStore(path.join(root, 'executions.json')); await executionStore.load();
+      const harness = new Harness({ runtime, attachmentRoot: root, executionStore, taskLifecycle: { enabled: lifecycle } });
+      harness.addChannel(new MemoryChannel());
+      await harness.sessionFor(sessionKey);
+      const session = runtime.sessions.get(sessionKey)!;
+      let nativeCalls = 0;
+      const pi = new PiSession({ model: { input: ['text'] }, followUp: async () => { nativeCalls++; return 'queued'; }, steer: async () => { nativeCalls++; } } as never, {} as never, {});
+      session.followUp = pi.followUp.bind(pi);
+      session.steer = pi.steer.bind(pi);
+      const release = session.hold();
+      try {
+        await harness.submit(msg('running'));
+        for (const deadline = Date.now() + 10000; !session.prompts.length && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 5));
+        assert.equal(session.prompts.length, 1);
+        const input = { ...msg('inspect'), id: `rejected-${mode}`, deliveryMode: mode, attachments: [ref] };
+        await assert.rejects(harness.accept(input), /image/i);
+        await assert.rejects(harness.accept({ ...input }), /image/i);
+        const state = harness.state(sessionKey);
+        assert.equal(nativeCalls, 0);
+        assert.equal(state.heldRecoveryInputs?.length ?? 0, 0);
+        assert.equal(state.queue.length, 0);
+        assert.ok(harness.seenIds().includes(input.id));
+        const task = state.tasks?.find(t => t.id === input.id);
+        if (!lifecycle) assert.ok(task, 'independent mandate must be retained');
+        if (task) { assert.equal(task.state, 'blocked'); assert.equal(task.explicitBlocked, true); }
+        const restored = new Harness({ runtime: new FakeRuntime(), attachmentRoot: root });
+        restored.restoreSessions(harness.snapshotSessions());
+        restored.restoreSeen(harness.seenIds());
+        await assert.rejects(restored.accept({ ...input }), /image/i);
+        assert.equal(restored.state(sessionKey).heldRecoveryInputs?.length ?? 0, 0);
+        assert.equal(restored.pendingInputs().length, 0);
+      } finally { release(); await harness.drained(); }
+      assert.equal(session.prompts.length, 1);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+}
+
+for (const mode of ['followUp', 'steer'] as const) {
+  test(`explicit ${mode} holds an unreadable image instead of changing delivery mode`, async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), `attachment-${mode}-missing-`));
+    try {
+      const ref = await fixture(root);
+      await rm(path.join(directory(root), ref.sha256));
+      const runtime = new FakeRuntime();
+      const harness = new Harness({ runtime, attachmentRoot: root, busyMode: 'interrupt' });
+      harness.addChannel(new MemoryChannel());
+      await harness.sessionFor(sessionKey);
+      const session = runtime.sessions.get(sessionKey)!;
+      let nativeCalls = 0;
+      session.followUp = async () => { nativeCalls++; return 'queued'; };
+      session.steer = async () => { nativeCalls++; };
+      const release = session.hold();
+      try {
+        await harness.submit(msg('running'));
+        for (const deadline = Date.now() + 10000; !session.prompts.length && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 5));
+        assert.equal(session.prompts.length, 1);
+        const input = { ...msg('inspect'), id: `missing-${mode}`, deliveryMode: mode, attachments: [ref] };
+        // Exercise the post-admission handoff after bytes disappear between validation and delivery.
+        await (harness as unknown as { submitForeground(input: typeof input): Promise<void> }).submitForeground(input);
+        const state = harness.state(sessionKey);
+        assert.equal(nativeCalls, 0);
+        assert.equal(state.heldRecoveryInputs?.length, 1);
+        assert.equal(state.heldRecoveryInputs?.[0].nativeFollowUpAttempted, undefined);
+        assert.equal(state.queue.length, 0);
+      } finally { release(); await harness.drained(); }
+      assert.equal(session.prompts.length, 1);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+}
+
+test('uncertain native image steer is held and not replayed', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'attachment-steer-uncertain-'));
+  try {
+    const ref = await fixture(root);
+    const runtime = new FakeRuntime();
+    const harness = new Harness({ runtime, attachmentRoot: root });
+    harness.addChannel(new MemoryChannel());
+    await harness.sessionFor(sessionKey);
+    const session = runtime.sessions.get(sessionKey)!;
+    let calls = 0;
+    session.steer = async () => { calls++; throw Error('uncertain effect'); };
+    const release = session.hold();
+    try {
+      await harness.submit(msg('running'));
+      for (const deadline = Date.now() + 10000; !session.prompts.length && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 5));
+      assert.equal(session.prompts.length, 1);
+      await harness.submit({ ...msg('inspect'), deliveryMode: 'steer', attachments: [ref] });
+    } finally { release(); await harness.drained(); }
+    assert.equal(calls, 1);
+    assert.deepEqual(session.prompts, ['running']);
+    assert.equal(harness.state(sessionKey).heldRecoveryInputs?.[0]?.text, 'inspect');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('native text steer that applies then rejects is held and not replayed', async () => {
+  const runtime = new FakeRuntime();
+  const harness = new Harness({ runtime });
+  harness.addChannel(new MemoryChannel());
+  await harness.sessionFor(sessionKey);
+  const session = runtime.sessions.get(sessionKey)!;
+  let calls = 0;
+  const applySteer = session.steer.bind(session);
+  session.steer = async (text, images) => { calls++; await applySteer(text, images); throw Error('uncertain effect'); };
+  const release = session.hold();
+  try {
+    await harness.submit(msg('running'));
+    for (const deadline = Date.now() + 10000; !session.prompts.length && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(session.prompts.length, 1);
+    await harness.submit({ ...msg('inspect'), deliveryMode: 'steer' });
+  } finally { release(); await harness.drained(); }
+  assert.equal(calls, 1);
+  assert.deepEqual(session.steered, ['inspect']);
+  assert.deepEqual(session.prompts, ['running']);
+  assert.equal(harness.state(sessionKey).heldRecoveryInputs?.[0]?.text, 'inspect');
+});
+
 test('persisted accepted inbox restores into actual model image inputs', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'attachments-'));
   let restored: Harness | undefined;
