@@ -549,3 +549,30 @@ test("current Dispatcher worker tools are fenced immediately by operator closure
   assert.throws(() => bridge.guardTool(`dispatch:${child.id}:${claim.token}`, "write"), /Operator task/);
   assert.equal(store.list()[0].status, "running", "unknown in-flight effects remain recorded, never declared undone");
 });
+
+test("plan updates may omit settled todos and every rejection names the todo and rule", () => {
+  const { book, ref, task } = fixture();
+  const initial = plan().slice(0, 3);
+  initial[0] = { ...initial[0], status: "done", outcome: "Decision found in memory/decision-1" };
+  commitTaskOutcome(book, { ref, expectedRevision: 1, eventId: "first", technical: { state: "open" }, plan: initial }, 1100);
+  // Omitting the settled todo keeps it unchanged at its position.
+  const partial = [{ ...initial[1], status: "done" as const, outcome: "Skill read" }, initial[2]];
+  commitTaskOutcome(book, { ref, expectedRevision: 2, eventId: "partial", technical: { state: "open" }, plan: partial }, 1200);
+  assert.deepEqual(task.plan!.map(t => [t.id, t.status, t.outcome]), [
+    ["todo-0", "done", "Decision found in memory/decision-1"], ["todo-1", "done", "Skill read"], ["todo-2", "open", undefined]]);
+  // Resending settled todos unchanged stays valid (backward compatible).
+  commitTaskOutcome(book, { ref, expectedRevision: 3, eventId: "full", technical: { state: "open" }, plan: structuredClone(task.plan!) }, 1300);
+  const rejects = (eventId: string, next: TaskTodo[], pattern: RegExp) =>
+    assert.throws(() => commitTaskOutcome(book, { ref, expectedRevision: 4, eventId, technical: { state: "open" }, plan: next }, 1400), pattern);
+  const current = () => structuredClone(task.plan!);
+  rejects("rewrite", current().map(t => t.id === "todo-0" ? { ...t, outcome: "Different wording" } : t),
+    /Todo "todo-0" is already settled as done; its outcome cannot change/);
+  rejects("reopen", current().map(t => t.id === "todo-1" ? { ...t, status: "open" as const, outcome: undefined } : t),
+    /Todo "todo-1" is already settled as done; its status\/outcome cannot change \(settled todos cannot be reopened/);
+  rejects("drop-open", current().filter(t => t.id !== "todo-2"), /Todo "todo-2" is missing: unfinished todos cannot be removed/);
+  rejects("retitle", current().map(t => t.id === "todo-2" ? { ...t, title: "Other" } : t), /Todo "todo-2": unfinished todos keep their title/);
+  rejects("no-outcome", current().map(t => t.id === "todo-2" ? { ...t, status: "done" as const } : t), /todo "todo-2" is done but has no outcome/);
+  rejects("bad-source", current().map(t => t.id === "todo-2" ? { ...t, sourceId: "nope" } : t), /todo "todo-2" has sourceId "nope", which is not a source of this order/);
+  rejects("duplicate", [...current(), current()[2]], /duplicate todo id "todo-2"/);
+  assert.equal(task.revision, 4);
+});

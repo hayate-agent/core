@@ -121,8 +121,8 @@ test("plan proposal passes through supervisor and distinguishes rejection from r
   response = "not json";
   await assert.rejects(tool.execute(args, { sessionKey: "session" }), /supervisor returned invalid JSON/);
   response = '{"allowed":true}';
-  await assert.rejects(tool.execute({ ...args, plan: [{ ...plan[0], outcome: undefined }] }, { sessionKey: "session" }), /missing outcome\/source/);
-  await assert.rejects(tool.execute({ ...args, plan: [{ ...plan[1], sourceId: "foreign" }] }, { sessionKey: "session" }), /missing outcome\/source/);
+  await assert.rejects(tool.execute({ ...args, plan: [{ ...plan[0], outcome: undefined }] }, { sessionKey: "session" }), /todo "diagnose" is done but has no outcome/);
+  await assert.rejects(tool.execute({ ...args, plan: [{ ...plan[1], sourceId: "foreign" }] }, { sessionKey: "session" }), /sourceId "foreign", which is not a source of this order/);
   assert.equal(staged.length, 2);
 });
 
