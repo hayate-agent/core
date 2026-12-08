@@ -53,6 +53,14 @@ test("actual SDK: physical aliases and HTTP assessments share response-lifetime 
     localModelScheduling: [{ model: "admission-main/shared", concurrency: 1 }],
   });
   (runtime as any).modelRuntime = async () => models;
+  // SDK prompt setup is asynchronous: calling prompt() does not mean its human
+  // request has reached the admission queue yet. Observe that boundary before
+  // releasing the occupied permit; otherwise this tests SDK setup timing.
+  const admission = (runtime as any).admission;
+  const acquire = admission.acquire.bind(admission);
+  let humanWaiting = false;
+  admission.acquire = (key: string, concurrency: number, interactive: boolean, signal?: AbortSignal, waiting?: () => void) =>
+    acquire(key, concurrency, interactive, signal, () => { if (interactive) humanWaiting = true; waiting?.(); });
   const clone = runtime.forReviewWorktree(home); (clone as any).modelRuntime = async () => models;
   const bg1 = await runtime.open("api:fixture-first"), bg2 = await runtime.open("dispatch:fixture:waiting"),
     human = await runtime.open("matrix:fixture-human"), independent = await runtime.open("api:fixture-independent"),
@@ -68,6 +76,7 @@ test("actual SDK: physical aliases and HTTP assessments share response-lifetime 
   const cloneResult = review.prompt("fixture-clone-review");
   const independentResult = await independent.prompt("fixture-independent", { model: "admission-main/independent" });
   assert.equal(independentResult, "independent"); assert.deepEqual(seen, ["bg-first", "independent"]);
+  await until(() => humanWaiting);
   complete("bg-first"); assert.equal(await first, "bg-first"); await until(() => seen.includes("human"));
   assert.deepEqual(seen, ["bg-first", "independent", "human"], "queued human outranks earlier worker, classifier and review clone");
   partial(pending.get("human")!, ""); await tick(); assert(!seen.includes("bg-waiting"));

@@ -404,6 +404,10 @@ export interface Channel {
   /** Inputs are always literal turns: never slash commands or budget phrases. For external
    * programmatic clients (e.g. an MCP gateway) that are not the operator. */
   readonly literalInput?: true;
+  /** Trusted per-input literal decision made by the channel itself (e.g. an adapter that separates
+   * external text from operator commands). `true` makes this input literal exactly like `literalInput`;
+   * anything else (or a fixed `literalInput`) never relaxes. A throw fails closed (literal). */
+  literalInputFor?(input: Inbound): boolean;
   /** `deliverInbound` resolves once the input is durably accepted (safe to acknowledge upstream). */
   start(deliverInbound: (input: Inbound) => Promise<void>, dedup?: DedupPins, control?: ChannelControl): Promise<void>;
   /** Optional boot hook: schedule transport setup without waiting for remote readiness.
