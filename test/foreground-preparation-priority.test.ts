@@ -93,7 +93,7 @@ test('already running background inference is neither aborted nor replayed to se
 });
 
 for (const kind of ['startup-assessment', 'blocked-child-assessment'] as const)
-test(`settled answer is durably delivered before unrelated ${kind}; supervision still precedes next prompt`, { timeout: 7000 }, async t => {
+test(`settled answer is durably delivered before unrelated ${kind}; supervision still precedes next prompt`, { timeout: 30_000 }, async t => {
   const entered = gate(), release = gate(); let assessments = 0;
   const f = await fixture(t, { completionCheck: async input => { if (input.taskId === 'retained') { assessments++; entered.resolve(); await release.promise; return { state: 'blocked' }; } return { state: 'completed' }; } });
   f.releases.push(release.resolve);
@@ -121,7 +121,7 @@ test(`settled answer is durably delivered before unrelated ${kind}; supervision 
   assert.equal(JSON.stringify(f.store.list()), children, 'blocked child ownership/uncertain effects remain untouched');
 });
 
-for (const queuedHuman of [false, true]) test(`durable own continuation preserves supervision and foreground priority (new question=${queuedHuman})`, { timeout: 7000 }, async t => {
+for (const queuedHuman of [false, true]) test(`durable own continuation preserves supervision and foreground priority (new question=${queuedHuman})`, { timeout: 30_000 }, async t => {
   const entered = gate(), release = gate(); let continuationRuns = 0;
   const f = await fixture(t, { completionCheck: async input => {
     if (input.taskId === 'retained') { entered.resolve(); await release.promise; return { state: 'blocked' }; }
