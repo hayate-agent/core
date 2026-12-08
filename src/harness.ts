@@ -1,4 +1,4 @@
-import { renderTask, validatePlanUpdate, commitTaskOutcome, type TaskRef, type TaskTodo, type TaskOutcome } from "./task-lifecycle.js";
+import { renderTask, mergePlanUpdate, commitTaskOutcome, type TaskRef, type TaskTodo, type TaskOutcome } from "./task-lifecycle.js";
 import { completionFailureDetail } from "./validator.js";
 import { TaskToolEvidenceStore } from "./task-tool-evidence.js";
 /**
@@ -948,7 +948,7 @@ export class Harness {
     if (!input?.taskRef || !this.opts.taskLifecycle?.enabled || /^(dispatch|subagent):/.test(key)) throw Error("Current core task required");
     this.guardTaskAuthority(input);
     const task = this.opts.executionStore!.coreTask(input.taskRef.id)!;
-    validatePlanUpdate(task, plan); this.taskPlans.set(input, structuredClone(plan));
+    this.taskPlans.set(input, structuredClone(mergePlanUpdate(task, plan)));
   }
   /** Only committed ledger plans refine acceptance. Existing identities retain
    * their original outcome even when a todo's settlement title summarizes it. */

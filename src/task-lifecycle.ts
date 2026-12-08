@@ -85,25 +85,77 @@ export function validateTaskBook(book: TaskBook): void {
 }
 export class TaskPlanError extends Error {}
 
-/** Validate at proposal time as well as settlement; never compare object key order. */
+const settled = (t: TaskTodo) => t.status === "done" || t.status === "omitted";
+const quoteId = (id: unknown) => JSON.stringify(typeof id === "string" ? id.slice(0, 100) : id);
+
+/** Settled todos are immutable ledger entries. A proposal may omit them: they are
+ * carried over unchanged at their previous position, so an update only has to
+ * name the todos it actually changes or adds. Unfinished todos must still be
+ * present, because dropping them would silently discard an obligation. */
+export function mergePlanUpdate(task: CoreTask, plan: TaskTodo[]): TaskTodo[] {
+  const merged = withSettledTodos(task, plan);
+  validatePlanUpdate(task, merged);
+  return merged;
+}
+/** Pure carry-over of omitted settled todos, without validation (for review context). */
+export function withSettledTodos(task: CoreTask, plan: TaskTodo[]): TaskTodo[] {
+  if (!Array.isArray(plan)) throw new TaskPlanError("Invalid task plan: plan must be an array of todos");
+  const merged = [...plan];
+  const prior = task.plan ?? [];
+  prior.forEach((todo, index) => {
+    if (!settled(todo) || merged.some(t => t?.id === todo.id)) return;
+    // Insert after the nearest earlier prior todo already present in the result.
+    let at = 0;
+    for (let i = index - 1; i >= 0; i--) {
+      const pos = merged.findIndex(t => t?.id === prior[i].id);
+      if (pos >= 0) { at = pos + 1; break; }
+    }
+    merged.splice(at, 0, structuredClone(todo));
+  });
+  return merged;
+}
+
+/** Validate at proposal time as well as settlement; never compare object key order.
+ * Every rejection names the affected todo and the exact rule it violates. */
 export function validatePlanUpdate(task: CoreTask, plan: TaskTodo[]): void {
   validatePlan(task, plan);
   for (const prior of task.plan ?? []) {
     const next = plan.find(t => t.id === prior.id);
-    if (!next || next.kind !== prior.kind || next.sourceId !== prior.sourceId ||
-        ["done", "omitted"].includes(prior.status) &&
-        (next.title !== prior.title || next.status !== prior.status || next.outcome !== prior.outcome))
-      throw new TaskPlanError("Outcome cannot remove or reopen settled todos");
-    if (!["done", "omitted"].includes(prior.status) && !["done", "omitted"].includes(next.status) && next.title !== prior.title)
-      throw new TaskPlanError("Unfinished todos keep their title; settle it with an outcome and add a new todo instead");
+    const id = quoteId(prior.id);
+    if (!next) throw new TaskPlanError(`Todo ${id} is missing: unfinished todos cannot be removed; settle it as done/omitted with an outcome instead`);
+    if (next.kind !== prior.kind) throw new TaskPlanError(`Todo ${id}: kind cannot change (stored ${quoteId(prior.kind)}, proposed ${quoteId(next.kind)})`);
+    if (next.sourceId !== prior.sourceId) throw new TaskPlanError(`Todo ${id}: sourceId cannot change (stored ${quoteId(prior.sourceId)})`);
+    if (settled(prior)) {
+      const changed = (["title", "status", "outcome"] as const).filter(field => next[field] !== prior[field]);
+      if (changed.length) throw new TaskPlanError(`Todo ${id} is already settled as ${prior.status}; its ${changed.join("/")} cannot change` +
+        `${changed.includes("status") ? " (settled todos cannot be reopened; add a new todo instead)" : ""}. Omit settled todos or resend them unchanged`);
+    } else if (!settled(next) && next.title !== prior.title)
+      throw new TaskPlanError(`Todo ${id}: unfinished todos keep their title; settle it with an outcome and add a new todo instead`);
   }
 }
 
+function todoProblem(task: CoreTask, t: TaskTodo): string | undefined {
+  if (!t || typeof t !== "object") return "is not an object";
+  if (!nonempty(t.id, 100)) return "needs a non-empty id (max 100 chars)";
+  if (!nonempty(t.title, 500)) return "needs a non-empty title (max 500 chars)";
+  if (!kinds.includes(t.kind)) return `has unknown kind ${quoteId(t.kind)}`;
+  if (!["open", "running", "waiting", "done", "omitted"].includes(t.status)) return `has unknown status ${quoteId(t.status)}`;
+  if (!task.sources.some(s => s.id === t.sourceId)) return `has sourceId ${quoteId(t.sourceId)}, which is not a source of this order (valid: ${task.sources.map(s => quoteId(s.id)).join(", ")})`;
+  if (t.outcome !== undefined && !nonempty(t.outcome, 2000)) return "has an empty or over-long outcome (max 2000 chars)";
+  if (settled(t) && !t.outcome) return `is ${t.status} but has no outcome; done/omitted todos need their actual outcome or justification`;
+  return undefined;
+}
+
 export function validatePlan(task: CoreTask, plan: TaskTodo[]): void {
-  if (!Array.isArray(plan) || !plan.length || plan.length > 48 || new Set(plan.map(t => t.id)).size !== plan.length ||
-      plan.some(t => !nonempty(t.id, 100) || !nonempty(t.title, 500) || !kinds.includes(t.kind) ||
-        !["open", "running", "waiting", "done", "omitted"].includes(t.status) || !task.sources.some(s => s.id === t.sourceId) ||
-        t.outcome !== undefined && !nonempty(t.outcome, 2000) || ["done", "omitted"].includes(t.status) && !t.outcome)) throw new TaskPlanError("Invalid task plan or missing outcome/source");
+  if (!Array.isArray(plan) || !plan.length) throw new TaskPlanError("Invalid task plan: at least one todo required");
+  if (plan.length > 48) throw new TaskPlanError(`Invalid task plan: ${plan.length} todos exceed the limit of 48`);
+  const ids = plan.map(t => t?.id);
+  const duplicate = ids.find((id, i) => ids.indexOf(id) !== i);
+  if (duplicate !== undefined) throw new TaskPlanError(`Invalid task plan: duplicate todo id ${quoteId(duplicate)}`);
+  for (const [index, t] of plan.entries()) {
+    const problem = todoProblem(task, t);
+    if (problem) throw new TaskPlanError(`Invalid task plan: todo ${nonempty(t?.id, 100) ? quoteId(t.id) : `#${index + 1}`} ${problem}`);
+  }
 }
 export function taskFor(book: TaskBook, ref: TaskRef): CoreTask {
   const task = book.tasks.find(t => t.id === ref.id);
@@ -217,8 +269,7 @@ export function commitTaskOutcome(book: TaskBook, update: TaskOutcome, now: numb
   if (!taskOpen(book, update.ref)) return;
   if (task.revision !== update.expectedRevision) return; // retain turn evidence, never overwrite concurrent operator steering
   if (update.plan) {
-    validatePlanUpdate(task, update.plan);
-    task.plan = structuredClone(update.plan);
+    task.plan = structuredClone(mergePlanUpdate(task, update.plan));
     delete task.rejectedPlan;
   }
   task.technical = structuredClone(update.technical);
