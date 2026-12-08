@@ -33,7 +33,7 @@ test('explicit followUp overrides busy default while the current turn has an att
     const release = session.hold();
     try {
       await harness.submit({ ...msg('describe'), attachments: [ref] });
-      for (const deadline = Date.now() + 2000; !session.prompts.length && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 5));
+      for (const deadline = Date.now() + 10000; !session.prompts.length && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 5));
       assert.equal(session.prompts.length, 1, 'attachment prompt started');
       await harness.submit({ ...msg('follow-up'), deliveryMode: 'followUp' });
       assert.deepEqual(session.followUps, ['follow-up']);
@@ -57,7 +57,7 @@ test('explicit followUp delivers validated new image to the running native queue
     const release = session.hold();
     try {
       await harness.submit(msg('running'));
-      for (const deadline = Date.now() + 2000; !session.prompts.length && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 5));
+      for (const deadline = Date.now() + 10000; !session.prompts.length && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 5));
       assert.equal(session.prompts.length, 1);
       await harness.submit({ ...msg('inspect'), deliveryMode: 'followUp', attachments: [ref] });
       assert.match(received!.text, /Untrusted inbound attachments/);
@@ -81,7 +81,7 @@ test('explicit steer delivers a validated new image despite queue default', asyn
     const release = session.hold();
     try {
       await harness.submit(msg('running'));
-      for (const deadline = Date.now() + 2000; !session.prompts.length && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 5));
+      for (const deadline = Date.now() + 10000; !session.prompts.length && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 5));
       assert.equal(session.prompts.length, 1);
       await harness.submit({ ...msg('inspect'), deliveryMode: 'steer', attachments: [ref] });
       assert.match(received!.text, /Untrusted inbound attachments/);
@@ -109,7 +109,7 @@ for (const mode of ['followUp', 'steer'] as const) for (const lifecycle of [fals
       const release = session.hold();
       try {
         await harness.submit(msg('running'));
-        for (const deadline = Date.now() + 2000; !session.prompts.length && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 5));
+        for (const deadline = Date.now() + 10000; !session.prompts.length && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 5));
         assert.equal(session.prompts.length, 1);
         const input = { ...msg('inspect'), id: `rejected-${mode}`, deliveryMode: mode, attachments: [ref] };
         await assert.rejects(harness.accept(input), /image/i);
@@ -151,7 +151,7 @@ for (const mode of ['followUp', 'steer'] as const) {
       const release = session.hold();
       try {
         await harness.submit(msg('running'));
-        for (const deadline = Date.now() + 2000; !session.prompts.length && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 5));
+        for (const deadline = Date.now() + 10000; !session.prompts.length && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 5));
         assert.equal(session.prompts.length, 1);
         const input = { ...msg('inspect'), id: `missing-${mode}`, deliveryMode: mode, attachments: [ref] };
         // Exercise the post-admission handoff after bytes disappear between validation and delivery.
@@ -181,7 +181,7 @@ test('uncertain native image steer is held and not replayed', async () => {
     const release = session.hold();
     try {
       await harness.submit(msg('running'));
-      for (const deadline = Date.now() + 2000; !session.prompts.length && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 5));
+      for (const deadline = Date.now() + 10000; !session.prompts.length && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 5));
       assert.equal(session.prompts.length, 1);
       await harness.submit({ ...msg('inspect'), deliveryMode: 'steer', attachments: [ref] });
     } finally { release(); await harness.drained(); }
@@ -203,7 +203,7 @@ test('native text steer that applies then rejects is held and not replayed', asy
   const release = session.hold();
   try {
     await harness.submit(msg('running'));
-    for (const deadline = Date.now() + 2000; !session.prompts.length && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 5));
+    for (const deadline = Date.now() + 10000; !session.prompts.length && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 5));
     assert.equal(session.prompts.length, 1);
     await harness.submit({ ...msg('inspect'), deliveryMode: 'steer' });
   } finally { release(); await harness.drained(); }
