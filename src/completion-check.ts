@@ -126,7 +126,10 @@ export async function assessCompletion(backend: ReviewBackend, input: Inbound, r
   // boundary, independently reconcile both advancement AND whether another
   // attempt is useful. A real stop/wait verdict must not be discarded while
   // retaining the optimistic classifier's continue. No new authority is granted.
-  if (classifier && progressNeeded && result?.state === "continue" && !result.progress && permitted()) {
+  // Waiting is also a charged work outcome: remote deployment/verification can
+  // advance while the next dependency is still pending. Choice-only waiting
+  // verdicts must get the same independent milestone accounting as continue.
+  if (classifier && progressNeeded && (result?.state === "continue" || result?.state === "waiting") && !result.progress && permitted()) {
     let judge: CompletionCrossCheck | undefined;
     try { judge = await crossCheck!(); } catch { /* missing progress is not progress */ }
     if (judge?.model) {
