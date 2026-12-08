@@ -6,6 +6,9 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { ValidatorRegistry } from "../src/validator.js";
+import { Harness } from "../src/harness.js";
+import { FakeRuntime, MemoryChannel } from "./fakes.js";
+import { repetitions } from "../src/repetition-budget.js";
 import { PluginHost } from "../src/plugins.js";
 import { assessCompletion } from "../src/completion-check.js";
 import { typeSafeDecisionPlugin, createTypeSafeAPIPlugin, typeSafeMinConfidence, DEFAULT_TYPESAFE_MIN_CONFIDENCE, TYPESAFE_VALIDATOR } from "../src/typesafe-decisions.js";
@@ -123,6 +126,68 @@ for (const state of ['continue', 'blocked', 'waiting', 'completed'] as const) te
   assert.equal(result?.next, state === 'continue' ? 'Original permitted step' : undefined,
     'independent stop is respected; a continuing progress check cannot invent a new operation');
   assert.equal(result?.progress?.advanced, true);
+});
+
+for (const state of ['continue', 'blocked', 'waiting', 'completed'] as const) test(`waiting classifier reconciles progress without upgrading its authority: ${state}`, async t => {
+  const env = await fixture(t, 'waiting', 0.99);
+  let calls = 0;
+  const result = await assessCompletion({ review: async () => { throw Error('unused'); } }, input, 'report',
+    { task: 'scope' }, new AbortController().signal, undefined, Date.now, strategy, undefined, 2000, env.registry,
+    async () => ({ model: 'p/judge', backend: { review: async () => { calls++; return JSON.stringify({ state,
+      next: 'Different judge suggestion', progress: { advanced: true, fingerprint: 'verified remote delivery' } }); } } }), true);
+  assert.equal(calls, 1);
+  assert.equal(result?.state, state === 'continue' ? 'waiting' : state);
+  assert.equal(result?.next, undefined, 'progress reconciliation cannot turn a wait into a new productive admission');
+  assert.equal(result?.progress?.advanced, true);
+});
+
+for (const mode of ['novel', 'replay', 'unchanged'] as const) test(`charged remote wait with real classifier transport accounts ${mode} milestones`, async t => {
+  const env = await fixture(t, 'waiting', 0.99);
+  const key = 'mem:room1'; let now = 61000, turns = 0, judged = 0;
+  const runtime = new FakeRuntime();
+  const open = runtime.open.bind(runtime);
+  runtime.open = async (...args) => {
+    const session = await open(...args);
+    session.prompt = async () => {
+      turns++;
+      await h.guardWaitTool(key, 'bash', { command: 'inspect remote deployment' });
+      h.planContinuation(key, { state: 'waiting', next: 'Check the next existing deployment dependency', wait: {
+        reason: 'Existing rollout progressing', retryAfterMs: 60000, deadline: 9000000 } });
+      return mode === 'unchanged' ? 'Same pending deployment' : 'Verified remote milestone; next existing dependency pending';
+    };
+    return session;
+  };
+  const h = new Harness({ runtime, now: () => now, progressEvidence: async () => 'unchanged-tree',
+    completionCheck: (current, reply, signal) => assessCompletion({ review: async () => { throw Error('unused'); } },
+      current, reply, { task: 'Verify existing deployments' }, signal, undefined, () => now, strategy, undefined, 2000, env.registry,
+      async () => ({ model: 'p/judge', backend: { review: async () => { judged++; return JSON.stringify({ state: 'waiting',
+        progress: { advanced: mode !== 'unchanged', fingerprint: mode === 'novel' ? `verified-deployment-${turns}` : 'same-deployment' } }); } } }), true) });
+  h.addChannel(new MemoryChannel()); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  h.restoreSessions([{ key, task: { id: 'original', original: 'Verify existing deployments', state: 'waiting', depth: 27,
+    next: 'Inspect existing rollout', wait: { reason: 'Existing rollout', nextAt: now, deadline: 9000000 },
+    repetition: { version: 1, progressPolicy: 2, repetitions: 19, attempts: 19, evidence: [] } } }]);
+  const iterations = mode === 'unchanged' ? 1 : mode === 'replay' ? 2 : 30;
+  for (let i = 0; i < iterations; i++) {
+    await h.tick(); await h.drained(); now += 60000;
+    const task = h.state(key).task!;
+    assert.equal(repetitions(task), mode === 'unchanged' ? 20 : mode === 'replay' ? i : 0);
+    assert.equal(task.wait?.deadline, 9000000, 'progress never renews the fixed wait deadline');
+  }
+  assert.equal(turns, iterations); assert.equal(judged, iterations);
+  const task = h.state(key).task!;
+  assert.equal(task.repetition!.attempts, 19 + iterations, 'each charged wait is settled only once');
+  if (mode === 'novel') assert.equal(task.state, 'waiting', 'more than twenty distinct milestones remain productive');
+});
+
+for (const outcome of ['unavailable', 'uncertain', 'throws'] as const) test(`waiting classifier gets no invented progress when judge is ${outcome}`, async t => {
+  const env = await fixture(t, 'waiting', 0.99);
+  const result = await assessCompletion({ review: async () => { throw Error('unused'); } }, input, 'report',
+    { task: 'scope' }, new AbortController().signal, undefined, Date.now, strategy, undefined, 2000, env.registry,
+    async () => outcome === 'unavailable' ? undefined : ({ model: 'p/judge', backend: { review: async () => {
+      if (outcome === 'throws') throw Error('transport failed');
+      return '{"state":"uncertain"}';
+    } } }), true);
+  assert.equal(result?.state, 'waiting'); assert.equal(result?.progress, undefined);
 });
 
 test("an uncertain cross-check reports the judge's own question, never the classifier's rationale", async t => {
