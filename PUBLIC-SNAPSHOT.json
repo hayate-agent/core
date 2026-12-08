@@ -1,5 +1,5 @@
 {
-  "contentDigest": "3f2930758e4e5d0c078c872545f59f3807eaa8231a44c463f4a34d32354a1326",
+  "contentDigest": "51c3392eae18e6b19eef988a52b950cb5e30eb29a3388139ecfdd267551b7820",
   "files": [
     {
       "mode": "100644",
@@ -789,7 +789,7 @@
     {
       "mode": "100644",
       "path": "src/completion-check.ts",
-      "sha256": "efdb30d9a2cca6ac738f51367f494eeac5b9cb331903d77ea7f667b549445ce7"
+      "sha256": "ae5edc90a289e0d057111fb5d43e2782432eb31fe15841c458e8c8590c39486e"
     },
     {
       "mode": "100644",
@@ -4989,7 +4989,7 @@
     {
       "mode": "100644",
       "path": "test/typesafe-confidence-crosscheck.test.ts",
-      "sha256": "76f5fe53ce9f857fb5690ea731012ee52eb03481cd51a0019726dc56cd57cde4"
+      "sha256": "52009c7569a8260001b9a509604b680aa5bff92db1cbfb59155920ae566150d3"
     },
     {
       "mode": "100644",
@@ -5495,5 +5495,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "1259b126056cc18240e2a30e03fef4c9ec52bc64",
   "schema": 1,
-  "sourceSHA": "859be1fc29f6d4980d89592f870311ee15e1ded8"
+  "sourceSHA": "70d5e959e15da3d2733d98667b57e6a55f9227ca"
 }
