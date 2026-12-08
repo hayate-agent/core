@@ -5745,7 +5745,7 @@ export class Harness {
             // Commit a gap only at productive admission, after wait, authority,
             // cancellation and silent-recheck fences. A read-only assessment
             // that cannot schedule work must not consume the next valid permit.
-            if (currentTask && !this.acceptCriterionDemand(currentTask, plan)) {
+            if (assessedTask && !this.acceptCriterionDemand(assessedTask, plan)) {
               this.completionDiagnostics.set(input, "inconclusive");
               this.completionFailureDetails.set(input, { cause: "uncertain", reason: "Repeated DoD gap without new milestone: reconcile validator against retained evidence; do not replay work." });
               independentlyResolved = false;

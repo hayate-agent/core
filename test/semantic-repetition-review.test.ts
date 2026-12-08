@@ -73,6 +73,24 @@ for (const mode of ['technical', 'missing-review', 'blocked'] as const) test(`${
   else { assert.equal(retained.state, 'active'); assert.ok(retained.recoveryRetry); assert.equal(retained.recoveryAdmission, undefined); }
 });
 
+test('cross-task continuation consumes independent justification on the assessed target, never the source question', async t => {
+  let turns = 0;
+  const runtime = new FakeRuntime((_text, key) => {
+    turns++;
+    if (turns === 1) h.planContinuation(key, { taskId: 'existing', state: 'continue', next: useful.next });
+    return 'Retained diagnostic result';
+  });
+  const h = new Harness({ runtime, completionCheck: async input => input.taskId === 'question' ? { state: 'completed' } : useful });
+  h.addChannel(new MemoryChannel()); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  h.restoreSessions([{ key, tasks: [task()] }]);
+  await h.accept({ id: 'question', source: 'channel', sessionKey: key, text: 'Assess the existing correction' }); await h.drained();
+  const target = h.state(key).tasks!.find(t => t.id === 'existing')!;
+  const source = h.state(key).tasks!.find(t => t.id === 'question')!;
+  assert.equal(turns, 2); assert.equal(target.state, 'blocked', 'same target justification cannot admit a second step');
+  assert.equal(target.repetitionReviews?.length, 1); assert.equal(target.repetitionReviewFilter?.length, 1024);
+  assert.equal(source?.repetitionReviews, undefined); assert.equal(source?.repetitionReviewFilter, undefined);
+});
+
 test('episode history retains consumed reviews after the recent 64-identity window rolls over', async t => {
   let turns = 0, checks = 0;
   const h = new Harness({ runtime: new FakeRuntime(() => { turns++; return 'Diagnostic branch inspected'; }),
