@@ -15,14 +15,15 @@ import { sequentialStrategy } from "./dispatcher-sequential.js";
 import type { ValidatorRegistry } from "./validator.js";
 import { swarmToolDenial } from "./dispatcher-swarm.js";
 
-/** Correlation only: the originating input's anchor id, never its prose or tags. */
-const activityAnchor = (task: Execution) => task.dependency?.anchor && { id: task.dependency.anchor.id, task: "", receivedAt: task.dependency.anchor.receivedAt };
+/** Correlation and presentation only, never the original prose or tags. */
+const activityAnchor = (task: Execution) => task.dependency?.anchor && { id: task.dependency.anchor.id, task: "", receivedAt: task.dependency.anchor.receivedAt, ...(task.dependency.anchor.language ? { language: task.dependency.anchor.language } : {}) };
 
 /** Host bridge: workers use ordinary Harness turns, not an independent model loop.
  * Interrupted turns reconcile retained public transcript evidence; they are never
  * declared replay-safe. Optional trusted policy may require operator resolution. */
 export class DispatcherRuntime {
   private reportOnly = new Set<string>();
+  private activityRoutes = new Map<string, { id: string; to: Address; input: Inbound; parent: string; outputTags?: string[] }>();
   private pending = new Map<string, { resolve(value: string): void; reject(error: Error): void; progress(event?: TurnEvent): void }>();
   /** Host-observed selection/tool count of the current worker turn, keyed by task:token. */
   private turns = new Map<string, { observed?: ModelPair; tools: number; evidence: Array<{ name: string; error: boolean; call?: string; result?: string; callId?: string }> }>();
@@ -380,17 +381,29 @@ export class DispatcherRuntime {
     },
     taskActivity: (to, event, input) => {
       const sessionKey = `dispatch:${to.target}`;
-      const task = this.taskForSession(sessionKey);
-      if (!task || task.status !== "running" || task.parentStopped || input.sessionKey !== sessionKey) return;
-      const target = this.approvalTarget(sessionKey);
-      if (!target) return;
-      // Do not forward worker input/prose as parent input or authority. Preserve
-      // only host activity and a synthetic routing envelope.
-      const routed = { ...event, snapshot: { ...event.snapshot, outputTags: structuredClone(task.dependency?.anchor?.outputTags), parent: task.id } };
+      if (input.sessionKey !== sessionKey) return;
+      const terminal = event.snapshot.phase === "completed" || event.snapshot.phase === "failed" || event.snapshot.phase === "cancelled";
+      let route = this.activityRoutes.get(sessionKey);
+      if (terminal && route?.id === event.snapshot.id) {
+        // Stop/settlement can release the execution token before the last activity event.
+        // Without a current claim only the exact row we opened can be closed.
+        this.activityRoutes.delete(sessionKey);
+      } else {
+        if (terminal && route) return; // Cannot close/replace another turn of this worker.
+        const task = this.taskForSession(sessionKey);
+        if (!task || task.status !== "running" || task.parentStopped) return;
+        if (route?.id !== event.snapshot.id) {
+          const to = executionTarget(task, this.harness.home);
+          if (!to || to.channel === "dispatch" || to.channel === "subagents") return;
+          route = { id: event.snapshot.id, to, parent: task.id, outputTags: task.dependency?.anchor?.outputTags,
+            input: { sessionKey: task.parent, source: "host", text: "", replyTo: to, completionAnchor: activityAnchor(task) } };
+          if (!terminal) this.activityRoutes.set(sessionKey, route);
+        }
+      }
+      // Only host activity and a synthetic envelope; never forward worker input/prose.
+      const routed = { ...event, snapshot: { ...event.snapshot, outputTags: structuredClone(route.outputTags), parent: route.parent } };
       try {
-        this.harness.channels.get(target.channel)?.taskActivity?.(target, routed, {
-          sessionKey: task.parent, source: "host", text: "", replyTo: target, completionAnchor: activityAnchor(task),
-        });
+        this.harness.channels.get(route.to.channel)?.taskActivity?.(route.to, routed, route.input);
       } catch { /* Best effort; telemetry cannot affect worker settlement. */ }
     },
     send: async (to, text, meta?: SendMeta) => {
