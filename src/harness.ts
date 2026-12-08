@@ -7,7 +7,7 @@ import { TaskToolEvidenceStore } from "./task-tool-evidence.js";
  * for heartbeats, /loop prompts and standing goals, which is what keeps the agent
  * "alive" between messages.
  */
-import { backgroundLanguageKey, inferTextLanguage, resolveLanguage, languageInstructions, languageTag, message, type LanguagePolicy } from "./language.js";
+import { backgroundLanguageKey, conversationNoticeLocale, inferTextLanguage, resolveLanguage, languageInstructions, languageTag, message, type LanguagePolicy } from "./language.js";
 import { loadAttachments, validateAttachmentAdmission } from "./attachments.js";
 import { recoveryEvidence } from "./recovery-evidence.js";
 import { assessmentRetryDelay } from "./assessment-retry.js";
@@ -5253,9 +5253,11 @@ export class Harness {
     let telemetry = Promise.resolve().then(() => {
       if (!typingCh?.turnStatus) return;
       const policy = this.opts.language?.() ?? {};
-      const configured = Object.hasOwn(policy.conversations ?? {}, s.key) || policy.default !== undefined;
-      const language = resolveLanguage(policy, { kind: this.turnLanguageContext(input) ?? "conversation", sessionKey: s.key,
-        language: input.language ?? input.completionAnchor?.language ?? (configured ? undefined : inferTextLanguage(input.text)) });
+      const languageHint = input.language ?? input.completionAnchor?.language;
+      const language = this.turnLanguageContext(input) === "background"
+        ? resolveLanguage(policy, { kind: "background", sessionKey: s.key, job: backgroundLanguageKey(input.source, s.key), language: languageHint })
+        : conversationNoticeLocale(policy, { sessionKey: s.key, language: languageHint,
+            text: input.completionAnchor?.task ?? input.text });
       return typingCh.turnStatus(to!, { ...input, language }, "started");
     }).catch(() => undefined);
     let telemetryEvents = 0;

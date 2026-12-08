@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { languageTag, resolveLanguage, validateLanguagePolicy, message, languageInstructions, mcpLanguageInstructions } from "../src/language.js";
+import { conversationNoticeLocale, languageTag, resolveLanguage, validateLanguagePolicy, message, languageInstructions, mcpLanguageInstructions } from "../src/language.js";
 import { languageCommand } from "../src/language-command.js";
 import { SettingsService } from "../src/settings.js";
 import { defaultConfig } from "../src/config.js";
@@ -12,6 +12,16 @@ import { StartupNotice } from "../src/startup-notice.js";
 import { Harness } from "../src/harness.js";
 import { FakeRuntime } from "./fakes.js";
 import type { Inbound } from "../src/types.js";
+
+test("conversation notices honor a language switch, explicit chat preference, and agent fallback", () => {
+  const policy = { default: "en", conversations: { fixed: "es" } };
+  const german = "Bitte prüfe auch die offenen Aufträge im Chat.";
+  assert.equal(conversationNoticeLocale(policy, { sessionKey: "chat", text: german }), "de");
+  assert.equal(conversationNoticeLocale({ default: "de" }, { sessionKey: "chat", text: "Please check the open orders in this chat." }), "en");
+  assert.equal(conversationNoticeLocale(policy, { sessionKey: "fixed", text: german }), "es");
+  assert.equal(conversationNoticeLocale(policy, { sessionKey: "fixed", language: "ru-RU", text: german }), "ru-RU");
+  assert.equal(conversationNoticeLocale({ default: "de" }, { sessionKey: "chat", text: "OK" }), "de");
+});
 
 test("English default; system/background/conversation/exact MCP inheritance are separate", () => {
   assert.equal(defaultConfig().language?.default, "en");

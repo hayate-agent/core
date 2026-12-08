@@ -11,7 +11,12 @@ export function orderViews(store: Pick<ExecutionStore, "tasks" | "sessionTaskIds
   return {
     list(sessionKey: string): OrderView[] {
       const own = store.sessionTaskIds(sessionKey);
-      return store.tasks().filter(task => own.has(task.id)).slice(-MAX_ORDERS).map(task => {
+      const orders = store.tasks().filter(task => own.has(task.id));
+      const open = orders.filter(task => task.operatorStatus === "open").slice(-MAX_ORDERS);
+      const closed = orders.filter(task => task.operatorStatus !== "open");
+      const remaining = MAX_ORDERS - open.length;
+      const selected = new Set([...open, ...(remaining ? closed.slice(-remaining) : [])]);
+      return orders.filter(task => selected.has(task)).map(task => {
         const live = task.operatorStatus === "open" ? safe(runtime, task.id) : undefined;
         return ({
         id: clip(task.id, 80), status: task.operatorStatus, original: clip(task.original, MAX_TEXT), at: task.lastOperatorAt,

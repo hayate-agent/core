@@ -55,6 +55,13 @@ export function inferTextLanguage(text: string): string | undefined {
     .sort((a, b) => b[1] - a[1]);
   return scores[0][1] >= 2 && scores[0][1] > scores[1][1] ? scores[0][0] : undefined;
 }
+/** Locale for deterministic conversation notices. An agent default is a fallback,
+ * not a reason to ignore the operator's language in this particular turn. */
+export function conversationNoticeLocale(policy: LanguagePolicy, input: { sessionKey: string; language?: string; text?: string }): string {
+  const override = Object.hasOwn(policy.conversations ?? {}, input.sessionKey) ? policy.conversations![input.sessionKey] : undefined;
+  return resolveLanguage(policy, { kind: "conversation", sessionKey: input.sessionKey,
+    language: input.language ?? override ?? (input.text ? inferTextLanguage(input.text) : undefined) });
+}
 export type MessageKey = keyof typeof en;
 const catalogs: Record<string, Record<MessageKey, string>> = { en, de, es, ru };
 export function catalogLanguage(locale: string): string {
