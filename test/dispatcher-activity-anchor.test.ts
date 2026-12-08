@@ -31,4 +31,14 @@ test("worker activity routes with the exact originating input anchor, never the 
   }
   assert.deepEqual(seen.map(s => s.input.completionAnchor?.id), ["origin-a", "origin-b", undefined]);
   assert.ok(seen.every(s => s.input.text === "" && s.input.sessionKey === "parent" && !s.input.completionAnchor?.task && !s.input.completionAnchor?.outputTags), "id only, no prose/tags");
+  const key = `${a.id}:${claims.get(a.id)!.token}`;
+  const emit = (id: string, phase: "running" | "cancelled") => bridge.channel.taskActivity!({ channel: "dispatch", target: key },
+    { type: "activity", kind: "progress", snapshot: { id, role: "worker", context: "worker", phase, activity: "turn settled", tools: [], elapsedMs: 1, inactiveMs: 0 } },
+    { sessionKey: `dispatch:${key}`, source: "api", text: "SECRET" });
+  await store.cancelTask("parent", "ta");
+  assert.equal(store.list("parent").find(row => row.id === a.id)?.token, undefined);
+  emit("w", "running"); emit("unrelated", "cancelled"); emit("w", "cancelled"); emit("w", "cancelled");
+  assert.equal(seen.length, 4, "only the known card receives exactly one terminal event after token release");
+  assert.equal(seen.at(-1)?.event.snapshot.phase, "cancelled");
+  assert.equal(seen.at(-1)?.input.completionAnchor?.id, "origin-a");
 });
