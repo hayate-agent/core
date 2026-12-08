@@ -181,7 +181,7 @@ function noticeTitle(original: string): string {
 
 // 3: closure-only reassessments carry the host closure framing (CLOSURE_REASSESSMENT); orders that
 // stalled under the circular pre-3 framing get exactly one read-only reassessment, without operator input.
-const EVIDENCE_POLICY = 3;
+const EVIDENCE_POLICY = 4;
 
 /** Framing of a read-only closure reassessment. Without it the assessor demanded proof that THIS order
  * had already been closed ("which Option-1 flow closed it"), which only the host's own closure after a
@@ -1813,34 +1813,39 @@ export class Harness {
     if (!this.opts.taskLifecycle?.enabled || !store || !ref || /^(dispatch|subagent):/.test(s.key) || s.key.startsWith("cron:")) return "ineligible";
     const order = store.coreTask(ref.id);
     if (!order || order.scheduled || order.operatorStatus !== "open" || order.generation !== ref.generation) return "ineligible";
-    if (assessedRevision === undefined || order.revision !== assessedRevision) return "refused";
+    const refuse = (reason: string): "refused" => { this.log(`order ${ref.id}: evidence closure refused: ${reason}`); return "refused"; };
+    if (assessedRevision === undefined || order.revision !== assessedRevision) return refuse("revision changed or missing");
     const openTodos = !!order.plan?.some(todo => !["done", "omitted"].includes(todo.status));
     // Evaluated inside the closing ledger mutation (atomic with the close): no live child work,
     // the later operator input must be exactly what the verdict saw (no newer, unassessed
-    // message), and open todos may only be overridden by such seen later input.
-    const guard = (view: { executions: readonly import("./execution.js").Execution[]; laterOperatorInput: (key: string) => Array<{ at: number; text: string; truncated?: true }>; operatorMark: (key: string) => string }) =>
-      // Identity watermark: no operator source of the conversation was added since the verdict's
-      // evidence snapshot (independent of clock resolution or rollback).
-      assessedMark !== undefined && view.operatorMark(s.key) === assessedMark &&
-      !this.pendingOperatorInput(s, task) && !this.opts.pendingNativeSubagent?.(s.key, task.id) &&
-      !view.executions.some(child => child.parent === s.key && ["ready", "running"].includes(child.status) && this.mayDependOn(child, task.id, task)) &&
-      JSON.stringify(view.laterOperatorInput(s.key)) === JSON.stringify(assessedLater ?? []) && !assessedLater?.some(item => item.truncated) &&
-      (!openTodos || !!assessedLater?.length);
+    // message), and no open todos.
+    const guard = (view: { executions: readonly import("./execution.js").Execution[]; laterOperatorInput: (key: string) => Array<{ at: number; text: string; truncated?: true }>; operatorMark: (key: string) => string }) => {
+      let reason: string | undefined;
+      if (assessedMark === undefined || view.operatorMark(s.key) !== assessedMark) reason = "operatorMark changed or missing";
+      else if (this.pendingOperatorInput(s, task)) reason = "pending operator input";
+      else if (this.opts.pendingNativeSubagent?.(s.key, task.id)) reason = "pending native subagent";
+      else if (view.executions.some(child => child.parent === s.key && ["ready", "running"].includes(child.status) && this.mayDependOn(child, task.id, task))) reason = "live child";
+      else if (JSON.stringify(view.laterOperatorInput(s.key)) !== JSON.stringify(assessedLater ?? [])) reason = "later operator input changed";
+      else if (assessedLater?.some(item => item.truncated)) reason = "operator message truncated";
+      else if (openTodos) reason = "open todos";
+      if (reason) { refuse(reason); return false; }
+      return true;
+    };
     if (!guard({ executions: store.list(s.key), laterOperatorInput: key => store.laterOperatorInput(key, ref), operatorMark: key => store.operatorMark(key) })) return "refused";
     // Operator decision "Option 1": every evidence closure is announced with exactly one notice
     // (veto via /orders reopen), also for backlog orders of a conversation that already moved on.
     let closed = false;
     // Serialized with operator ingress of this conversation (see accept): the guard's view of
     // accepted input stays valid until the close is committed.
-    if (this.closingOrders.has(s.key) || this.operatorIngress.has(s.key)) return "refused";
+    if (this.closingOrders.has(s.key) || this.operatorIngress.has(s.key)) return refuse("closure or operator ingress in progress");
     // The receipt id records whether a background notice is owed, so a crash between the
     // durable close and the session checkpoint can still deliver exactly that one notice.
     const commit = store.closeTaskByEvidence(ref, assessedRevision, `evidence-close:${notify ? "n" : "q"}:${eventId}`.slice(0, 256), evidence.slice(0, 8000), guard);
     this.closingOrders.set(s.key, commit);
     try { closed = await commit; }
-    catch { this.log(`order ${ref.id}: evidence closure deferred`); return "refused"; }
+    catch { return refuse("ledger mutation failed"); }
     finally { if (this.closingOrders.get(s.key) === commit) this.closingOrders.delete(s.key); }
-    if (!closed) return "refused";
+    if (!closed) return refuse("ledger mutation rejected (revision or guard changed)");
     this.log(`order ${ref.id}: closed by independently assessed evidence`);
     this.settleEvidenceClosure(s, task, notify);
     return "closed";

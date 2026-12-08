@@ -279,15 +279,13 @@ test("a pre-upgrade admission without watermark fails closed once later operator
   assert.ok(!seen.some(text => /Resume the explicitly authorized task/.test(text)), "legacy unmarked continuation withdrawn");
 });
 
-test("later operator input that was cut or omitted marks truncation and blocks self-closure", async t => {
+test("a cut operator message marks truncation and blocks self-closure", async t => {
   const store = await storeFixture(t);
   const old = await store.enrollTask("mem:room1", "old", "Plan the sprint", "old", "operator");
-  await store.enrollTask("mem:room1", "long", "x".repeat(2500), "long", "operator");
+  await store.enrollTask("mem:room1", "long", "x".repeat(8500), "long", "operator");
   const later = store.laterOperatorInput("mem:room1", old);
   assert.equal(later[0].truncated, true);
-  for (let i = 0; i < 5; i++) await store.enrollTask("mem:room1", `m${i}`, `message ${i} ` + "y".repeat(1900), `m${i}`, "operator");
-  const bounded = store.laterOperatorInput("mem:room1", old);
-  assert.equal(bounded.length, 4); assert.equal(bounded[0].truncated, true, "omitted older later messages are signalled");
+
   let h!: Harness;
   h = new Harness({ runtime: new FakeRuntime(() => "unused"), executionStore: store, taskLifecycle: { enabled: true }, completionCheck: async () => ({ state: "completed" }) });
   const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
@@ -297,7 +295,7 @@ test("later operator input that was cut or omitted marks truncation and blocks s
   assert.equal(store.coreTask(old.id)!.operatorStatus, "open", "incompletely assessed later input never closes");
 });
 
-test("cut later input never stands in for the order's own open todos either", async t => {
+test("omitted older input never overrides the order's own open todos", async t => {
   const store = await storeFixture(t);
   const old = await store.enrollTask("mem:room1", "old", "Plan the sprint", "old", "operator");
   await store.beginTurn("plan", "mem:room1");
@@ -309,7 +307,7 @@ test("cut later input never stands in for the order's own open todos either", as
   h.restoreSessions([{ key: "mem:room1", replyTo: ROOM, tasks: [{ id: "old", taskRef: old, original: "Plan the sprint", state: "active", depth: 1,
     recoveryEnrollment: "current", lastReply: "Planned.", anchor: { id: "old", task: "Plan the sprint", receivedAt: 1, replyTo: ROOM } }] }]);
   const s = h.sessions.get("mem:room1")!; const task = h["tasks"](s).find((item: { id: string }) => item.id === "old");
-  const later = store.laterOperatorInput("mem:room1", old); assert.ok(later[0].truncated);
+  const later = store.laterOperatorInput("mem:room1", old); assert.match(later[0].text, /Older operator messages omitted/);
   assert.equal(await h["closeOrderByEvidence"](s, task, "e1", "Planned", true, store.coreTask(old.id)!.revision, later, store.operatorMark("mem:room1")), "refused");
 });
 
@@ -1543,6 +1541,36 @@ async function stalledClosureOnly(t: import("node:test").TestContext, checks: st
   };
   return { store, h, channel, ref, s, seen, settle };
 }
+
+test("newer unseen operator input refuses closure after busy snapshot", async t => {
+  const checks: string[] = [];
+  const { store, h, ref, s } = await stalledClosureOnly(t, checks);
+  for (let i = 0; i < 20; i++) await store.enrollTask("mem:room1", `later-${i}`, "x".repeat(500), `later-${i}`, "operator");
+  const later = store.laterOperatorInput("mem:room1", ref);
+  assert.match(later[0]!.text, /Older operator messages omitted/);
+  const mark = store.operatorMark("mem:room1");
+  const revision = store.coreTask(ref.id)!.revision;
+  await store.enrollTask("mem:room1", "newest", "Do not close yet", "newest", "operator");
+  const task = h["tasks"](s).find((item: { id: string }) => item.id === "order")!;
+  assert.equal(await h["closeOrderByEvidence"](s, task, "test", "done", true, revision, later, mark), "refused");
+  assert.equal(store.coreTask(ref.id)!.operatorStatus, "open");
+});
+
+test("busy conversation: stalled policy 3 closure-only order closes once", async t => {
+  const checks: string[] = [];
+  const { store, h, channel, ref, s, seen, settle } = await stalledClosureOnly(t, checks);
+  h["tasks"](s).find((item: { id: string }) => item.id === "order")!.evidencePolicy = 3;
+  for (let i = 0; i < 20; i++) await store.enrollTask("mem:room1", `later-${i}`, `${i}: ${"x".repeat(500)}`, `later-${i}`, "operator");
+  await h.recoverTasks();
+  await settle();
+  assert.equal(checks.length, 1, "one fresh independent reassessment");
+  assert.equal(seen.length, 0, "no work was run");
+  assert.equal(store.coreTask(ref.id)!.operatorStatus, "done");
+  for (let i = 0; i < 10 && !channel.sent.some(m => m.text.includes(`/orders reopen ${ref.id}`)); i++) {
+    await h["pump"](s); await h.tick(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 100))]);
+  }
+  assert.equal(channel.sent.filter(m => m.text.includes(`/orders reopen ${ref.id}`)).length, 1);
+});
 
 test("a stalled closure-only order closes without operator input under the closure framing, with one notice and the reopen veto", async t => {
   const checks: string[] = [];
