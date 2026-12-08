@@ -179,7 +179,19 @@ function noticeTitle(original: string): string {
   return (space > 60 ? cut.slice(0, space) : cut).replace(/[\s,.;:–-]+$/, "") + " …";
 }
 
-const EVIDENCE_POLICY = 2;
+// 3: closure-only reassessments carry the host closure framing (CLOSURE_REASSESSMENT); orders that
+// stalled under the circular pre-3 framing get exactly one read-only reassessment, without operator input.
+const EVIDENCE_POLICY = 3;
+
+/** Framing of a read-only closure reassessment. Without it the assessor demanded proof that THIS order
+ * had already been closed ("which Option-1 flow closed it"), which only the host's own closure after a
+ * completed verdict can produce: a circular gap that stalled closure-only orders forever. */
+const CLOSURE_REASSESSMENT = "Read-only closure reassessment of an order whose own turn already ended (final, interrupted or failed). " +
+  "No work is started, resumed or replayed for any verdict. Decide only whether substantive work of the original mandate remains outstanding. " +
+  "If nothing substantive remains, return completed: the host then closes THIS order itself as an independently checked evidence closure " +
+  "(Option 1), notifies the operator once and keeps /orders reopen as the operator's veto. Never require evidence that this order was already " +
+  "closed or that the host closure flow already ran; that closure is the consequence of a completed verdict, not a prerequisite. " +
+  "Return continue only for concrete, named outstanding work of the mandate; it keeps the order open without restarting it.";
 
 /** Channel send time only when plausible: positive, not in the future (5 min clock skew). */
 function trustedSentAt(input: Inbound, now: number): number | undefined {
@@ -1911,7 +1923,13 @@ export class Harness {
     // So is a locally final result whose last turn was interrupted, failed or cancelled: the
     // settlement recorded "failed" and no verdict closed it, so it would otherwise stay open
     // forever. Read-only: a continue verdict never restarts the work, it ends in one question.
-    if (task.state === "completed" && (order.technical.state === "completed" || order.technical.state === "failed" ||
+    // A turn interrupted before it produced any result leaves the task "active" with no next step,
+    // no admission and no retry owner, while the order records the interruption as "failed":
+    // nothing would ever look at it again. Same closure-only read-only reassessment.
+    const interruptedWithoutResult = task.state === "active" && order.technical.state === "failed" && !task.next?.trim() &&
+      !task.recoveryAdmission && !task.recoveryRetry && !task.recoveryAssessment && !task.wait && !task.termination &&
+      !this.hasPendingDependency(s.key, task.id);
+    if (interruptedWithoutResult || task.state === "completed" && (order.technical.state === "completed" || order.technical.state === "failed" ||
         task.supervisorDecision?.verdict === "completed")) {
       task.evidenceReconciled = ref.generation;
       task.closureOnly = true; // the result was already final: reassess for closure only, never restart work
@@ -3828,6 +3846,7 @@ export class Harness {
       completionAnchor: task.anchor ?? { id: task.id, task: task.original, receivedAt: this.now() } };
     const retainedReply = typeof task.lastReply === "string" && !!task.lastReply.trim() && task.lastReply.length <= 8000 && task.lastReply !== NO_REPLY;
     const evidence = JSON.stringify({ startup: true, reply: retainedReply ? task.lastReply : "No retained turn result. Completion is unknown. Assess the original mandate; consider prior effects where relevant to the next action, without blindly replaying work.",
+      ...(task.closureOnly ? { closureReassessment: CLOSURE_REASSESSMENT } : {}),
       // Session history can contain many unrelated mandates. Only exact host-captured
       // task ancestry is evidence for this assessment; unscoped executions remain
       // subject to the separate dependency/effect fences, but are not attributed here.
