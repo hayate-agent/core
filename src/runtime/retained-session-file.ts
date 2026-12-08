@@ -1,4 +1,5 @@
 import { open, readdir, stat } from "node:fs/promises";
+import type { Dirent } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { StringDecoder } from "node:string_decoder";
@@ -8,11 +9,11 @@ const resolved = (value: string) => path.resolve(value.replace(/^~(?=$|[/\\])/, 
  * persistent SessionManager (which may repair/migrate files) or parsing every
  * archived conversation just to locate the one active resume candidate. */
 export async function retainedSessionFile(directory: string, cwd: string): Promise<{ file: string; id: string } | undefined> {
-  let names: string[];
-  try { names = await readdir(directory); }
+  let names: Dirent[];
+  try { names = await readdir(directory, { withFileTypes: true }); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
-  const files = await Promise.all(names.filter(name => name.endsWith(".jsonl")).map(async name => {
-    const file = path.join(directory, name); return { file, modified: (await stat(file)).mtimeMs };
+  const files = await Promise.all(names.filter(entry => !entry.isDirectory() && entry.name.endsWith(".jsonl")).map(async entry => {
+    const file = path.join(directory, entry.name); return { file, modified: (await stat(file)).mtimeMs };
   }));
   files.sort((a, b) => b.modified - a.modified);
   for (const candidate of files) {
