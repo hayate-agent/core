@@ -173,14 +173,10 @@ export function evidenceClose(book: TaskBook, ref: TaskRef, expected: number, ev
 }
 /** Authentic operator input of the same conversation received after this order's last
  * operator activity. Evidence that may complete, narrow or supersede it — never new scope. */
-/** Bounded projection for assessment evidence. Anything not shown in full is marked
- * `truncated` (text cut or older messages omitted: first item carries the omission), and
- * self-closure fails closed on any truncation. */
-/** Every later operator message of the conversation, verbatim, as completion evidence. Bounded
- * (count, per-message and total size); anything cut or omitted is marked `truncated`, which keeps
- * the order fail-closed. The total stays within the smallest assessor prompt budget (typesafe 24 KB;
- * previously up to 6 × 1000 chars) while covering a busy conversation without cuts. */
-export function laterOperatorInput(book: TaskBook, sessionKey: string, ref: TaskRef, limit = 64, maxChars = 2000, maxTotal = 8000): Array<{ at: number; text: string; truncated?: true }> {
+/** Bounded projection for assessment evidence. Cut messages are marked `truncated` and block closure; omitted older messages carry an explicit
+ * marker in the first retained item. The assessor sees the newest bounded input, while the
+ * independent operator watermark prevents closure after any unseen new input. */
+export function laterOperatorInput(book: TaskBook, sessionKey: string, ref: TaskRef, limit = 64, maxChars = 8000, maxTotal = 8000): Array<{ at: number; text: string; truncated?: true }> {
   const order = book.tasks.find(t => t.id === ref.id);
   if (!order) return [];
   const siblings = new Set(book.bindings.filter(b => b.sessionKey === sessionKey && b.ref.id !== ref.id).map(b => b.ref.id));
@@ -196,20 +192,20 @@ export function laterOperatorInput(book: TaskBook, sessionKey: string, ref: Task
   // Newest first within the total budget; an older message that no longer fits is omitted.
   const kept: typeof all = []; let total = 0;
   for (const s of [...all].reverse()) {
-    const size = Math.min(s.text.length, maxChars);
+    const size = Math.min(s.text.length, maxChars, maxTotal);
     if (kept.length >= limit || total + size > maxTotal) break;
     kept.unshift(s); total += size;
   }
   const omitted = kept.length < all.length;
   return kept.map((s, index) => {
-    let text = s.text.slice(0, maxChars);
+    let text = s.text.slice(0, Math.min(maxChars, maxTotal));
     const end = text.length;
     if (end > 0 && end < s.text.length && s.text.charCodeAt(end - 1) >= 0xd800 &&
         s.text.charCodeAt(end - 1) <= 0xdbff && s.text.charCodeAt(end) >= 0xdc00 && s.text.charCodeAt(end) <= 0xdfff) {
       text = text.slice(0, -1);
     }
-    return { at: s.at, text,
-      ...(omitted && index === 0 || s.text.length > maxChars ? { truncated: true as const } : {}) };
+    return { at: s.at, text: omitted && index === 0 ? `[Older operator messages omitted]\n${text}` : text,
+      ...(s.text.length > Math.min(maxChars, maxTotal) ? { truncated: true as const } : {}) };
   });
 }
 export function commitTaskOutcome(book: TaskBook, update: TaskOutcome, now: number): void {
