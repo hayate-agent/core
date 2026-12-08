@@ -575,7 +575,7 @@ test("failed pre-effect ledger writes roll back without asserting a false phase"
   assert.deepEqual(reload.turn("turn", "main"), { id: "turn", sessionKey: "main", state: "running", preEffect: true });
 });
 
-test("restart before the effect boundary resumes the original turn exactly once without an interruption notice", async t => {
+test("restart before the effect boundary resumes the original turn exactly once without an interruption notice", { timeout: 30_000 }, async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "turn-pre-effect-resume-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = path.join(dir, "ledger.json");

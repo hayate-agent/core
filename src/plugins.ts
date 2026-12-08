@@ -55,6 +55,8 @@ export interface PluginChannel {
   conversationRetired?(session: string): boolean;
   /** Every input is a literal turn (never a command): external programmatic clients, not the operator. */
   readonly literalInput?: true;
+  /** Per-message literal decision by the trusted channel; `true` = this message is a literal turn (never a command/operator). Ignored when `literalInput` is fixed. */
+  literalInputFor?(message: { session: string; target: string; text: string; sender?: string; thread?: string }): boolean;
   /** Implements SendMeta.progressId resolution, ordered edits and final replacement. */
   readonly editableProgress?: boolean;
   progressEnabled?(): boolean;
@@ -112,6 +114,13 @@ function wrapChannel(channel: PluginChannel): Channel {
       },
     }) : undefined),
     ...(channel.literalInput === true ? { literalInput: true as const } : {}),
+    ...(typeof channel.literalInputFor === "function" ? { literalInputFor: (input: Inbound) => {
+      const prefix = `plugin:${name}:`;
+      return channel.literalInputFor!({
+        session: input.sessionKey?.startsWith(prefix) ? input.sessionKey.slice(prefix.length) : "",
+        target: input.replyTo?.target ?? "", text: input.text, sender: input.sender, thread: input.replyTo?.thread,
+      }) === true;
+    } } : {}),
     ...(channel.messaging ? { messaging: channel.messaging } : {}),
     ...(typeof channel.operatorSender === "string" && channel.operatorSender ? { operatorSender: channel.operatorSender } : {}),
     ...(channel.conversationPolicy === 1 ? { conversationPolicy: 1 as const } : {}),
