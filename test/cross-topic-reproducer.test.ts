@@ -37,16 +37,30 @@ for (const busyMode of ['queue', 'steer'] as const) test(`${busyMode}: host appo
     h.addChannel(channel); await h.start();
     await h.sessionFor('mem:room1');
     const session = runtime.sessions.get('mem:room1'); const release = session.hold();
+    const prompt = session.prompt.bind(session);
+    let entered!: () => void;
+    const promptEntered = new Promise<void>(resolve => { entered = resolve; });
+    session.prompt = (...args) => {
+      const result = prompt(...args);
+      entered();
+      return result;
+    };
+    let entryTimeout: ReturnType<typeof setTimeout> | undefined;
     try {
       await h.accept({ sessionKey: 'mem:room1', source: 'host', hostEvent: { executionId: execution.id }, text: 'Appointment result 59968', replyTo: ROOM });
-      for (let i=0; i<100 && !session.busy; i++) await new Promise(r => setTimeout(r, 5));
+      await Promise.race([promptEntered, new Promise<never>((_, reject) => {
+        entryTimeout = setTimeout(() => reject(new Error('Host appointment never entered its prompt')), 30_000);
+      })]);
       assert.equal(session.busy, true);
       const securityReply = { channel: 'mem', target: 'security-thread' };
       await h.accept({ ...msg('Kernel mitigation 60612 #security'), id: 'synthetic-security-message', replyTo: securityReply });
       assert.deepEqual(session.steered, []);
       assert.equal(h.sessions.get('mem:room1').queue.length, 1);
       assert.equal(h.sessions.get('mem:room1').current.source, 'host');
-    } finally { release(); }
+    } finally {
+      clearTimeout(entryTimeout);
+      release();
+    }
     await h.waitForSessionIdle('mem:room1');
     assert.equal(session.prompts.length, 2);
     assert.deepEqual(channel.sent[0].to, { ...ROOM, thread: 'appointment-thread' });

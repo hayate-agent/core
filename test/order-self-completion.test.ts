@@ -3,15 +3,21 @@ import { test } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { ExecutionStore } from "../src/execution.js";
 import { Harness } from "../src/harness.js";
 import { FakeRuntime, MemoryChannel, msg, ROOM } from "./fakes.js";
 import { enrollTask, evidenceClose, commitTaskOutcome, laterOperatorInput, operatorTransition, taskOpen, type TaskBook, type TaskTodo } from "../src/task-lifecycle.js";
 
-async function storeFixture(t: import("node:test").TestContext) {
+async function storeFixture(t: import("node:test").TestContext, beforeRemove?: () => Promise<void>) {
   const home = await mkdtemp(path.join(os.tmpdir(), "order-self-"));
-  t.after(() => rm(home, { recursive: true, force: true }));
-  const store = new ExecutionStore(path.join(home, "executions.json"), { now: () => Date.now() }); await store.load();
+  const store = new ExecutionStore(path.join(home, "executions.json"), { now: () => Date.now() });
+  t.after(async () => {
+    await beforeRemove?.();
+    await store.drain();
+    await rm(home, { recursive: true, force: true });
+  });
+  await store.load();
   return store;
 }
 const todo = (id: string, title: string, status: TaskTodo["status"] = "running", outcome?: string): TaskTodo =>
@@ -195,11 +201,12 @@ test("a completed verdict refused only by open todos keeps a reassessment owner 
 });
 
 test("API operator input also withdraws other orders' stale admitted continuations", async t => {
-  const store = await storeFixture(t);
+  let harness: Harness | undefined;
+  const store = await storeFixture(t, async () => { await harness?.stop(0, 5_000); });
   const seen: string[] = [];
-  const h = new Harness({ runtime: new FakeRuntime(text => (seen.push(text), "ok")), executionStore: store, taskLifecycle: { enabled: true },
+  const h = harness = new Harness({ runtime: new FakeRuntime(text => (seen.push(text), "ok")), executionStore: store, taskLifecycle: { enabled: true },
     completionCheck: async () => ({ state: "waiting", reason: "operator input pending" }) });
-  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {};
   const ref = await store.enrollTask("mem:room1", "old", "Plan the sprint", "old", "operator");
   h.restoreSessions([{ key: "mem:room1", replyTo: ROOM, tasks: [{ id: "old", taskRef: ref, original: "Plan the sprint", state: "active", depth: 1,
     recoveryEnrollment: "current", next: "keep going",
@@ -640,13 +647,17 @@ for (const mode of ["steer", "followUp"] as const) for (const failure of ["clari
   });
 }
 
-test("a turn that settles during the steered ledger write gets the follow-up as its own next turn", async t => {
-  const store = await storeFixture(t);
-  const release = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
-  const seen: string[] = []; let steers = 0;
-  const h = new Harness({ runtime: new FakeRuntime(async text => { seen.push(text); if (text.includes("Carry over")) { entered.resolve(); await release.promise; } return "ok"; }),
-    executionStore: store, taskLifecycle: { enabled: true }, busyMode: "steer", completionCheck: async () => ({ state: "waiting", reason: "x" }) });
-  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+test("a turn that settles during the steered ledger write gets the follow-up as its own next turn", { timeout: 15_000 }, async t => {
+  let harness: Harness | undefined;
+  const release = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>(), followUp = Promise.withResolvers<void>();
+  const store = await storeFixture(t, async () => { release.resolve(); await harness?.stop(0, 5_000); });
+  let steers = 0;
+  const h = harness = new Harness({ runtime: new FakeRuntime(async text => {
+    if (text.includes("Carry over")) { entered.resolve(); await release.promise; }
+    if (text.includes("Also move the bugs.")) followUp.resolve();
+    return "ok";
+  }), executionStore: store, taskLifecycle: { enabled: true }, busyMode: "steer", completionCheck: async () => ({ state: "waiting", reason: "x" }) });
+  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {};
   void h.submit({ ...msg("Carry over all To Do tickets"), id: "op" });
   await entered.promise;
   const session = h.sessions.get("mem:room1")!.session!; const steer = session.steer.bind(session);
@@ -654,13 +665,18 @@ test("a turn that settles during the steered ledger write gets the follow-up as 
   const clarify = store.clarifyTaskFromSteering.bind(store);
   store.clarifyTaskFromSteering = async (...args: Parameters<typeof store.clarifyTaskFromSteering>) => {
     const ref = await clarify(...args);
-    if (args[2] === "Also move the bugs.") { release.resolve(); await Promise.race([h.drained(), new Promise(r => setTimeout(r, 300))]); }
+    if (args[2] === "Also move the bugs.") {
+      release.resolve();
+      // The old turn waits for this ingress handoff before settling. Observe
+      // the prompt boundary instead of waiting for the whole harness to drain.
+      while (h.sessions.get("mem:room1")?.prompting) await setImmediate(undefined, { signal: t.signal });
+    }
     return ref;
   };
   await h.submit({ ...msg("Also move the bugs."), id: "steer-3" });
-  await Promise.race([h.drained(), new Promise(r => setTimeout(r, 2000))]);
+  await followUp.promise;
+  await h.drained();
   assert.equal(steers, 0, "not steered into a settled turn");
-  assert.ok(seen.some(text => text.includes("Also move the bugs.")), "ran as its own turn, never lost");
 });
 
 test("a stop during the steered ledger write discards the follow-up instead of resurrecting it", async t => {
