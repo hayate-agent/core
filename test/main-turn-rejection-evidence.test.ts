@@ -575,7 +575,7 @@ test("failed pre-effect ledger writes roll back without asserting a false phase"
   assert.deepEqual(reload.turn("turn", "main"), { id: "turn", sessionKey: "main", state: "running", preEffect: true });
 });
 
-test("restart before the effect boundary resumes the original turn exactly once without an interruption notice", async t => {
+test("restart before the effect boundary resumes the original turn exactly once without an interruption notice", { timeout: 30_000 }, async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "turn-pre-effect-resume-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = path.join(dir, "ledger.json");
@@ -589,15 +589,18 @@ test("restart before the effect boundary resumes the original turn exactly once 
     beforeTurn: async () => { beforeTurn++; }, topicLabeler: async () => { labeled++; return []; } });
   harness.restorePending([{ source: "channel", sessionKey: "main", text: "original", executionTurnId: "turn", taskRef: ref, taskRevision: 1, started: true, replays: 10 }]);
   const state = harness.state("main");
-  harness.releaseRestored();
-  for (let i = 0; i < 100 && reopened.turn("turn", "main")?.state !== "settled" && reopened.turn("turn", "main"); i++) await new Promise(resolve => setTimeout(resolve, 20));
-  assert.equal(runtime.opened.length, 1, "proven effect-free turn is resumed");
-  assert.deepEqual(runtime.sessions.get("main")?.prompts.filter(text => text.includes("original")).length, 1);
-  assert.equal(beforeTurn, 1, "each hook runs exactly once");
-  assert.equal(labeled, 0, "topic preparation is not repeated");
-  assert.ok(!state.outbox.some(entry => /Turn interrupted/.test(entry.text)));
-  assert.ok(!JSON.stringify(reopened.snapshot().turns ?? []).includes("Turn interrupted"));
-  await harness.stop(1000, 1000);
+  try {
+    harness.releaseRestored();
+    await harness.drained();
+    assert.equal(runtime.opened.length, 1, "proven effect-free turn is resumed");
+    assert.deepEqual(runtime.sessions.get("main")?.prompts.filter(text => text.includes("original")).length, 1);
+    assert.equal(beforeTurn, 1, "each hook runs exactly once");
+    assert.equal(labeled, 0, "topic preparation is not repeated");
+    assert.ok(!state.outbox.some(entry => /Turn interrupted/.test(entry.text)));
+    assert.ok(!JSON.stringify(reopened.snapshot().turns ?? []).includes("Turn interrupted"));
+  } finally {
+    await harness.stop(1000, 1000);
+  }
 });
 
 test("restart after the effect boundary, of a legacy record or of a stopped turn settles conservatively without any hook", async t => {

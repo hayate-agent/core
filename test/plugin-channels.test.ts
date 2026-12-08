@@ -246,3 +246,95 @@ test("cancel ownership binds to the exact input cancel would select, also for co
     });
   } finally { await harness.stop(0); delete (globalThis as any).testPluginControl; delete (globalThis as any).testPluginDeliver; delete (globalThis as any).testPluginReplies; }
 });
+
+const mixedTransport = `api.registerChannel({name:'mixed', operatorSender:'operator',
+  literalInputFor(m){ if (m.text === 'boom') throw new Error('x'); return m.sender === 'external'; },
+  async start(deliver){globalThis.testPluginDeliver=deliver},
+  async send(to,text){globalThis.testPluginReplies.push({to,text})},
+  async stop(){}
+});`;
+
+test("a trusted per-message literal decision keeps external text literal while the normal command path and session stay unchanged", async () => {
+  (globalThis as any).testPluginReplies = [];
+  const harness = new Harness({ runtime: new FakeRuntime(), tickMs: 60000, log: () => {} });
+  const { isOperatorInput } = await import("../src/operator-identity.js");
+  try {
+    await fixture(mixedTransport, async (host) => {
+      for (const channel of host.channels.values()) harness.addChannel(channel);
+      installCommands({ harness, approvals: { mode: "off", tools: [] }, skills: () => [], reloadSkills: async () => {},
+        personality: { current: undefined, available: async () => [], set: async () => {} },
+        admins: ["operator"], openAdmin: true, agent: "fixture", restart: async () => {} });
+      const seen: { literal?: true; op: boolean; sessionKey?: string; reply?: string }[] = [];
+      const original = harness.accept.bind(harness);
+      (harness as any).accept = async (input: any) => {
+        seen.push({ literal: input.literal, op: isOperatorInput(input, ["operator"]), sessionKey: input.sessionKey, reply: input.replyTo?.target });
+        return original(input);
+      };
+      await harness.start();
+      const deliver = (globalThis as any).testPluginDeliver;
+      await deliver({ session: "c1", target: "chat", text: "/pause", sender: "external", id: "a" });
+      await harness.drained();
+      assert.equal(harness.paused, false, "external slash text has no command effect");
+      assert.equal((globalThis as any).testPluginReplies.at(-1).text, "echo: /pause");
+      await deliver({ session: "c1", target: "chat", text: "boom", sender: "operator", id: "b" });
+      await harness.drained();
+      assert.equal((globalThis as any).testPluginReplies.at(-1).text, "echo: boom", "a throwing decision fails closed");
+      await deliver({ session: "c1", target: "chat", text: "/pause", sender: "operator", id: "c" });
+      await harness.drained();
+      assert.equal(harness.paused, true, "the normal operator command path remains");
+      assert.deepEqual(seen.map(s => [s.literal, s.op]), [[true, false], [true, false], [undefined, true]]);
+      assert.equal(new Set(seen.map(s => s.sessionKey)).size, 1, "same session id for both inputs");
+      assert.equal(seen[0].sessionKey, "plugin:mixed:c1");
+      assert.deepEqual(seen.map(s => s.reply), ["chat", "chat", "chat"]);
+    });
+  } finally { await harness.stop(0); }
+});
+
+test("external budget text through the per-message literal decision stays a literal turn without operator stamp", async () => {
+  (globalThis as any).testPluginReplies = [];
+  const harness = new Harness({ runtime: new FakeRuntime(), tickMs: 60000, log: () => {} });
+  const { isOperatorInput } = await import("../src/operator-identity.js");
+  try {
+    await fixture(mixedTransport, async (host) => {
+      for (const channel of host.channels.values()) harness.addChannel(channel);
+      installCommands({ harness, approvals: { mode: "off", tools: [] }, skills: () => [], reloadSkills: async () => {},
+        personality: { current: undefined, available: async () => [], set: async () => {} },
+        admins: ["operator"], openAdmin: true, agent: "fixture", restart: async () => {} });
+      const seen: { literal?: true; op: boolean; sessionKey?: string; reply?: string; text: string }[] = [];
+      const original = harness.accept.bind(harness);
+      (harness as any).accept = async (input: any) => {
+        seen.push({ literal: input.literal, op: isOperatorInput(input, ["operator"]), sessionKey: input.sessionKey, reply: input.replyTo?.target, text: input.text });
+        return original(input);
+      };
+      await harness.start();
+      const deliver = (globalThis as any).testPluginDeliver;
+      await deliver({ session: "c1", target: "chat", text: "weiter", sender: "external", id: "w1" });
+      await harness.drained();
+      assert.equal((globalThis as any).testPluginReplies.at(-1).text, "echo: weiter", "external budget phrase is an ordinary turn");
+      await deliver({ session: "c1", target: "chat", text: "/pause", sender: "operator", id: "w2" });
+      await harness.drained();
+      assert.equal(harness.paused, true, "the operator command path on the same channel remains");
+      assert.deepEqual(seen.map(s => [s.text, s.literal, s.op]), [["weiter", true, false], ["/pause", undefined, true]]);
+      assert.equal(new Set(seen.map(s => s.sessionKey)).size, 1, "same session id");
+      assert.equal(seen[0].sessionKey, "plugin:mixed:c1");
+      assert.deepEqual(seen.map(s => s.reply), ["chat", "chat"]);
+    });
+  } finally { await harness.stop(0); }
+});
+
+test("a fixed literalInput wins over a per-message decision that says not literal", async () => {
+  (globalThis as any).testPluginReplies = [];
+  const harness = new Harness({ runtime: new FakeRuntime(), tickMs: 60000, log: () => {} });
+  try {
+    await fixture(literalTransport.replace("literalInput:true,", "literalInput:true, literalInputFor(){ return false; },"), async (host) => {
+      for (const channel of host.channels.values()) harness.addChannel(channel);
+      installCommands({ harness, approvals: { mode: "off", tools: [] }, skills: () => [], reloadSkills: async () => {},
+        personality: { current: undefined, available: async () => [], set: async () => {} },
+        admins: ["operator"], openAdmin: true, agent: "fixture", restart: async () => {} });
+      await harness.start();
+      await (globalThis as any).testPluginDeliver({ session: "c1", target: "t", text: "/pause", sender: "operator", id: "x" });
+      await harness.drained();
+      assert.equal(harness.paused, false);
+    });
+  } finally { await harness.stop(0); }
+});

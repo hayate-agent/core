@@ -443,9 +443,14 @@ export class Harness {
     void _forged; void _literal;
     // A literal-input channel (external programmatic clients) is never an operator surface and
     // its text never runs as a command or budget phrase.
-    if (channel.literalInput) return { ...clean, literal: true };
+    if (channel.literalInput || this.channelLiteralFor(channel, clean)) return { ...clean, literal: true };
     return channel.operatorSender && clean.source === "channel" && clean.replyTo?.channel === channel.name &&
       clean.sender === channel.operatorSender ? { ...clean, operatorSurface: true } : clean;
+  }
+  /** Trusted per-input literal decision of the channel; a throwing decision fails closed. */
+  private channelLiteralFor(channel: Channel, input: Inbound): boolean {
+    if (!channel.literalInputFor) return false;
+    try { return channel.literalInputFor(input) === true; } catch { return true; }
   }
   /** Cancel scoped to the channel's own sessions: an input is addressed only in a session that
    * this channel's inputs reply to. */
