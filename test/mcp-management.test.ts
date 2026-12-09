@@ -26,12 +26,21 @@ async function fixture(t: import("node:test").TestContext) {
 
 test("slash and WebUI account setup open only the advertised same-origin owner form", async t => {
   const f = await fixture(t);
-  let advertised: string | undefined, requested = 0;
+  let advertised: string | undefined, requested = 0, ticketSupported = false, issued = 0;
+  const key = 'a'.repeat(43), ticket = 'b'.repeat(43);
+  let ticketUrl: string;
   const server = createServer((req, res) => {
+    if (req.method === 'POST') {
+      issued++;
+      assert.equal(req.url, '/hayate-oauth/account');
+      assert.equal(req.headers.authorization, `Bearer ${key}`);
+      res.writeHead(201, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ url: ticketUrl }));
+    }
     requested++;
     assert.equal(req.url, '/.well-known/oauth-authorization-server/hayate-oauth');
     assert.equal(req.headers.authorization, undefined);
-    res.end(JSON.stringify({ hayate_account_setup_endpoint: advertised }));
+    res.end(JSON.stringify({ hayate_account_setup_endpoint: advertised, hayate_account_setup_ticket_supported: ticketSupported }));
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => { server.closeAllConnections(); server.close(); });
@@ -43,6 +52,29 @@ test("slash and WebUI account setup open only the advertised same-origin owner f
   assert.deepEqual(await f.manager.webHost(f.home).accountSetup('hermes'), { url: advertised });
   await assert.rejects(f.manager.execute('account hermes extra', f.op), /without credentials/);
   assert.equal(requested, 2);
+  const previous = process.env.HAYATE_MCP_ACCOUNT_SETUP_KEYS;
+  t.after(() => {
+    if (previous === undefined) delete process.env.HAYATE_MCP_ACCOUNT_SETUP_KEYS;
+    else process.env.HAYATE_MCP_ACCOUNT_SETUP_KEYS = previous;
+  });
+  process.env.HAYATE_MCP_ACCOUNT_SETUP_KEYS = JSON.stringify({ [origin]: key });
+  ticketSupported = true;
+  ticketUrl = `${advertised}?ticket=${ticket}`;
+  assert.ok((await f.manager.execute('account hermes', f.op)).endsWith(advertised));
+  const notified: string[] = [];
+  const rendered: string[] = [];
+  const tui = { ...f.op, notify: (text: string) => notified.push(text), ui: {
+    custom: async (_message, widget) => { rendered.push(...widget.render(40)); return ''; },
+    prompt: async () => '', select: async () => '', confirm: async () => false, notify: (text: string) => notified.push(text),
+  } } satisfies typeof f.op;
+  const reply = await f.manager.execute('account hermes', tui);
+  assert.equal(rendered.join(''), ticketUrl);
+  assert.ok(!reply.includes(ticket));
+  assert.deepEqual(notified, []);
+  assert.deepEqual(await f.manager.webHost(f.home).accountSetup('hermes'), { url: ticketUrl });
+  assert.equal(issued, 2);
+  ticketUrl = `https://other.invalid/hayate-oauth/account?ticket=${ticket}`;
+  await assert.rejects(f.manager.webHost(f.home).accountSetup('hermes'), /does not advertise/);
   advertised = 'https://other.invalid/hayate-oauth/account';
   await assert.rejects(f.manager.webHost(f.home).accountSetup('hermes'), /does not advertise/);
   advertised = undefined;
