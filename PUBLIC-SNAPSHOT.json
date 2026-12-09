@@ -1,5 +1,5 @@
 {
-  "contentDigest": "847fe5759c98e0f346f9313b77731f6cfb6849a55daad593b2e3fd348f8e2329",
+  "contentDigest": "fefc7ac8d07815a3b1af193675900c0493c79fe219e084a9c0b39716623b6b53",
   "files": [
     {
       "mode": "100644",
@@ -294,7 +294,7 @@
     {
       "mode": "100644",
       "path": "docs/mcp.md",
-      "sha256": "cf185e576af237e25be0c700595ffb5669853b5789f0849b078d093fb09ef93d"
+      "sha256": "1f9918b231f2b35d6a13f1d9451a5f2e8d4adc439c4d3600834e848c82bcf9cd"
     },
     {
       "mode": "100644",
@@ -1114,22 +1114,22 @@
     {
       "mode": "100644",
       "path": "src/locales/de.json",
-      "sha256": "2c12e70a30b465bbba5a8e797e116156707e83a08a10ee179ff0b46ef3d9cb18"
+      "sha256": "86e6c0c18b11deadecec2711ba7354a7721877459811cba54386520590f5baf6"
     },
     {
       "mode": "100644",
       "path": "src/locales/en.json",
-      "sha256": "a8c794ac24adbb9a807ba10fa920b93f0a9c5bf22fe93e9b5ade9df0e88d1473"
+      "sha256": "213ee1d1b84e9802b33c2ed8141c980b289ad572dde8498d03eed0a6bd5e0d57"
     },
     {
       "mode": "100644",
       "path": "src/locales/es.json",
-      "sha256": "498cd161795313cfecd8a2bf5e4fd0b2f9e9c4b31b732530f9113c190fb74666"
+      "sha256": "532e3b96f7f742b11eec8bbc432e8c97667db1685dfee9e00812560e0d2c7739"
     },
     {
       "mode": "100644",
       "path": "src/locales/ru.json",
-      "sha256": "9ea7f41f256016e6b1da7e4d1e262a10dca7983e271d80b40878ad7ce2703372"
+      "sha256": "f5d05f313917d998d300fd783053b6be03b54aac63653acafc4d3696d4e2d687"
     },
     {
       "mode": "100644",
@@ -1139,7 +1139,7 @@
     {
       "mode": "100644",
       "path": "src/mcp-management.ts",
-      "sha256": "09797fb4cac317fe0a7e0988227ffd61594526745a1aea88524f5f00a45ae281"
+      "sha256": "a5bb2bef241442d5e3d54c0d015e37910f1993ea34bd5f5a2bb07fa137eb5318"
     },
     {
       "mode": "100644",
@@ -3439,7 +3439,7 @@
     {
       "mode": "100644",
       "path": "test/mcp-management.test.ts",
-      "sha256": "4f603900b7556dc078b0bb80dad7fd59be55f664bdc885aa89752079ead17728"
+      "sha256": "2bdc0075c9e7753e6b1e6e9194145c22525060548bd49f9d9efbaf8afe28591c"
     },
     {
       "mode": "100644",
@@ -5520,5 +5520,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "9d55d428ca60046d1cb6633bd58826e66428624f",
   "schema": 1,
-  "sourceSHA": "801acff9911f1eb8b8a13822cdb2955a740e5e1d"
+  "sourceSHA": "1bbde6040298672d714d12e7a57eba688caaaf26"
 }

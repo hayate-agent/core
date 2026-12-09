@@ -221,6 +221,34 @@ export class McpManagement {
     })().catch(() => { clearTimeout(timeout); flow.state = flow.controller.signal.aborted ? "cancelled" : "failed"; notify(message(locale, "mcp.authFailedShort", { name, state: message(locale, flow.state === "cancelled" ? "mcp.cancelled" : "mcp.failed") })); });
     return message(locale, "mcp.loginStarted", { name, id: flow.id });
   }
+  private async accountSetup(name: string, cwd: string): Promise<{ url: string }> {
+    const { config } = await this.entry(name, cwd);
+    if (!('url' in config) || typeof config.url !== 'string') throw new McpUserError('mcp.accountUnavailable');
+    const resource = new URL(config.url);
+    if (resource.protocol !== 'https:' && !(resource.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(resource.hostname))) {
+      throw new McpUserError('mcp.accountUnavailable');
+    }
+    const expected = new URL('/hayate-oauth/account', resource.origin).href;
+    try {
+      const response = await fetch(new URL('/.well-known/oauth-authorization-server/hayate-oauth', resource.origin), {
+        redirect: 'error', signal: AbortSignal.timeout(5000), headers: { accept: 'application/json' },
+      });
+      if (!response.ok || !response.body) { await response.body?.cancel(); throw Error(); }
+      const reader = response.body.getReader(), chunks: Uint8Array[] = [];
+      let size = 0;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if ((size += value.byteLength) > 16384) throw Error();
+          chunks.push(value);
+        }
+      } finally { await reader.cancel(); }
+      const metadata = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (metadata.hayate_account_setup_endpoint !== expected) throw Error();
+      return { url: expected };
+    } catch { throw new McpUserError('mcp.accountUnavailable'); }
+  }
   /** Structured operator-facing control plane; never sends OAuth material to a model. */
   webHost(cwd: string) {
     const op = (owner: string): McpOperator => ({ owner: `web:${owner}`, cwd, notify: () => {} });
@@ -231,6 +259,7 @@ export class McpManagement {
     };
     return {
       list: async () => ({ servers: (await this.entries(cwd)).filter(e => 'url' in e.config && e.config.enabled !== false).map(e => ({ name: e.name })) }),
+      accountSetup: (server: string) => this.accountSetup(server, cwd),
       start: async (owner: string, server: string) => {
         await this.beginLogin(server, op(owner));
         const flow = [...this.logins.values()].find(f => f.owner === `web:${owner}` && f.name === server && ['starting', 'waiting'].includes(f.state));
@@ -310,6 +339,10 @@ export class McpManagement {
     if (action === "exposure") {
       if (!["direct", "codemode", "deferred", "hidden"].includes(rest ?? "")) throw Error("Use /mcp exposure <name> direct|codemode|deferred|hidden");
       await this.mutate(name, op.cwd, old => ({ ...(old as object), exposure: rest })); return message(locale, "mcp.exposureChanged", { name, exposure: rest! });
+    }
+    if (action === "account") {
+      if (rest) throw new McpUserError('mcp.accountUsage');
+      return message(locale, 'mcp.accountLink', await this.accountSetup(name, op.cwd));
     }
     if (action === "login") { if (rest) throw Error("Use /mcp login <name>"); return this.beginLogin(name, op); }
     if (action === "logout") {

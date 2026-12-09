@@ -13,6 +13,7 @@ commands: no agent/model turn or shell command is involved.
 /mcp status
 /mcp tools docs
 /mcp login docs
+/mcp account hermes
 /mcp logout docs
 /mcp connect docs
 /mcp disconnect docs
@@ -20,6 +21,10 @@ commands: no agent/model turn or shell command is involved.
 /mcp remove docs
 /mcp help
 ```
+
+`/mcp account <name>` opens the gateway's browser account setup when supported by the bundled issuer.
+Do not put the password or owner setup key in the command. Manage external accounts at the external
+identity provider; `/mcp login <name>` works independently of this optional setup command.
 
 `add` saves a new server; `edit <name> <JSON>` replaces an existing definition.
 Advanced definitions accept the same JSON as PI (environment/header references,
