@@ -40,6 +40,34 @@ function setup(opts: { admins?: string[]; approvers?: string[]; skills?: SkillIn
   return { runtime, harness, ch, ctx, send, approvals };
 }
 
+test("command catalog tracks current registry and skills, preserving precedence and admin access", async () => {
+  const { ctx, harness } = setup({ admins: ["operator"] });
+  const fixture = (name: string): SkillInfo => ({ name, description: "Fixture skill", baseDir: "/tmp", filePath: "/tmp/SKILL.md" });
+  const commands = new Map<string, NonNullable<CommandContext["pluginCommands"]> extends ReadonlyMap<string, infer T> ? T : never>();
+  ctx.pluginCommands = commands;
+  let skills: SkillInfo[] = [];
+  let installed = [fixture("first-skill"), fixture("private-fixture"), fixture("commands")];
+  ctx.skills = () => skills;
+  ctx.reloadSkills = async () => { skills = installed; };
+  commands.set("private-fixture", { name: "private-fixture", help: "Operator command", admin: true, run: () => "" });
+  const list = (sender: string) => harness.commandCatalog!(msg("", sender));
+  try {
+    const member = await list("member");
+    assert.ok(member.some(entry => entry.name === "commands" && !entry.kind));
+    assert.ok(member.some(entry => entry.name === "first-skill" && entry.kind === "skill"));
+    assert.ok(!member.some(entry => entry.name === "private-fixture"));
+    assert.ok((await list("operator")).some(entry => entry.name === "private-fixture" && !entry.kind));
+    commands.delete("private-fixture");
+    commands.set("new-plugin", { name: "new-plugin", help: "New command", run: () => "" });
+    installed = [fixture("second-skill")];
+    const updated = await list("operator");
+    assert.ok(updated.some(entry => entry.name === "second-skill" && entry.kind === "skill"));
+    assert.ok(updated.some(entry => entry.name === "new-plugin" && !entry.kind));
+    assert.ok(!updated.some(entry => ["private-fixture", "first-skill"].includes(entry.name)));
+    assert.deepEqual(await harness.commandCatalog!({ ...msg(""), source: "api" }), []);
+  } finally { await harness.stop(); }
+});
+
 test("/update routes bare, check and install to distinct lifecycle actions", async () => {
   const { ctx, harness, send } = setup();
   const actions: string[] = [];
