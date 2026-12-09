@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, rm, readFile, symlink, mkdir } from "node:fs/promises";
+import { mkdtemp, rm, readFile, symlink, mkdir, readdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -26,6 +26,36 @@ test("pinned download activates, preserves diagnostics and reconstructs on resta
   assert.match(await readFile(path.join(updates.roots[0], "example/SKILL.md"), "utf8"), /instructions/);
   const restored = new SkillUpdates(dir, source(bytes)); await restored.restore();
   assert.equal(restored.roots.length, 1); assert.notEqual(restored.roots[0], updates.roots[0]);
+});
+test("activation and rollback failures retain both causes and clean the failed candidate", async t => {
+  const dir = await home(t), bytes = bundle();
+  const updates = new SkillUpdates(dir, source(bytes), (async () => new Response(bytes)) as typeof fetch);
+  await updates.apply(async () => {});
+  const previous = updates.roots;
+  const base = path.join(dir, "skill-updates");
+  const record = await readFile(path.join(base, "active.json"), "utf8");
+  const files = (await readdir(base)).sort();
+  for (const [activation, rollback] of [[Error("activate"), Error("rollback")], [null, "rollback"], ["activate", undefined]]) {
+    let calls = 0;
+    await assert.rejects(updates.apply(async () => {
+      calls++;
+      if (calls === 1) { assert.notDeepEqual(updates.roots, previous); throw activation; }
+      assert.deepEqual(updates.roots, previous); throw rollback;
+    }), (error: unknown) => {
+      assert.ok(error instanceof AggregateError);
+      assert.equal(error.errors.length, 2);
+      assert.strictEqual(error.errors[0], activation);
+      assert.strictEqual(error.errors[1], rollback);
+      return true;
+    });
+    assert.equal(calls, 2);
+    assert.deepEqual(updates.roots, previous);
+    assert.equal(await readFile(path.join(base, "active.json"), "utf8"), record);
+    assert.deepEqual((await readdir(base)).sort(), files);
+  }
+  const original = Error("only activation failed"); let calls = 0;
+  await assert.rejects(updates.apply(async () => { if (++calls === 1) throw original; }), error => error === original);
+  assert.equal(calls, 2);
 });
 test("digest mismatch and traversal reject before activation", async t => {
   const dir = await home(t);
