@@ -971,12 +971,20 @@ async function main(argv: string[]): Promise<void> {
       const task = executions.list(event.parent).find(item => item.id === event.executionId);
       // Execution-owned trusted destination; legacy records use configured home.
       const target = executionTarget(task, harness.home);
-      // Questions are durable input to the exact owning Main, not operator output.
+      // Dispatcher review questions go to Main; job-worker questions go to the operator.
       if (event.type === "question") {
         // Cron follow-ups retain their existing result-only delivery contract.
         if (event.parent.startsWith("cron-followup:")) return;
         const question = task?.question;
         if (!task || !question || task.parent !== event.parent) return;
+        if (question.worker) {
+          const ref = task.dependency?.taskRef;
+          if (!ref || question.eventId !== event.id || question.answer !== undefined || task.status !== "paused" ||
+              task.parentStopped || task.ownershipHold || !executions.executionTaskAllowed(task) ||
+              (task.dependency?.expiresAt !== undefined && task.dependency.expiresAt <= Date.now()) || !target) return;
+          await harness.deliver(target, dispatchRuntime!.eventText(event), { deliveryId: `dispatch-event:${event.id}` });
+          return;
+        }
         // A swarm proposal is an operator decision, not Main input: show it to the operator.
         if (question.swarm) {
           // Only the current proposal: a delayed event of a superseded revision is never shown.
