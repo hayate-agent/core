@@ -11,6 +11,16 @@ import { FakeRuntime, MemoryChannel, msg } from "./fakes.js";
 const key = "mem:room1";
 const handover = { task: "Read rules", context: "Read-only", constraints: "No writes", expectedResult: "Evidence", acceptance: "Exact result", model: "fixture/model", thinking: "off" };
 
+test("a restored native child without a live turn is queued, not running", () => {
+  const h = new Harness({ runtime: new FakeRuntime(), tickMs: 600000 });
+  const children = new Subagents(h, async () => {});
+  const dependency = { taskId: "owner", original: handover.task, depth: 0 };
+  children.restore([{ id: "child", parent: key, parentTaskId: "owner", sessionKey: "subagent:child", handover,
+    dependency, state: "running", expiresAt: Date.now() + 600000 }]);
+  assert.equal(children.activity(key, "owner"), "queued");
+  assert.equal(children.activity(key, "other"), undefined);
+});
+
 for (const outcome of [undefined, "failed", "early-completed"] as const) test(`native child ${outcome ?? "success"} wakes the exact parent without dispatcher or polling`, async () => {
   let children!: Subagents, childId = "", parentTurns = 0, release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
@@ -36,6 +46,7 @@ for (const outcome of [undefined, "failed", "early-completed"] as const) test(`n
     // Wait only for the deterministic parent turn, not for a timer/model poll.
     while (!childId || h.sessions.get(key)?.running) await new Promise(resolve => setImmediate(resolve));
     assert.equal(parentTurns, 1);
+    assert.equal(children.activity(key, "original"), "running", "the child owns a live turn");
     assert.equal(h.snapshotSessions().find(s => s.key === key)!.tasks![0].state, "waiting", "even assessed completion retains the running native dependency");
     await h.tick(); assert.equal(parentTurns, 1);
     // Runtime settlement delivers through the real native child channel.
