@@ -171,7 +171,7 @@ function recurringCommand(kind: "heartbeat" | "loop"): Command["run"] {
     let everyMs = parseInterval(first);
     if (everyMs) body = body.slice(first.length).trimStart();
     else {
-      if (sub === "every" || /^(\d+[smhd])+$/i.test(first)) return "invalid interval: use a positive duration within safe integer milliseconds";
+      if (sub === "every" || /^(\d+(?:ms|[smhd]))+$/i.test(first)) return "invalid interval: use a positive duration within safe integer milliseconds";
       everyMs = kind === "heartbeat" ? 30 * 60_000 : 10 * 60_000;
     }
     let remaining: number | undefined;
