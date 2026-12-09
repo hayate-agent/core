@@ -29,17 +29,17 @@ export class FakeSession implements RuntimeSession {
   thinking?: string;
   title?: string;
   /** Hold the next prompt until release() is called. */
-  private gate?: { promise: Promise<void>; release: () => void };
+  private gate?: { promise: Promise<void>; release: () => void; onStart?: () => void };
 
   constructor(
     readonly key: string,
     private readonly answer: (text: string, key: string) => string,
   ) {}
 
-  hold(): () => void {
+  hold(onStart?: () => void): () => void {
     let release!: () => void;
     const promise = new Promise<void>((r) => (release = r));
-    this.gate = { promise, release };
+    this.gate = { promise, release, onStart };
     return release;
   }
 
@@ -51,6 +51,7 @@ export class FakeSession implements RuntimeSession {
     try {
       if (this.gate) {
         const g = this.gate;
+        g.onStart?.();
         await g.promise;
         if (this.gate === g) this.gate = undefined;
       }

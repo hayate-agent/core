@@ -5,6 +5,36 @@ It is active in the production CLI even when Dispatcher is disabled. It is not a
 Dispatcher strategy or a new background scheduler. SDK embedders explicitly opt
 into `HarnessOptions.taskLifecycle` and supply the existing ExecutionStore.
 
+## Background jobs (opt-in)
+
+Set `taskLifecycle.explicitChatJobs: true` in the agent configuration to separate
+normal chat and API turns from managed work. Chat replies, feedback and status
+questions still use conversation history and durable turn settlement, but do not
+create new operator orders or start unattended continuations. Explicit scheduled
+work is unchanged. Existing orders are not migrated or closed; `/orders` still
+inspects historical orders, while the chat's background job list shows only jobs.
+Topics/hashtags remain conversation references; crons remain separate triggers.
+
+From an authenticated operator chat, the agent can use `plugin_background_job`
+for authorized work that belongs in the background. A request to check CI in
+30 minutes uses a one-shot `delayMs` of `1800000`, not a cron. The host persists
+the due time and originating chat, and admits the first job turn only when due.
+The optional `/jobs run <task>` command starts an immediate job; the WebUI can
+also offer job controls without requiring the operator to type a command.
+`/jobs` lists jobs belonging to that chat; `/jobs show <id>` includes retained
+outcome evidence and pending Dispatcher questions. Reply to an exact question
+with `/jobs answer <id> <question-id> <text>`. `/jobs pause <id>` preserves an
+idle checkpoint; if a turn or child is active, it refuses rather than aborting
+and replaying it. `/jobs resume <id>` releases a pause, while `/jobs stop <id>`
+cancels Hayate work and revokes child authority. That does not undo external
+side effects or cancel an external CI run merely being watched.
+
+`/jobs steer <id> <instruction>` records steering at a saved checkpoint;
+answer a worker question directly when the worker is waiting for clarification.
+An opted-in foreground turn does not need its own order. A background worker
+must instead be admitted under the actual job. Ordinary API requests cannot
+create jobs through the authenticated conversation tool.
+
 ## Authority versus technical completion
 
 Each order has a stable agent-wide ID, a generation and revision:

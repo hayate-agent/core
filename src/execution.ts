@@ -952,10 +952,10 @@ export class ExecutionStore {
   observeSourceSeq(seq: number): void {
     if (Number.isSafeInteger(seq) && seq >= 1) this.seqFloor = Math.max(this.seqFloor, seq);
   }
-  enrollTask(sessionKey: string, taskId: string, original: string, sourceId: string, kind: "operator" | "schedule" | "legacy", reservedSeq?: number): Promise<TaskRef> {
+  enrollTask(sessionKey: string, taskId: string, original: string, sourceId: string, kind: "operator" | "schedule" | "legacy", reservedSeq?: number, backgroundJob?: true): Promise<TaskRef> {
     return this.mutate(draft => {
       const book = draft.taskBook ??= { tasks: [], bindings: [] };
-      const ref = enrollTask(book, { sessionKey, taskId }, original, sourceId, kind, this.now(), reservedSeq);
+      const ref = enrollTask(book, { sessionKey, taskId }, original, sourceId, kind, this.now(), reservedSeq, backgroundJob);
       for (const execution of draft.executions) if (execution.parent === sessionKey && execution.dependency?.taskId === taskId && !execution.dependency.taskRef) {
         if (execution.dependency.original !== original) throw Error("Execution/task original scope conflict");
         execution.dependency = { ...execution.dependency, taskRef: structuredClone(ref) };
@@ -1563,11 +1563,14 @@ export class ExecutionStore {
   }
   /** operator: authenticated operator command ingress, never a model tool. */
   /** `swarmRevision`: proposal reference the operator answered (`v1`, …); checked inside the same mutation. */
-  answer(parent: string, id: string, questionId: string, text: string, operator = false, swarmRevision?: string): Promise<void> {
+  answer(parent: string, id: string, questionId: string, text: string, operator = false, swarmRevision?: string, backgroundJob?: TaskRef): Promise<void> {
     return this.mutate(draft => {
       const task = this.find(draft, id);
       if (task.parent !== parent || task.parentStopped || (task.intent && !task.question?.retainedAssessment) || task.status !== "paused" ||
           task.question?.id !== questionId || task.question.answer !== undefined) throw Error("Question no longer awaiting an answer");
+      if (backgroundJob && (!operator || task.question.swarm || task.ownershipHold || task.dependency?.taskRef?.id !== backgroundJob.id ||
+          task.dependency.taskRef.generation !== backgroundJob.generation || !draft.taskBook || !taskOpen(draft.taskBook, backgroundJob) ||
+          (task.dependency.expiresAt !== undefined && task.dependency.expiresAt <= this.now()))) throw Error("Background job question is no longer eligible");
       // A swarm proposal is an operator decision; Main/models cannot accept it.
       if (task.question.swarm && !operator) throw Error("Swarm proposals are answered only by the operator (/swarm)");
       if (task.question.swarm) {
