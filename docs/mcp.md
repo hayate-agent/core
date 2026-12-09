@@ -13,6 +13,7 @@ commands: no agent/model turn or shell command is involved.
 /mcp status
 /mcp tools docs
 /mcp login docs
+/mcp account hermes
 /mcp logout docs
 /mcp connect docs
 /mcp disconnect docs
@@ -20,6 +21,20 @@ commands: no agent/model turn or shell command is involved.
 /mcp remove docs
 /mcp help
 ```
+
+`/mcp account <name>` opens the gateway's browser account setup when supported by the bundled issuer.
+Do not put the password or owner setup key in the command. Manage external accounts at the external
+identity provider; `/mcp login <name>` works independently of this optional setup command.
+
+For key-free interactive setup, configure the Hayate service environment with
+`HAYATE_MCP_ACCOUNT_SETUP_KEYS`, a JSON object mapping each exact bundled issuer
+**origin** (for example `https://hermes.example.test`) to that gateway's existing
+owner setup key. Store this mapping as a service secret, not in MCP configuration
+or a command. Configure the matching key digest on the issuer. The local TUI
+slash command and authenticated WebUI then request a short-lived, single-use
+link. The operator enters only the username and password on the issuer's page.
+Do not share the setup link. Other slash-command transports and unconfigured
+issuers retain the manual setup form.
 
 `add` saves a new server; `edit <name> <JSON>` replaces an existing definition.
 Advanced definitions accept the same JSON as PI (environment/header references,

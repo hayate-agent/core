@@ -157,9 +157,21 @@ export class Subagents {
       status: "completed", restarts: 0, result: r.result };
   }
   pending(parent: string, taskId?: string): boolean {
-    return [...this.records.values()].some(r => r.parent === parent && (!taskId || r.parentTaskId === taskId) &&
+    return [...this.records.values()].some(r => this.isPendingFor(r, parent, taskId));
+  }
+  activity(parent: string, taskId: string): "queued" | "running" | undefined {
+    let queued = false;
+    for (const record of this.records.values()) {
+      if (!this.isPendingFor(record, parent, taskId) || record.expiresAt <= Date.now()) continue;
+      if (this.harness.sessions.get(record.sessionKey)?.current) return "running";
+      queued = true;
+    }
+    return queued ? "queued" : undefined;
+  }
+  private isPendingFor(r: SubagentRecord, parent: string, taskId?: string): boolean {
+    return r.parent === parent && (!taskId || r.parentTaskId === taskId) &&
       !!r.dependency && !r.parentStopped && !r.ownershipHold &&
-      ["queued", "running"].includes(r.state));
+      (r.state === "queued" || r.state === "running");
   }
   private delivering?: Promise<void>;
   /** Persisted terminal records are the outbox. Inbox acceptance precedes ack;

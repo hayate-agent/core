@@ -196,6 +196,8 @@ export interface ExecutionEvent {
   /** Host-owned automatic wake-up, distinguishes backoff from a human attention hold. */
   automaticRetryAt?: number;
   requiresAttention?: boolean;
+  /** Explicit worker-authored update, not scheduler telemetry. */
+  checkpointProgress?: true;
 }
 /** Identity watermark of all authentic operator sources of a conversation's non-scheduled
  * orders: any new operator source changes it, independent of clock resolution or rollback. */
@@ -391,6 +393,7 @@ export class ExecutionStore {
         if (!event || typeof event.id !== "string" || !event.id || eventIds.has(event.id) || !ids.has(event.executionId) ||
             data.executions.find(item => item.id === event.executionId)?.parent !== event.parent || typeof event.parent !== "string" ||
             !["accepted", "status", "question", "assessment-stalled", "result"].includes(event.type) || typeof event.text !== "string") throw Error("Invalid execution event");
+        if (event.checkpointProgress !== undefined && (event.checkpointProgress !== true || event.type !== "status")) throw Error("Invalid checkpoint progress event");
         if (event.automaticRetryAt !== undefined && (event.type !== "status" ||
             !Number.isSafeInteger(event.automaticRetryAt) || event.automaticRetryAt <= 0))
           throw Error("Invalid automatic retry event");
@@ -492,7 +495,7 @@ export class ExecutionStore {
   /** Await all accepted ledger writes; failure must not produce a maintenance lease. */
   async drain(): Promise<void> { await this.queue; }
 
-  private event(draft: Ledger, task: Execution, type: ExecutionEvent["type"], text: string, attention = false): void {
+  private event(draft: Ledger, task: Execution, type: ExecutionEvent["type"], text: string, attention = false, checkpointProgress = false): void {
     const id = randomUUID();
     // Retain the exact question event after outbox acknowledgement. The durable
     // Main inbox must remain verifiable across that acknowledgement and restart.
@@ -503,6 +506,7 @@ export class ExecutionStore {
     }
     draft.events.push({ id, executionId: task.id, parent: task.parent, type, text, status: task.status,
       ...(attention ? { requiresAttention: true } : {}),
+      ...(checkpointProgress ? { checkpointProgress: true as const } : {}),
       ...(type === "status" && !task.parentStopped && !(task.question && task.question.answer === undefined) &&
         task.workerRetry && ["runtime-failure", "worker-failed"].includes(task.diagnosticCode ?? "") &&
         ["paused", "blocked", "ready"].includes(task.status) ? { automaticRetryAt: task.workerRetry.nextAt } : {}) });
@@ -1265,6 +1269,26 @@ export class ExecutionStore {
       }
       task.checkpoint = checkpoint;
       task.restarts = 0;
+    });
+  }
+  /** Append an explicit progress notice without overwriting the strategy checkpoint. */
+  workerProgress(id: string, token: string, text: string): Promise<boolean> {
+    return this.mutate(draft => {
+      const task = this.owned(draft, id, token);
+      const allowed = task.dependency?.taskRef
+        ? !!draft.taskBook && taskOpen(draft.taskBook, task.dependency.taskRef) : !this.retention.enforceTaskAuthority;
+      if (!allowed || task.parentStopped || task.ownershipHold || task.parent.startsWith("cron-followup:") ||
+          executionTarget(task, undefined)?.channel !== "workspaces") throw Error("No owning Workspace chat for progress");
+      if (task.dependency?.expiresAt !== undefined && task.dependency.expiresAt <= this.now()) throw new ExecutionDeadlineExpired();
+      const normalized = text.trim().replace(/\s+/gu, " ");
+      if (!normalized || text.length > 2000) throw Error("Invalid worker progress text");
+      const key = `progress:${createHash("sha256").update(normalized).digest("hex")}`;
+      const receipts = task.checkpointNotices ??= [];
+      if (receipts.includes(key)) return false;
+      if (receipts.length >= 32) throw Error("Checkpoint notice receipt limit exceeded");
+      receipts.push(key);
+      this.event(draft, task, "status", text.trim(), false, true);
+      return true;
     });
   }
   workerSession(id: string, token: string, key: string): Promise<void> {

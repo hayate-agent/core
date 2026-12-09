@@ -67,7 +67,7 @@ import { ShutdownDeadline } from "./shutdown-deadline.js";
 import { requestSoftwareUpdate, softwareLifecyclePlugin } from "./software-update-client.js";
 import { containerRuntime } from "./software-updates.js";
 import { DispatcherRuntime } from "./dispatcher-runtime.js";
-import { dispatcherEventPresentation } from "./notification-routing.js";
+import { dispatcherEventPresentation, workspaceCheckpointDelivery } from "./notification-routing.js";
 import { dispatcherConfig } from "./dispatcher-config.js";
 import { dispatcherPlugin } from "./builtin-plugins/dispatcher-plugin.js";
 import { workerTasksPlugin } from "./worker-tasks-plugin.js";
@@ -84,6 +84,7 @@ import { ProtectedContent } from "./protected-content.js";
 import { workflowTools } from "./workflow-tools.js";
 import { continuationPlugin } from "./builtin-plugins/continuation-plugin.js";
 import { executionControlPlugin } from "./execution-control.js";
+import { dispatchProgressPlugin } from "./dispatch-progress-plugin.js";
 import { dispatchPlanHistoryPlugin } from "./dispatch-plan-history-plugin.js";
 import { dispatchSwarmPlugin } from "./dispatch-swarm-plugin.js";
 import { swarmDeliverable } from "./dispatcher-swarm.js";
@@ -454,7 +455,7 @@ async function main(argv: string[]): Promise<void> {
     tools: (() => {
       const workflow = workflowTools(config.tools, config.memory.enabled, false, config.taskLifecycle?.explicitChatJobs);
       const tools = workflow?.length ? [...new Set([...workflow, ...(reviewModule?.modelTools ?? [])])] : workflow;
-      return dispatchPolicy.enabled && tools?.length ? [...new Set([...tools, "plugin_dispatch", "plugin_dispatch_decisions", "plugin_dispatch_plan_history", "plugin_dispatch_recovery", "plugin_worker_tasks"])] : tools;
+      return dispatchPolicy.enabled && tools?.length ? [...new Set([...tools, "plugin_dispatch", "plugin_dispatch_decisions", "plugin_dispatch_plan_history", "plugin_dispatch_progress", "plugin_dispatch_recovery", "plugin_worker_tasks"])] : tools;
     })(),
     recallStep: key => workingMemory.recallWorking(key, harness.sessions.get(key)?.current?.text ?? ""),
     captureStep: async (key, step) => {
@@ -608,6 +609,7 @@ async function main(argv: string[]): Promise<void> {
       ? !!subagents.resultExecution(input) : !!dispatchRuntime?.hostEventAllowed(input)),
     nativeSubagentExecution: input => subagents.resultExecution(input),
     pendingNativeSubagent: (key, taskId) => subagents.pending(key, taskId),
+    nativeSubagentActivity: (key, taskId) => subagents.activity(key, taskId),
     // Reserve this namespace even with dispatch disabled: stale opaque turns
     // must be reconciled through the ledger, not replayed by Harness startup.
     externallyRecoveredSession: key => key.startsWith("dispatch:"),
@@ -622,7 +624,7 @@ async function main(argv: string[]): Promise<void> {
       selectedTools: (() => {
         const workflow = workflowTools(config.tools, config.memory.enabled, false, config.taskLifecycle?.explicitChatJobs);
         const tools = workflow?.length ? [...new Set([...workflow, ...(reviewModule?.modelTools ?? [])])] : workflow;
-        return dispatchPolicy.enabled && tools?.length ? [...new Set([...tools, "plugin_dispatch", "plugin_dispatch_decisions", "plugin_dispatch_plan_history", "plugin_dispatch_recovery", "plugin_worker_tasks"])] : tools;
+        return dispatchPolicy.enabled && tools?.length ? [...new Set([...tools, "plugin_dispatch", "plugin_dispatch_decisions", "plugin_dispatch_plan_history", "plugin_dispatch_progress", "plugin_dispatch_recovery", "plugin_worker_tasks"])] : tools;
       })(),
       registeredTools: composeToolCatalog(plugins.tools, initialReloadableTools, reloadableTools?.tools ?? new Map()).map(tool => tool.name),
       dispatcherEnabled: dispatchPolicy.enabled, dispatcherReady: dispatcher?.ready === true,
@@ -926,7 +928,7 @@ async function main(argv: string[]): Promise<void> {
     admit: (id: string, request: import("./context-maintenance.js").MaintenanceRequest, version: number) => maintenance.admit(values["--maintenance-session"]!, id, request, version),
     cancel: (id: string, version: number) => maintenance.cancelAdmission(values["--maintenance-session"]!, id, version),
     maintain: () => harness.maintainIdle(values["--maintenance-session"]!),
-  }), path.resolve(values["--maintenance-directory"]))] : []), ...(values["--observe-directory"] ? [sessionObserverPlugin(Object.freeze({ observeSession: (key: string) => harness.observeSession(key) }), path.resolve(values["--observe-directory"]), values["--observe-session"]!)] : []), validatorPlugin, memoryOrchestrationPlugin(plugins.memoryOrchestration, settings, harness, config.memory.enabled), completionStrategyPlugin(completion, settings, harness), contextStrategyPlugin(strategies, settings, harness, maintenance), compactionStrategyPlugin(selectedCompaction, settings, harness, maintenance), nightlyStrategyPlugin(nightly, settings, improvement), reportPlugin, dispatcherPlugin(() => dispatcher), dispatchDecisionsPlugin(() => dispatcher), dispatchPlanHistoryPlugin(() => dispatcher), dispatchSwarmPlugin(() => dispatcher), dispatchRecoveryPlugin(() => dispatcher, key => runtime.retainedSessionHistory?.(key) ?? Promise.resolve(undefined)), ...(dispatchPolicy.enabled ? [executionControlPlugin(() => dispatcher, path.join(config.home, "operator-control"), key => harness.resetSession(key), (key, digest, paused) => harness.freezeLoopForMigration(key, digest, paused), scheduler,
+  }), path.resolve(values["--maintenance-directory"]))] : []), ...(values["--observe-directory"] ? [sessionObserverPlugin(Object.freeze({ observeSession: (key: string) => harness.observeSession(key) }), path.resolve(values["--observe-directory"]), values["--observe-session"]!)] : []), validatorPlugin, memoryOrchestrationPlugin(plugins.memoryOrchestration, settings, harness, config.memory.enabled), completionStrategyPlugin(completion, settings, harness), contextStrategyPlugin(strategies, settings, harness, maintenance), compactionStrategyPlugin(selectedCompaction, settings, harness, maintenance), nightlyStrategyPlugin(nightly, settings, improvement), reportPlugin, dispatcherPlugin(() => dispatcher), dispatchDecisionsPlugin(() => dispatcher), dispatchPlanHistoryPlugin(() => dispatcher), dispatchProgressPlugin(() => dispatcher), dispatchSwarmPlugin(() => dispatcher), dispatchRecoveryPlugin(() => dispatcher, key => runtime.retainedSessionHistory?.(key) ?? Promise.resolve(undefined)), ...(dispatchPolicy.enabled ? [executionControlPlugin(() => dispatcher, path.join(config.home, "operator-control"), key => harness.resetSession(key), (key, digest, paused) => harness.freezeLoopForMigration(key, digest, paused), scheduler,
       (key, duplicate, keeper, revision, keeperRevision, requestId) => harness.retireScheduledDuplicate(key, duplicate, keeper, revision, keeperRevision, requestId),
       { runtime: order => harness.orderRuntime(order), control: (order, action, request, actor) => harness.operatorOrderControl(order, action, request, actor) })] : []), workerTasksPlugin(config.home, () => dispatcher, async (parent, requestId, input) => {
       if (!dispatcher || harness.paused) throw Error("Dispatcher unavailable or Harness paused");
@@ -1006,6 +1008,12 @@ async function main(argv: string[]): Promise<void> {
       if (event.type !== "result") {
         if (!task || task.parentStopped) return;
         if (event.type === "status" && !event.parent.startsWith("cron-followup:")) {
+          if (event.checkpointProgress) {
+            if (!executions.executionTaskAllowed(task)) return;
+            const progress = workspaceCheckpointDelivery(event, task, dispatchRuntime!.labelEvent(event, event.text));
+            if (progress) await harness.deliver(progress.to, progress.text, progress.meta);
+            return;
+          }
           const to = target;
           const presentation = dispatcherEventPresentation(event, task.status, to?.channel);
           if (!presentation) return; // Internal plans/routing/validator rounds are not chat replies.
