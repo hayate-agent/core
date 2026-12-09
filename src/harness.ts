@@ -2018,7 +2018,7 @@ export class Harness {
    * generation; same eligibility as a closure; never work). */
   private recoverUnclosedCompletion(s: SessionState, task: DurableTask): void {
     const ref = task.taskRef;
-    if (!ref || !this.opts.taskLifecycle?.enabled || task.evidenceReconciled === ref.generation) return;
+    if (task.backgroundStartAt !== undefined || !ref || !this.opts.taskLifecycle?.enabled || task.evidenceReconciled === ref.generation) return;
     if (/^(dispatch|subagent):/.test(s.key) || s.key.startsWith("cron:") || task.anchor?.replyTo?.channel === "api") return;
     const order = this.opts.executionStore?.coreTask(ref.id);
     if (!order || order.scheduled || order.operatorStatus !== "open" || order.generation !== ref.generation) return;
@@ -3933,10 +3933,11 @@ export class Harness {
   }
 
   private async assessRetainedTask(s: SessionState, task: DurableTask, betweenTurns: boolean, startup: boolean): Promise<void> {
-    const waitingProbe = (startup || this.startupWaitPending.has(task)) && task.recoveryEnrollment === "current" && task.state === "waiting" &&
-      !task.wait && !task.explicitBlocked && !task.termination;
+    // A scheduled first start belongs to the scheduler, not task recovery.
+    const waitingProbe = task.backgroundStartAt === undefined && (startup || this.startupWaitPending.has(task)) &&
+      task.recoveryEnrollment === "current" && task.state === "waiting" && !task.wait && !task.explicitBlocked && !task.termination;
     if (waitingProbe) this.startupWaitPending.add(task);
-    const eligible = () => !task.backgroundPaused && this.taskAllowed(task) && this.tasks(s).includes(task) && task.recoveryEnrollment !== "held-legacy" && !task.evidenceStalled &&
+    const eligible = () => task.backgroundStartAt === undefined && !task.backgroundPaused && this.taskAllowed(task) && this.tasks(s).includes(task) && task.recoveryEnrollment !== "held-legacy" && !task.evidenceStalled &&
       (task.state === "active" || waitingProbe && task.state === "waiting") && !task.recoveryAdmission && !task.termination &&
       !!task.id && !!task.original.trim() && task.original.length <= 8000 &&
       (!task.anchor || task.anchor.task === task.original) &&

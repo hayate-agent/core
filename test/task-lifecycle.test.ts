@@ -490,11 +490,21 @@ test("conversation schedules one CI follow-up, and only the due tick executes it
     assert.equal(h.orderRuntime(id), "geplant");
   } finally { release(); }
   await h.drained();
-  const restored = new Harness({ runtime, executionStore: store, now: () => now, taskLifecycle: { enabled: true, explicitChatJobs: true } });
+  const recovered: string[] = [];
+  const restored = new Harness({ runtime, executionStore: store, now: () => now, taskLifecycle: { enabled: true, explicitChatJobs: true },
+    completionCheck: async input => {
+      recovered.push(input.text);
+      return { state: "completed" };
+    } });
   restored.addChannel(new MemoryChannel()); restored.onStateChange = async () => {}; t.after(() => restored.stop(0));
   restored.restoreSessions(h.snapshotSessions());
-  assert.equal(restored.orderRuntime(id!), "geplant");
   now = 1_809_999;
+  await restored.recoverTasks();
+  restored.releaseRestored();
+  await restored.drained();
+  assert.deepEqual(recovered, [], "scheduled jobs must not be assessed at startup before the scheduler admits them");
+  assert.equal(restored.orderRuntime(id!), "geplant");
+  assert.equal(restored.snapshotSessions().find(snapshot => snapshot.key === key)?.tasks?.find(task => task.original === args.task)?.state, "waiting");
   await restored.tick(); await restored.drained();
   assert.equal(seen.length, 1);
   now++;
