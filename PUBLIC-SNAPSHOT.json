@@ -1,5 +1,5 @@
 {
-  "contentDigest": "4c9c0f3320d4ac2f158cdf50221c37627ab3bba3580555506a3b1e6bfa364f42",
+  "contentDigest": "88d0c2f89feb7c987c57fee81966b1ecbce7ce8c792457c2f1ab4be88c8eed92",
   "files": [
     {
       "mode": "100644",
@@ -294,7 +294,7 @@
     {
       "mode": "100644",
       "path": "docs/mcp.md",
-      "sha256": "1f9918b231f2b35d6a13f1d9451a5f2e8d4adc439c4d3600834e848c82bcf9cd"
+      "sha256": "9dcbab3045d0f6fba6bb3158cfb3f814b4225691e8848c3769b7f736d78e09a7"
     },
     {
       "mode": "100644",
@@ -554,7 +554,7 @@
     {
       "mode": "100644",
       "path": "plugins.lock.json",
-      "sha256": "176f6d7b12a35158b40fc585cc146c3a7d4466ff4125ebc541d94490f961a27b"
+      "sha256": "a09fb5b113d021898f8c2c9bb589282699c11a1d8582050212c0968a97b9bc02"
     },
     {
       "mode": "100644",
@@ -1114,22 +1114,22 @@
     {
       "mode": "100644",
       "path": "src/locales/de.json",
-      "sha256": "86e6c0c18b11deadecec2711ba7354a7721877459811cba54386520590f5baf6"
+      "sha256": "80587e5badd2dc2f5e92fb49a805f11cacc81b3b9040d39cbb2c90c6f4beeeda"
     },
     {
       "mode": "100644",
       "path": "src/locales/en.json",
-      "sha256": "213ee1d1b84e9802b33c2ed8141c980b289ad572dde8498d03eed0a6bd5e0d57"
+      "sha256": "f13d228967e899b345891e6259293d000e15266e4ab2e443a79ece8232bf99b9"
     },
     {
       "mode": "100644",
       "path": "src/locales/es.json",
-      "sha256": "532e3b96f7f742b11eec8bbc432e8c97667db1685dfee9e00812560e0d2c7739"
+      "sha256": "0113dc52f6ba292ad5dfdf6e398f1a475e779cd463a02761722bf8d9293b4b68"
     },
     {
       "mode": "100644",
       "path": "src/locales/ru.json",
-      "sha256": "f5d05f313917d998d300fd783053b6be03b54aac63653acafc4d3696d4e2d687"
+      "sha256": "d70e1ab817f3d7295e8f8ce92ce154c0b33e44f7b8d51bcced14c7d88dd35e31"
     },
     {
       "mode": "100644",
@@ -1139,7 +1139,7 @@
     {
       "mode": "100644",
       "path": "src/mcp-management.ts",
-      "sha256": "a5bb2bef241442d5e3d54c0d015e37910f1993ea34bd5f5a2bb07fa137eb5318"
+      "sha256": "8786fdad289fd289a0184138f094839c33d01baacb08c8983ac0fa9fd219791e"
     },
     {
       "mode": "100644",
@@ -3439,7 +3439,7 @@
     {
       "mode": "100644",
       "path": "test/mcp-management.test.ts",
-      "sha256": "2bdc0075c9e7753e6b1e6e9194145c22525060548bd49f9d9efbaf8afe28591c"
+      "sha256": "4a4547e00de309431edaa29aa2b51c51ead4b2fee2d501a10129dc02d507e80c"
     },
     {
       "mode": "100644",
@@ -5518,7 +5518,7 @@
     }
   ],
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
-  "pluginSHA": "432627bfbac4eccf84857810e8fe485adae213a5",
+  "pluginSHA": "4ac296b957ad5207319cb65a6538fa2947f5a448",
   "schema": 1,
-  "sourceSHA": "0bf0f9a1158c9275a24c0d2174d1730fc01e4df5"
+  "sourceSHA": "72fc5357ce9b57451bcf74b2b6245a992791d86d"
 }

@@ -221,7 +221,7 @@ export class McpManagement {
     })().catch(() => { clearTimeout(timeout); flow.state = flow.controller.signal.aborted ? "cancelled" : "failed"; notify(message(locale, "mcp.authFailedShort", { name, state: message(locale, flow.state === "cancelled" ? "mcp.cancelled" : "mcp.failed") })); });
     return message(locale, "mcp.loginStarted", { name, id: flow.id });
   }
-  private async accountSetup(name: string, cwd: string): Promise<{ url: string }> {
+  private async accountSetup(name: string, cwd: string, allowTicket = false): Promise<{ url: string }> {
     const { config } = await this.entry(name, cwd);
     if (!('url' in config) || typeof config.url !== 'string') throw new McpUserError('mcp.accountUnavailable');
     const resource = new URL(config.url);
@@ -246,7 +246,31 @@ export class McpManagement {
       } finally { await reader.cancel(); }
       const metadata = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       if (metadata.hayate_account_setup_endpoint !== expected) throw Error();
-      return { url: expected };
+      if (!allowTicket || metadata.hayate_account_setup_ticket_supported !== true) return { url: expected };
+      // Match the exact configured issuer origin, not a server name or an untrusted discovery URL.
+      const bindings = JSON.parse(process.env.HAYATE_MCP_ACCOUNT_SETUP_KEYS ?? '{}');
+      if (!bindings || Object.getPrototypeOf(bindings) !== Object.prototype) throw Error();
+      const key = Object.hasOwn(bindings, resource.origin) ? bindings[resource.origin] : undefined;
+      if (key === undefined) return { url: expected };
+      if (typeof key !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(key)) throw Error();
+      const issued = await fetch(expected, {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
+        headers: { accept: 'application/json', authorization: `Bearer ${key}` },
+      });
+      if (issued.status !== 201 || !issued.body) { await issued.body?.cancel(); throw Error(); }
+      const ticketReader = issued.body.getReader(), ticketChunks: Uint8Array[] = [];
+      let ticketSize = 0;
+      try {
+        for (;;) {
+          const { done, value } = await ticketReader.read();
+          if (done) break;
+          if ((ticketSize += value.byteLength) > 1024) throw Error();
+          ticketChunks.push(value);
+        }
+      } finally { await ticketReader.cancel(); }
+      const { url } = JSON.parse(Buffer.concat(ticketChunks).toString('utf8'));
+      if (typeof url !== 'string' || !url.startsWith(expected + '?ticket=') || !/^[A-Za-z0-9_-]{43}$/.test(url.slice(expected.length + 8))) throw Error();
+      return { url };
     } catch { throw new McpUserError('mcp.accountUnavailable'); }
   }
   /** Structured operator-facing control plane; never sends OAuth material to a model. */
@@ -259,7 +283,7 @@ export class McpManagement {
     };
     return {
       list: async () => ({ servers: (await this.entries(cwd)).filter(e => 'url' in e.config && e.config.enabled !== false).map(e => ({ name: e.name })) }),
-      accountSetup: (server: string) => this.accountSetup(server, cwd),
+      accountSetup: (server: string) => this.accountSetup(server, cwd, true),
       start: async (owner: string, server: string) => {
         await this.beginLogin(server, op(owner));
         const flow = [...this.logins.values()].find(f => f.owner === `web:${owner}` && f.name === server && ['starting', 'waiting'].includes(f.state));
@@ -342,7 +366,15 @@ export class McpManagement {
     }
     if (action === "account") {
       if (rest) throw new McpUserError('mcp.accountUsage');
-      return message(locale, 'mcp.accountLink', await this.accountSetup(name, op.cwd));
+      const setup = await this.accountSetup(name, op.cwd, !!op.ui);
+      if (!op.ui) return message(locale, 'mcp.accountLink', setup);
+      // Account tickets are bearer credentials. Render only in the attached TUI;
+      // never return them as a command result or send them through notify().
+      await op.ui.custom(message(locale, 'mcp.accountDialog'), {
+        render: width => setup.url.match(new RegExp(`.{1,${Math.max(1, width)}}`, 'g')) ?? [],
+        handleInput: data => data === '\r' || data === '\n' ? { value: '' } : undefined,
+      });
+      return message(locale, 'mcp.accountDialogClosed');
     }
     if (action === "login") { if (rest) throw Error("Use /mcp login <name>"); return this.beginLogin(name, op); }
     if (action === "logout") {

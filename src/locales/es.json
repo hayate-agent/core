@@ -41,6 +41,8 @@
   "mcp.enableFirst": "Active este servidor MCP antes de iniciar sesión",
   "mcp.accountUnavailable": "Este servidor no ofrece una página de configuración de cuenta. Gestione las cuentas externas en su proveedor de identidad.",
   "mcp.accountUsage": "Use /mcp account <name> sin credenciales.",
+  "mcp.accountDialog": "Abra este enlace en el navegador. Pulse Intro para cerrar.",
+  "mcp.accountDialogClosed": "Se cerró la configuración de cuenta.",
   "mcp.accountLink": "Abra en el navegador la configuración de cuenta de la pasarela: {url}",
   "mcp.tooMany": "Demasiados inicios de sesión MCP activos",
   "mcp.shuttingDown": "La gestión MCP se está cerrando",
