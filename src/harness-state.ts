@@ -37,6 +37,12 @@ export interface Goal {
 export interface DurableTask {
   /** Agent-wide operator authority; this record is technical state only. */
   taskRef?: TaskRef;
+  /** Operator-held background job at a durable work boundary. */
+  backgroundPaused?: true;
+  /** One-shot start time; consumed in the same checkpoint that admits the first turn. */
+  backgroundStartAt?: number;
+  backgroundInitialDelayMs?: number;
+  backgroundSteering?: string;
   /** Host-only recovery enrollment. Missing on pre-boundary history; models cannot enroll it. */
   recoveryEnrollment?: "current" | "held-legacy";
   /** Original checkpoint retained when automatic execution is held. */
