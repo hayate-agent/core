@@ -11,7 +11,7 @@
     "continuation-plugin.ts": "e5485881f09b871912fa5574af6fe9c7b323abe01b03b8876cd235b436595a7d",
     "cron-report-plugin.ts": "528d1f1e91ba62871dad23bbdea8a9b61185964bd54ba37f14e858dc4762cd21",
     "cron-report-processing.ts": "c2dd4c396ffd53066ae26de5eac7158b4d0bcd0d8bb3a23c0d873c0af37814c2",
-    "cron-reports.ts": "259683d237e6322917e1f41df26a8221b7fbb20a85c505669bebc521e68f8b9f",
+    "cron-reports.ts": "e89fa911968b20e35d351ca6c2d217434f35dd07a46ea70f6f27bdc5ed811d59",
     "dispatcher-plugin.ts": "8dcafde10d1aa6676835b89571ef9dfaf51bdbb026cec81aa133b7e9c7be27c6",
     "execution-metadata.ts": "a19904571ba749a4821bcd47f4b9c4f496b067c553090a18cb36cc4bdd666cbc",
     "extension-manager-plugin.ts": "51ea7b167e2683b180f510a005305975afabb22819e02aa03aafbc434061200c",
@@ -58,6 +58,6 @@
     "wasm-tools-plugin.ts": "438c6ac8899e283e4268f51ef451275bf16a37b584db84ee8302a26200cc70de"
   },
   "repository": "https://git.vanillacore.net/harness/plugins",
-  "revision": "11baf9b4d924ec96dd58123cfc49f22fa8fbf599",
+  "revision": "0cc7af0d70440d4caf24f7ac810e8c730bc406d3",
   "schema": 1
 }
