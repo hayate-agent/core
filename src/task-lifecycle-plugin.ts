@@ -1,8 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
+import type { Inbound } from "./types.js";
 import type { Harness } from "./harness.js";
 import type { PluginModule } from "./plugins.js";
 import { renderTask, withSettledTodos, type TaskTodo } from "./task-lifecycle.js";
 import type { TaskLifecycleVerdict } from "./task-lifecycle-review.js";
+
+export function backgroundJobGuidance(input: Pick<Inbound, "source" | "operatorSurface" | "explicitBackgroundJob">): string {
+  if (input.source !== "channel" || input.operatorSurface !== true || input.explicitBackgroundJob) return "";
+  return "Background jobs are available via plugin_background_job. When the operator asks in ordinary chat for authorized work to run independently or once later, use this tool in the current turn; do not make the operator type a command. Do not schedule ordinary questions, feedback, or hashtag references. Confirm scheduling only after a successful tool receipt.";
+}
 
 /** Thin Core command/tool surface; it does not own state or schedule a judge loop. */
 export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, proposal: object, signal?: AbortSignal) => Promise<TaskLifecycleVerdict>,
@@ -11,6 +17,27 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
   return { apiVersion: 1, activate(api) {
     const store = harness.opts.executionStore;
     if (!store) throw Error("Task lifecycle store required");
+    if (harness.opts.taskLifecycle?.explicitChatJobs) api.registerTool({
+      name: "plugin_background_job",
+      description: "Create a durable one-time job for work authorized by the current operator conversation when it belongs in the background. Use this for requested delayed follow-ups (e.g. check CI in 30 minutes: delayMs 1800000) or independent background work (delayMs 0). Do not use for ordinary questions, feedback, or mere hashtag references. Use the same requestId for identical retries. Do not promise execution until you receive a receipt.",
+      parameters: { type: "object", additionalProperties: false, required: ["task", "delayMs", "requestId"], properties: {
+        task: { type: "string", minLength: 1, maxLength: 4000 },
+        delayMs: { type: "integer", minimum: 0, maximum: 2592000000 },
+        requestId: { type: "string", pattern: "^[a-zA-Z0-9_-]{1,100}$" },
+      } },
+      async execute(args, ctx) {
+        if (typeof args.task !== "string" || typeof args.delayMs !== "number" || typeof args.requestId !== "string" || ctx.signal?.aborted)
+          throw Error("Invalid or cancelled background-job request");
+        const input = harness.sessions.get(ctx.sessionKey)?.current;
+        if (!input || input.operatorSurface !== true || input.source !== "channel" || input.explicitBackgroundJob)
+          throw Error("A live authenticated conversation turn is required");
+        const allowed = await authorize(ctx.sessionKey, { action: "schedule-background-job", task: args.task, delayMs: args.delayMs }, ctx.signal);
+        ctx.signal?.throwIfAborted();
+        if (allowed !== true || harness.sessions.get(ctx.sessionKey)?.current !== input)
+          throw Error("The job was not authorized by the current operator request");
+        return JSON.stringify(await harness.scheduleConversationJob(ctx.sessionKey, args.task, args.delayMs, args.requestId));
+      },
+    });
     api.registerCommand({ name: "orders", admin: true,
       help: "Orders: /orders [all|show <id>|start <id>|stop <id>|done <id>|reopen <id>]. In a WebUI/workspace chat the list shows that chat's orders; /orders all and messengers show all. start continues a paused order (fresh independent check), stop ends its work but keeps it open. Operator completion overrides technical validation.",
       async run(args, ctx) {

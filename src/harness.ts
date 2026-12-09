@@ -73,7 +73,7 @@ export interface HarnessOptions {
   /** Trusted host snapshot; absent/failed evidence consumes repetition allowance. */
   progressEvidence?: (input: Inbound) => Promise<string | undefined>;
   executionStore?: import("./execution.js").ExecutionStore;
-  taskLifecycle?: { enabled: boolean; inactivityMs?: number; retiredSessions?: readonly string[] };
+  taskLifecycle?: { enabled: boolean; explicitChatJobs?: boolean; inactivityMs?: number; retiredSessions?: readonly string[] };
   /** Silence is only a suspicion. Defaults to ten minutes; injectable for tests. */
   mainTurnInactivityMs?: number;
   /** Extra silence after the diagnostic before a stalled main turn is aborted (default: same as inactivity; 0 disables). */
@@ -447,8 +447,8 @@ export class Harness {
   /** Channel ingress provenance: strip any adapter-supplied operator stamp, then stamp only inputs that
    * this adapter delivers for its own reply channel with its declared operator sender. */
   private channelIngress(channel: Channel, input: Inbound): Inbound {
-    const { operatorSurface: _forged, literal: _literal, ...clean } = input;
-    void _forged; void _literal;
+    const { operatorSurface: _forged, literal: _literal, explicitBackgroundJob: _job, ...clean } = input;
+    void _forged; void _literal; void _job;
     // A literal-input channel (external programmatic clients) is never an operator surface and
     // its text never runs as a command or budget phrase.
     if (channel.literalInput || this.channelLiteralFor(channel, clean)) return { ...clean, literal: true };
@@ -804,6 +804,7 @@ export class Harness {
     return true;
   }
   private operatorTaskInstructions(input: Inbound): string | undefined {
+    if (this.plainConversationInput(input)) return "This conversation turn is not itself a background job. Do not submit a worker or schedule a continuation for this turn. If the background-job tool is available, follow its guidance to admit separate authorized work. Do not promise unattended work without a successful admission receipt.";
     if (!this.opts.taskLifecycle?.enabled || !input.taskRef) return;
     const task = this.opts.executionStore?.coreTask(input.taskRef.id);
     if (!task) return;
@@ -1085,6 +1086,8 @@ export class Harness {
       this.opts.executionStore?.list(s.key).some(child => child.status === "ready" && this.mayDependOn(child, task.id, task)))) return "eingereiht";
     const { task } = this.orderSessionTask(orderId)!;
     if (task.state === "stopped") return "gestoppt";
+    if (task.backgroundPaused) return "pausiert";
+    if (task.backgroundStartAt !== undefined) return "geplant";
     if (task.state === "completed") return "fertig";
     if (task.state === "waiting") return task.wait ? "wartet" : "angehalten (Wartebedingung fehlt) – /orders start";
     if (task.recoveryEnrollment === "held-legacy") return "angehalten (Altbestand) – /orders start";
@@ -1113,6 +1116,46 @@ export class Harness {
    * Stop ends its work (queued continuations, running turn, children); the order stays open and
    * visible and can be started again. Idempotent per request id. */
   private readonly orderControlChain = new Map<string, Promise<unknown>>();
+  /** Pause preserves a durable idle/checkpoint boundary. Never call stop to simulate pause. */
+  backgroundJobQuestions(key: string, id: string, generation: number) {
+    return this.opts.executionStore?.list(key).filter(execution => execution.dependency?.taskRef?.id === id &&
+      execution.dependency.taskRef.generation === generation && execution.status === "paused" && execution.question &&
+      !execution.question.swarm && execution.question.answer === undefined && !execution.parentStopped) ?? [];
+  }
+
+  /** Update a saved job at a checkpoint; never inject instructions into another live job. */
+  async steerBackgroundJob(input: Inbound, orderId: string, text: string): Promise<string> {
+    const found = this.orderCarriers(orderId).find(c => c.s.key === input.sessionKey);
+    const store = this.opts.executionStore;
+    if (!this.isAcceptingChannelInput(input) || !found || !store?.coreTask(orderId)?.backgroundJob || !this.onStateChange ||
+        !this.taskAllowed(found.task) || !input.id || !text.trim() || text.length > 4000) throw Error("No eligible job or invalid steering instruction");
+    const { s, task } = found;
+    if (s.running || s.queue.some(i => i.taskId === task.id) || this.recoveringTasks.has(task) || this.hasPendingDependency(s.key, task.id) ||
+        !["waiting", "blocked"].includes(task.state)) throw Error("Wait for a job checkpoint before steering, or answer its open worker question");
+    await store.clarifyTaskFromSteering(task.taskRef!, input.id, text, input.operatorSeq);
+    task.backgroundSteering = text;
+    if (task.backgroundStartAt === undefined) {
+      task.next = `Apply the latest operator instruction for this job: ${text}`;
+      if (task.wait) task.wait.nextAt = this.now();
+    }
+    await this.onStateChange();
+    return `Steering saved: ${orderId}`;
+  }
+
+  async pauseBackgroundJob(orderId: string): Promise<string> {
+    const found = this.orderSessionTask(orderId);
+    if (!found || !this.onStateChange || !this.opts.executionStore?.coreTask(orderId)?.backgroundJob || !this.taskAllowed(found.task))
+      throw Error("No active background job");
+    const { s, task } = found;
+    if (task.backgroundPaused) return `Paused: ${orderId}`;
+    if (s.running || s.queue.some(input => input.taskId === task.id) || this.recoveringTasks.has(task) ||
+        this.hasPendingDependency(s.key, task.id) || task.state === "completed" || task.state === "stopped")
+      return "Cannot pause until this job reaches an idle checkpoint; no work was cancelled.";
+    task.backgroundPaused = true;
+    try { await this.onStateChange(); }
+    catch (error) { delete task.backgroundPaused; throw error; }
+    return `Paused: ${orderId}`;
+  }
   async operatorOrderControl(orderId: string, action: "start" | "stop", request: string, actor: string): Promise<string> {
     // One control operation per order at a time: a start never observes a half-finished stop.
     const prior = this.orderControlChain.get(orderId) ?? Promise.resolve();
@@ -1190,6 +1233,16 @@ export class Harness {
     if (this.stopping || this.updateFenced || this.stoppingHostParents.has(s.key) || s.stopPending || s.resetPending) throw Error("Conversation is stopping or resetting; retry later");
     if (carriers.some(c => this.hasPendingDependency(c.s.key, c.task.id))) throw Error("Workers of this order are still active; they report back by themselves");
     const before = structuredClone(task);
+    if (task.backgroundStartAt !== undefined || task.backgroundPaused && task.state !== "stopped") {
+      delete task.backgroundPaused;
+      if (task.backgroundStartAt !== undefined) task.state = "waiting";
+      task.operatorControl = [...(task.operatorControl ?? []), receipt].slice(-16);
+      try { await this.onStateChange(); }
+      catch (error) { task.state = before.state; task.backgroundPaused = before.backgroundPaused; task.operatorControl = before.operatorControl; throw error; }
+      if (!s.running && !this.paused) void this.tick().catch(error => this.log(`job resume deferred: ${String(error)}`));
+      return `Resumed: ${orderId}`;
+    }
+    delete task.backgroundPaused;
     task.recoveryEnrollment = "current"; task.state = "active"; task.explicitBlocked = false;
     task.termination = undefined; task.closureOnly = undefined;
     task.evidenceStalled = undefined; task.evidenceAsked = undefined; task.evidenceQuestion = undefined; task.evidenceStalledSeq = undefined; task.evidenceMissing = undefined; task.silentTurns = undefined;
@@ -1535,7 +1588,7 @@ export class Harness {
     if (this.recoverEvidenceClosures(s)) return false; // reconcile ALL first, schedule on the next pass
     // Closure-only reassessment owners never run work, whichever path proposed an admission.
     for (const task of this.tasks(s)) if (task.closureOnly && task.recoveryAdmission) this.withdrawForRecheck(s, task);
-    const candidates = this.tasks(s).filter(task => this.taskAllowed(task) && task.recoveryEnrollment !== "held-legacy" && task.state === "active" && !task.closureOnly && task.recoveryAdmission && task.next?.trim() &&
+    const candidates = this.tasks(s).filter(task => !task.backgroundPaused && this.taskAllowed(task) && task.recoveryEnrollment !== "held-legacy" && task.state === "active" && !task.closureOnly && task.recoveryAdmission && task.next?.trim() &&
       !this.supersededByNewerTopic(s, task) && !this.hasPendingDependency(s.key, task.id) &&
       Number.isSafeInteger(task.depth) && task.depth >= 0 && (repetitions(task) < 20 || task.recoveryAdmission?.repetitionReviewed) &&
       (task.expiresAt === undefined || (Number.isSafeInteger(task.expiresAt) && task.expiresAt > this.now())));
@@ -1968,7 +2021,7 @@ export class Harness {
    * generation; same eligibility as a closure; never work). */
   private recoverUnclosedCompletion(s: SessionState, task: DurableTask): void {
     const ref = task.taskRef;
-    if (!ref || !this.opts.taskLifecycle?.enabled || task.evidenceReconciled === ref.generation) return;
+    if (task.backgroundStartAt !== undefined || !ref || !this.opts.taskLifecycle?.enabled || task.evidenceReconciled === ref.generation) return;
     if (/^(dispatch|subagent):/.test(s.key) || s.key.startsWith("cron:") || task.anchor?.replyTo?.channel === "api") return;
     const order = this.opts.executionStore?.coreTask(ref.id);
     if (!order || order.scheduled || order.operatorStatus !== "open" || order.generation !== ref.generation) return;
@@ -2003,7 +2056,7 @@ export class Harness {
    * semantic block. Retain read-only assessment ownership with backoff; neither
    * a prior assessment nor a counter can consume the original mandate. */
   private recoverOwnerlessWait(s: SessionState, task: DurableTask): void {
-    if (task.state !== "waiting" || task.wait || task.explicitBlocked || task.termination ||
+    if (task.state !== "waiting" || task.wait || task.backgroundStartAt !== undefined || task.explicitBlocked || task.termination ||
         task.recoveryAdmission || task.recoveryRetry || task.recoveryEnrollment !== "current" ||
         !task.taskRef || !this.opts.taskLifecycle?.enabled || !this.opts.executionStore?.taskIsOpen(task.taskRef) ||
         /^(dispatch|subagent):/.test(s.key) || s.key.startsWith("cron:") ||
@@ -2190,6 +2243,10 @@ export class Harness {
         throw new ToolGuardError('authority_revoked', 'Existing explicit/refusal hold requires reconciliation, not productive continuation');
     }
     if (!input || !this.sessions.get(key)?.prompting) throw Error("Continuation requires an active working turn");
+    if (this.plainConversationInput(input)) {
+      if (plan.state === "continue" || plan.wait) throw Error("Chat turns do not run in the background. Use an explicitly started /jobs run job for durable continuation.");
+      return;
+    }
     if (!["continue", "waiting", "blocked", "completed"].includes(plan.state) || (plan.state === "continue" && (!plan.next?.trim() || plan.next.length > 4000))) throw Error("Invalid continuation plan");
     if (plan.replyKind !== undefined && !["routine", "substantive"].includes(plan.replyKind)) throw Error("Invalid continuation reply kind");
     if (plan.wait && (input.source === "api" || key === "improvement:nightly" || !this.onStateChange || plan.state !== "waiting" || !plan.next?.trim() || plan.next.length > 4000 ||
@@ -2759,6 +2816,58 @@ export class Harness {
     catch { this.log("memory recall unavailable"); return ""; }
   }
 
+  private plainConversationInput(input: Inbound): boolean {
+    return this.opts.taskLifecycle?.explicitChatJobs === true &&
+      (input.source === "channel" || input.source === "api") && !input.explicitBackgroundJob &&
+      !input.taskRef && !input.continuationDepth && !input.waitCheck && !input.waitRecheck;
+  }
+
+  /** Admit a job from an authenticated conversation turn, never from retrieved text,
+   * a worker event, or an already-running job. The model supplies the scoped subtask;
+   * the host owns identity, conversation, due time, persistence, and delivery. */
+  async scheduleConversationJob(key: string, text: string, delayMs: number, request: string): Promise<{ id: string; startAt: number }> {
+    const s = this.sessions.get(key), input = s?.current, store = this.opts.executionStore;
+    if (!this.opts.taskLifecycle?.enabled || !input || input.source !== "channel" || input.operatorSurface !== true || input.explicitBackgroundJob ||
+        !this.plainConversationInput(input) || !store || !this.onStateChange || this.updateFenced || this.halting || this.stopping)
+      throw Error("A live authenticated conversation turn is required");
+    if (!text.trim() || text.length > 4000 || !Number.isSafeInteger(delayMs) || delayMs < 0 || delayMs > 30 * 86400000 ||
+        !/^[a-zA-Z0-9_-]{1,100}$/.test(request) || !input.id) throw Error("Invalid background-job request");
+    const id = `background:${createHash("sha256").update(JSON.stringify([key, input.id, request])).digest("hex")}`;
+    const prior = this.tasks(s).find(t => t.id === id);
+    if (prior) {
+      if (prior.original !== text || prior.backgroundInitialDelayMs !== delayMs) throw Error("Request ID conflict");
+      await this.onStateChange();
+      return { id: prior.taskRef!.id, startAt: prior.anchor!.receivedAt + delayMs };
+    }
+    const now = this.now(), startAt = now + delayMs;
+    const ref = await store.enrollTask(key, id, text, id, "operator", store.reserveSourceSeq(), true);
+    if (s.current !== input || s.resetPending || s.stopPending || this.updateFenced || this.stopping) throw Error("The authorizing turn ended during admission");
+    const existing = this.tasks(s).find(t => t.id === id);
+    if (existing) {
+      if (existing.backgroundInitialDelayMs !== delayMs || existing.original !== text) throw Error("Request ID conflict");
+      await this.onStateChange();
+      return { id: ref.id, startAt: existing.anchor!.receivedAt + delayMs };
+    }
+    const anchor = { ...structuredClone(input.completionAnchor), id, task: text, receivedAt: now,
+      replyTo: structuredClone(input.replyTo ?? s.replyTo), language: input.language, languageContext: "background" as const };
+    s.tasks = this.tasks(s);
+    s.tasks.push({ id, taskRef: ref, original: text, state: "waiting", depth: 0, recoveryEnrollment: "current", anchor,
+      backgroundStartAt: startAt, backgroundInitialDelayMs: delayMs });
+    await this.onStateChange();
+    return { id: ref.id, startAt };
+  }
+
+  /** Only the authenticated command handler may call this, after consuming /jobs run. */
+  async enqueueBackgroundJob(input: Inbound, text: string): Promise<void> {
+    if (!this.opts.taskLifecycle?.enabled || !this.onStateChange || !this.isAcceptingChannelInput(input))
+      throw Error("Durable authenticated background-job ingress required");
+    const job: Inbound = { sessionKey: input.sessionKey, source: "channel", id: input.id ?? randomUUID(),
+      text, sender: input.sender, replyTo: input.replyTo, operatorSeq: input.operatorSeq,
+      language: input.language, explicitBackgroundJob: true };
+    await this.prepareTopic(job, undefined, true);
+    this.enqueue(job);
+  }
+
   // Task metadata needs a nonempty scope, but this is not operator-authored text.
   // Keep the actual inbound text unchanged for the model and conversation history.
   private taskOriginal(input: Inbound): string {
@@ -2863,6 +2972,8 @@ export class Harness {
     // Same for a literal-input channel (external clients): each request is its own turn with its
     // own result and its own cancel target, never steered into or interrupting another.
     const separateApiTurn = input.source === "api" || s.current?.source === "api" || !!input.literal || !!s.current?.literal ||
+      !!input.explicitBackgroundJob || !!s.current?.explicitBackgroundJob ||
+      (this.plainConversationInput(input) && !!s.current?.taskRef) ||
       (!!input.attachments?.length && input.deliveryMode !== "followUp" && input.deliveryMode !== "steer") || (!!s.current?.attachments?.length && input.deliveryMode === undefined);
     if (s.running && !input.recurringSource && !separateApiTurn && !this.maintenanceForeground.has(input) && (yieldToOperator || (input.source !== "host" && s.current?.source !== "host"))) {
       const mode = input.deliveryMode ?? this.busyMode;
@@ -2924,8 +3035,8 @@ export class Harness {
           // Persist steering before delivery: settlement and stop can race the
           // asynchronous ledger write. Existing open orders receive a clarification;
           // without a running order, retain the input as its own mandate.
-          if (input.source === "channel") {
-            this.rememberCompletion(s, "user", input.text);
+          if (input.source === "channel") this.rememberCompletion(s, "user", input.text);
+          if (input.source === "channel" && !this.plainConversationInput(input)) {
             const runningTask = this.tasks(s).find(task => task.id === turn.taskId);
             const runningRef = runningTask?.taskRef;
             if (this.opts.taskLifecycle?.enabled && runningRef && this.opts.executionStore!.taskIsOpen(runningRef)) {
@@ -3830,10 +3941,11 @@ export class Harness {
   }
 
   private async assessRetainedTask(s: SessionState, task: DurableTask, betweenTurns: boolean, startup: boolean): Promise<void> {
-    const waitingProbe = (startup || this.startupWaitPending.has(task)) && task.recoveryEnrollment === "current" && task.state === "waiting" &&
-      !task.wait && !task.explicitBlocked && !task.termination;
+    // A scheduled first start belongs to the scheduler, not task recovery.
+    const waitingProbe = task.backgroundStartAt === undefined && (startup || this.startupWaitPending.has(task)) &&
+      task.recoveryEnrollment === "current" && task.state === "waiting" && !task.wait && !task.explicitBlocked && !task.termination;
     if (waitingProbe) this.startupWaitPending.add(task);
-    const eligible = () => this.taskAllowed(task) && this.tasks(s).includes(task) && task.recoveryEnrollment !== "held-legacy" && !task.evidenceStalled &&
+    const eligible = () => task.backgroundStartAt === undefined && !task.backgroundPaused && this.taskAllowed(task) && this.tasks(s).includes(task) && task.recoveryEnrollment !== "held-legacy" && !task.evidenceStalled &&
       (task.state === "active" || waitingProbe && task.state === "waiting") && !task.recoveryAdmission && !task.termination &&
       !!task.id && !!task.original.trim() && task.original.length <= 8000 &&
       (!task.anchor || task.anchor.task === task.original) &&
@@ -4348,7 +4460,7 @@ export class Harness {
           !this.opts.executionStore?.turn(input.executionTurnId ?? "", s.key)?.settlement &&
           !!this.opts.executionStore?.list(s.key).some(child => child.dependency?.taskId === input.taskId && child.status === "running");
         const ready = (input: Inbound) => !this.cancellationFences.has(input) && !workerOwnsInput(input) && (!input.topicPending || this.interruptedTopicInputs.has(input) || (!input.topicPending.inFlight && input.topicPending.nextAt <= this.now()));
-        let foregroundIndex = s.queue.findIndex(input => ready(input) && (input.source === "channel" || input.source === "api"));
+        let foregroundIndex = s.queue.findIndex(input => ready(input) && !input.explicitBackgroundJob && (input.source === "channel" || input.source === "api"));
         if (foregroundIndex < 0) foregroundIndex = s.queue.findIndex(ready);
         if (foregroundIndex > 0) s.queue.unshift(s.queue.splice(foregroundIndex, 1)[0]!);
         const input = s.queue[0]!;
@@ -4576,7 +4688,8 @@ export class Harness {
         // Only a positively classified full continuation can join an existing
         // order. Restored/uncertain classifications conservatively start fresh.
         const selectedTopic = this.topicContinuations.get(input);
-        if (selectedTopic && input.source === "channel" && input.operatorSurface && !input.taskId &&
+        const conversationOnly = this.plainConversationInput(input);
+        if (!conversationOnly && selectedTopic && input.source === "channel" && input.operatorSurface && !input.taskId &&
             !input.text.trimStart().startsWith("/") && this.opts.taskLifecycle?.enabled) {
           const matches = this.tasks(s).filter(task => task.id === selectedTopic && task.taskRef &&
             task.state !== "stopped" && (task.expiresAt === undefined || task.expiresAt > this.now()) &&
@@ -4594,10 +4707,10 @@ export class Harness {
             }
           }
         }
-        const freshHostWork = ["api", "cron", "loop", "heartbeat", "goal"].includes(input.source) &&
+        const freshHostWork = !conversationOnly && ["api", "cron", "loop", "heartbeat", "goal"].includes(input.source) &&
           !input.taskId && !input.waitCheck && !input.waitRecheck && input.continuationDepth === undefined &&
           !/^(dispatch|subagent):/.test(s.key) && !this.opts.externallyRecoveredSession?.(s.key);
-        if ((input.source === "channel" && !(input.continuationDepth ?? 0)) || freshHostWork) {
+        if ((!conversationOnly && input.source === "channel" && !(input.continuationDepth ?? 0)) || freshHostWork) {
           // Independent occurrences own fresh mandates. Recurring wake-ups
           // with unfinished source-owned work were coalesced above; never
           // inherit session.task or a prior occurrence's completion/expiry.
@@ -4620,16 +4733,16 @@ export class Harness {
             s.task ??= assigned;
           } else s.task = assigned;
         }
-        if (this.opts.taskLifecycle?.enabled && !/^(dispatch|subagent):/.test(s.key)) {
+        if (!conversationOnly && this.opts.taskLifecycle?.enabled && !/^(dispatch|subagent):/.test(s.key)) {
           const task = this.tasks(s).find(t => t.id === input.taskId);
           if (task) {
             if (!task.taskRef) {
               try {
                 task.taskRef = await this.opts.executionStore!.enrollTask(s.key, task.id, task.original,
-                  task.anchor?.id ?? task.id, (input.source === "channel" || input.source === "api") &&
+                  task.anchor?.id ?? task.id, input.explicitBackgroundJob || (input.source === "channel" || input.source === "api") &&
                     (!this.restoredTaskInputs.has(input) || Number.isSafeInteger(input.operatorSeq) ||
                       input.source === "channel" && !!input.attachments?.length && !input.text.trim())
-                    ? "operator" : freshHostWork ? "schedule" : "legacy", input.operatorSeq);
+                    ? "operator" : freshHostWork ? "schedule" : "legacy", input.operatorSeq, input.explicitBackgroundJob);
               } catch (err) {
                 // Retain accepted input instead of rejecting the detached pump.
                 s.current = undefined;
@@ -5660,7 +5773,7 @@ export class Harness {
     input.completionContext = { ...await this.completionEvidence(s, input, reply), tools: progressTools };
     const checkpoint = input.continuation;
     if (checkpoint) this.rememberCompletion(s, "assistant", `Proposed continuation (not admission): ${JSON.stringify(checkpoint)}`);
-    const assessmentEligible = () => (!input.taskId || this.taskAllowed(this.tasks(s).find(t => t.id === input.taskId), input)) &&
+    const assessmentEligible = () => !this.plainConversationInput(input) && (!input.taskId || this.taskAllowed(this.tasks(s).find(t => t.id === input.taskId), input)) &&
       !(input.source === 'host' && this.tasks(s).some(t => t.id === input.taskId && (t.explicitBlocked || (t.refusal?.count ?? 0) >= 2))) && input.continuation === checkpoint &&
       (input.continuationExpiresAt === undefined || (Number.isSafeInteger(input.continuationExpiresAt) && input.continuationExpiresAt > this.now()));
     // Preserve proposed next for diagnosis, but never execute without admission.
@@ -6077,7 +6190,20 @@ export class Harness {
       if (recovered) { void this.pump(s); continue; }
       if (this.rearmLostOperatorInput(s)) { void this.pump(s); continue; }
       for (const task of this.tasks(s)) {
-      if (task.recoveryEnrollment === "held-legacy" || !this.taskAllowed(task)) continue;
+      if (task.backgroundPaused || task.recoveryEnrollment === "held-legacy" || !this.taskAllowed(task)) continue;
+      if (task.backgroundStartAt !== undefined && task.state === "waiting") {
+        if (at < task.backgroundStartAt) continue;
+        // Queue admission and consumption of the timer use the same persistent inbox save.
+        task.backgroundStartAt = undefined;
+        task.state = "active";
+        const start: Inbound = { id: `${task.id}:start`, sessionKey: s.key, source: "channel", explicitBackgroundJob: true,
+          taskId: task.id, taskRef: task.taskRef, completionAnchor: task.anchor, replyTo: task.anchor?.replyTo,
+          text: task.backgroundSteering ? `${task.original}\n\nLatest operator instruction for this job: ${task.backgroundSteering}` : task.original,
+          outputTags: task.anchor?.outputTags, language: task.anchor?.language };
+        this.labeledInputs.add(start);
+        this.enqueue(start);
+        break;
+      }
       this.recoverCounterStop(s, task);
       if (repetitions(task) >= 20 && task.recoveryAdmission && !task.recoveryAdmission.repetitionReviewed) {
         this.withdrawForRecheck(s, task); s.unsaved = true;

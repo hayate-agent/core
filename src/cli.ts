@@ -96,7 +96,7 @@ import { operatorRulesPlugin } from "./operator-rules-plugin.js";
 import { SudoSessions, SudoStore, sudoSecretAccess } from "./sudo.js";
 import { ConfigOverlays, configOverlayPlugin, hostConfig } from "./config-overlays.js";
 import { Components } from "./components.js";
-import { taskLifecyclePlugin } from "./task-lifecycle-plugin.js";
+import { backgroundJobGuidance, taskLifecyclePlugin } from "./task-lifecycle-plugin.js";
 import { taskLifecycleAuthorizer, taskEvidenceCloseAuthorizer } from "./task-lifecycle-review.js";
 import { taskPriorityPlugin } from "./task-priority-plugin.js";
 import { operatorPriorityIntent } from "./priority-intent.js";
@@ -453,7 +453,7 @@ async function main(argv: string[]): Promise<void> {
     projectToolResults: (messages, policy) => (strategies.current ?? disabledContextStrategies).project(messages, policy),
     modelDefaults: () => ({ revision: settings.revision, model: effectiveModels().model, thinking: effectiveModels().thinking }),
     tools: (() => {
-      const workflow = workflowTools(config.tools, config.memory.enabled, false);
+      const workflow = workflowTools(config.tools, config.memory.enabled, false, config.taskLifecycle?.explicitChatJobs);
       const tools = workflow?.length ? [...new Set([...workflow, ...(reviewModule?.modelTools ?? [])])] : workflow;
       return dispatchPolicy.enabled && tools?.length ? [...new Set([...tools, "plugin_dispatch", "plugin_dispatch_decisions", "plugin_dispatch_plan_history", "plugin_dispatch_progress", "plugin_dispatch_recovery", "plugin_worker_tasks"])] : tools;
     })(),
@@ -577,7 +577,7 @@ async function main(argv: string[]): Promise<void> {
     sessionEnabled,
     progressEvidence: input => workingTreeEvidence(cwdFor(input.sessionKey)),
     executionStore: executions,
-    taskLifecycle: { enabled: true, inactivityMs: config.taskLifecycle?.inactivityMs, retiredSessions: config.taskLifecycle?.retiredSessions },
+    taskLifecycle: { enabled: true, explicitChatJobs: config.taskLifecycle?.explicitChatJobs, inactivityMs: config.taskLifecycle?.inactivityMs, retiredSessions: config.taskLifecycle?.retiredSessions },
     contextMaintenance: maintenance,
     // Agent overrides of operator rules: durable notices, acknowledged only after durable outbox enqueue.
     operatorNotices: deliver => operatorRules.flushNotices(notice => deliver({ id: `rule-${notice.id.slice(0, 32)}`, sessionKey: notice.sessionKey, to: notice.to,
@@ -622,7 +622,7 @@ async function main(argv: string[]): Promise<void> {
     capabilityContext: input => capabilityContext({
       revision: settings.revision, sessionKey: input.sessionKey,
       selectedTools: (() => {
-        const workflow = workflowTools(config.tools, config.memory.enabled, false);
+        const workflow = workflowTools(config.tools, config.memory.enabled, false, config.taskLifecycle?.explicitChatJobs);
         const tools = workflow?.length ? [...new Set([...workflow, ...(reviewModule?.modelTools ?? [])])] : workflow;
         return dispatchPolicy.enabled && tools?.length ? [...new Set([...tools, "plugin_dispatch", "plugin_dispatch_decisions", "plugin_dispatch_plan_history", "plugin_dispatch_progress", "plugin_dispatch_recovery", "plugin_worker_tasks"])] : tools;
       })(),
@@ -652,7 +652,8 @@ async function main(argv: string[]): Promise<void> {
       plugins.policies.assertReady();
     },
     reportOutput: (input, output) => plugins.reportProcessing.record(input, output),
-    reportContext: input => plugins.reportProcessing.context(input),
+    reportContext: async input => [await plugins.reportProcessing.context(input),
+      config.taskLifecycle?.explicitChatJobs && config.tools?.length !== 0 ? backgroundJobGuidance(input) : ""].filter(Boolean).join("\n"),
     turnCommitted: async (input) => { await improvement?.committed(input); },
     continuationDeadline: input => config.completionCheck?.authorizations?.[input.sessionKey]?.expiresAt,
     topicLabeler: hashtag.topicLabeler,
@@ -891,7 +892,8 @@ async function main(argv: string[]): Promise<void> {
   const componentPlugins = await components.startupPlugins(config.plugins ?? []).catch(error => {
     log(`components unavailable: ${error instanceof Error ? error.message : error}`); return [] as string[];
   });
-  await plugins.load([...(config.plugins ?? []), ...componentPlugins], { agent: config.agent, home: config.home, cwd: config.cwd, executionContexts: executionContextCapability, foregroundWork: work => harness.withForegroundWork(work), externalMcpToolGuard: 1, mcpTools: mcp.dashboardHost(config.cwd), mcpOAuth: mcp.webHost(config.cwd), orders: orderViews(executions, id => harness.orderRuntime(id), id => harness.orderUnresolvedActions(id)), cron: { list: key => scheduler.view(key) }, slashCommands: (channel, sender, key) => harness.channelSlashCommands(channel, sender, key), models: { list: async () => (await runtime.modelChoices?.()) ?? [], selection: () => operatorSelection.get(), defaults: async (cwd) => runtime.newChatDefaults?.(cwd) ?? effectiveModels() }, config: hostConfig(configOverlays) }, [...builtinCommandNames, "sessions", "resume", ...skills.map((s) => s.name)], ["console", "api", "dispatch", ...Object.keys(bundledGatewayModules()), ...harness.channels.keys()], [agentLifecycle.plugin(), ...(config.typeSafeDecisions ? [typeSafeDecisionPlugin, createTypeSafeAPIPlugin(config.typeSafeDecisions)] : []), languageService(() => settings.effective().language ?? {}), configOverlayPlugin(configOverlays), hashtag.plugin, cronCheckpointPlugin(harness), operatorRulesPlugin(harness, operatorRules, key => {
+  await plugins.load([...(config.plugins ?? []), ...componentPlugins], { agent: config.agent, home: config.home, cwd: config.cwd, executionContexts: executionContextCapability, foregroundWork: work => harness.withForegroundWork(work), externalMcpToolGuard: 1, mcpTools: mcp.dashboardHost(config.cwd), mcpOAuth: mcp.webHost(config.cwd), orders: orderViews(executions, id => harness.orderRuntime(id), id => harness.orderUnresolvedActions(id), config.taskLifecycle?.explicitChatJobs,
+    (key, id, generation) => harness.backgroundJobQuestions(key, id, generation).map(e => ({ id: e.question!.id, text: e.question!.text }))), cron: { list: key => scheduler.view(key) }, slashCommands: (channel, sender, key) => harness.channelSlashCommands(channel, sender, key), models: { list: async () => (await runtime.modelChoices?.()) ?? [], selection: () => operatorSelection.get(), defaults: async (cwd) => runtime.newChatDefaults?.(cwd) ?? effectiveModels() }, config: hostConfig(configOverlays) }, [...builtinCommandNames, "sessions", "resume", ...skills.map((s) => s.name)], ["console", "api", "dispatch", ...Object.keys(bundledGatewayModules()), ...harness.channels.keys()], [agentLifecycle.plugin(), ...(config.typeSafeDecisions ? [typeSafeDecisionPlugin, createTypeSafeAPIPlugin(config.typeSafeDecisions)] : []), languageService(() => settings.effective().language ?? {}), configOverlayPlugin(configOverlays), hashtag.plugin, cronCheckpointPlugin(harness), operatorRulesPlugin(harness, operatorRules, key => {
     const input = harness.sessions.get(key)?.current;
     return !!input && (input.source === "api" && input.operatorIngress === true || input.source === "channel" &&
       isOperatorInput(input, admins));

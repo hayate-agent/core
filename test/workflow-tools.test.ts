@@ -14,3 +14,9 @@ test("bundled continuation/evaluation tools remain reachable with explicit tools
   assert.ok(workflowTools(["read"], true, true)!.includes("plugin_review"));
   assert.ok(tools.includes("plugin_loop"));
 });
+
+test("explicit chat jobs are reachable under a restricted nonempty tool selection only when enabled", () => {
+  assert.ok(workflowTools(["read"], false, false, true)!.includes("plugin_background_job"));
+  assert.ok(!workflowTools(["read"], false, false)!.includes("plugin_background_job"));
+  assert.deepEqual(workflowTools([], false, false, true), []);
+});

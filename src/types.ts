@@ -41,6 +41,8 @@ export interface Inbound {
   literal?: true;
   /** Explicitly admitted loop occurrence, durably retained independently of timer ticks. */
   explicitLoopRun?: boolean;
+  /** Trusted command expansion: this input owns a durable background job. */
+  explicitBackgroundJob?: true;
   /** Host event identity for authority checks; event data never grants continuation. */
   hostEvent?: { executionId: string; nativeSubagent?: true; question?: { id: string; eventId: string }; assessmentStalled?: { eventId: string } };
   /** Host scheduler fingerprint; model text cannot establish source scope. */

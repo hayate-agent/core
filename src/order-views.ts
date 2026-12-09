@@ -7,11 +7,13 @@ const clip = (value: unknown, length: number): string => String(value ?? "").rep
 /** What a plugin may see of the operator's orders: the orders bound to ONE conversation, as plain bounded data (no sources, receipts or
  * authority). Read-only; closing or reopening an order stays with the operator command. */
 export function orderViews(store: Pick<ExecutionStore, "tasks" | "sessionTaskIds">, runtime: (id: string) => string | undefined = () => undefined,
-  unresolved: (id: string) => NonNullable<OrderView["unresolvedActions"]> = () => []): HostOrders {
+  unresolved: (id: string) => NonNullable<OrderView["unresolvedActions"]> = () => [], backgroundOnly = false,
+  questions: (key: string, id: string, generation: number) => NonNullable<OrderView["questions"]> = () => []): HostOrders {
   return {
+    ...(backgroundOnly ? { backgroundJobs: true as const } : {}),
     list(sessionKey: string): OrderView[] {
       const own = store.sessionTaskIds(sessionKey);
-      const orders = store.tasks().filter(task => own.has(task.id));
+      const orders = store.tasks().filter(task => own.has(task.id) && (!backgroundOnly || task.backgroundJob));
       const open = orders.filter(task => task.operatorStatus === "open").slice(-MAX_ORDERS);
       const closed = orders.filter(task => task.operatorStatus !== "open");
       const remaining = MAX_ORDERS - open.length;
@@ -21,7 +23,9 @@ export function orderViews(store: Pick<ExecutionStore, "tasks" | "sessionTaskIds
         return ({
         id: clip(task.id, 80), status: task.operatorStatus, original: clip(task.original, MAX_TEXT), at: task.lastOperatorAt,
         // What the agent is doing with an open order right now, and which operator command (/orders start|stop) applies.
-        ...(task.operatorStatus === "open" ? orderState(live) : {}),
+        ...(task.backgroundJob ? { backgroundJob: true as const, ...(live ? { runtime: clip(live.replace(/\s+–\s+\/orders start$/, ""), 80) } : {}),
+          questions: task.operatorStatus === "open" ? questions(sessionKey, task.id, task.generation).slice(0, 20).map(q => ({ id: q.id, text: clip(q.text, 800) })) : [] }
+          : task.operatorStatus === "open" ? orderState(live) : {}),
         unresolvedActions: unresolved(task.id).slice(0, MAX_STEPS).map(action => ({ turnId: clip(action.turnId, 128), id: clip(action.id, 128), name: clip(action.name, 128), state: action.state })),
         steps: (task.plan ?? []).slice(0, MAX_STEPS).map(step => ({ id: clip(step.id, 80), title: clip(step.title, MAX_TEXT), status: step.status === "running" && !["läuft", "Worker aktiv"].includes(live ?? "")
           ? live === "wartet" || live?.startsWith("angehalten") ? "waiting" as const : "open" as const : step.status })),

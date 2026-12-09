@@ -12,7 +12,8 @@ import { installCommands } from "../src/commands.js";
 import { reclaimTaskBookOffline } from "../src/task-book-maintenance.js";
 import { SessionLock } from "../src/session-lock.js";
 import { mkdir } from "node:fs/promises";
-import { taskLifecyclePlugin } from "../src/task-lifecycle-plugin.js";
+import { backgroundJobGuidance, taskLifecyclePlugin } from "../src/task-lifecycle-plugin.js";
+import { orderViews } from "../src/order-views.js";
 import { reviewTaskLifecycleProposal } from "../src/task-lifecycle-review.js";
 import { DispatcherRuntime } from "../src/dispatcher-runtime.js";
 import { FakeRuntime, MemoryChannel, msg, ROOM } from "./fakes.js";
@@ -29,6 +30,24 @@ async function storeFixture(t: import("node:test").TestContext) {
   t.after(() => rm(home, { recursive: true, force: true }));
   const file = path.join(home, "executions.json"); const store = new ExecutionStore(file, { now: () => 1000 }); await store.load();
   return { home, file, store };
+}
+
+function holdNextPrompt(session: import("./fakes.js").FakeSession) {
+  let notifyStarted!: () => void;
+  const started = new Promise<void>(resolve => { notifyStarted = resolve; });
+  const release = session.hold(notifyStarted);
+  return {
+    release,
+    async waitForStart() {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([started, new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Held prompt did not start")), 10_000);
+        })]);
+      } finally { clearTimeout(timer); }
+      assert.equal(session.busy, true);
+    },
+  };
 }
 
 test("interrupted settlement commits task outcome with the turn", async t => {
@@ -436,6 +455,121 @@ test("order command dispatch rejects synthetic channel labels under open-admin b
   assert.equal(store.coreTask(ref.id)!.operatorStatus, "open");
   await h.accept({ ...msg(`/orders done ${ref.id}`, "owner"), id: "real-ingress" }); await h.drained();
   assert.equal(store.coreTask(ref.id)!.operatorStatus, "done");
+});
+
+test("conversation schedules one CI follow-up, and only the due tick executes it", async t => {
+  const { store } = await storeFixture(t);
+  let now = 10_000;
+  const seen: string[] = [];
+  let tool: import("../src/plugins.js").PluginTool | undefined;
+  const runtime = new FakeRuntime(text => { seen.push(text); return "OK"; });
+  const h = new Harness({ runtime, executionStore: store, now: () => now, taskLifecycle: { enabled: true, explicitChatJobs: true },
+    reportContext: async input => backgroundJobGuidance(input) });
+  await taskLifecyclePlugin(h, async (_key, proposal) => (proposal as { delayMs?: number }).delayMs === 1_800_000).activate({ registerCommand() {}, registerTool(value: import("../src/plugins.js").PluginTool) { if (value.name === "plugin_background_job") tool = value; } } as any);
+  assert.ok(tool);
+  const args = { task: "Check the CI run", delayMs: 1_800_000, requestId: "ci" };
+  await assert.rejects(() => tool!.execute(args, { sessionKey: msg("").sessionKey }), /authenticated conversation/);
+  h.addChannel(new MemoryChannel()); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const key = msg("").sessionKey;
+  const session = await h.sessionFor(key) as import("./fakes.js").FakeSession;
+  const { release, waitForStart } = holdNextPrompt(session);
+  let id: string;
+  try {
+    await h.accept({ ...msg("Prüf die CI in 30 Minuten #ci", "owner"), id: "schedule-ci", operatorSurface: true });
+    await waitForStart();
+    assert.match(session.options.at(-1)?.instructions ?? "", /use this tool in the current turn/);
+    assert.doesNotMatch(session.options.at(-1)?.instructions ?? "", /explain.*\/jobs run/);
+    await assert.rejects(() => tool!.execute({ ...args, delayMs: 0 }, { sessionKey: key }), /not authorized/);
+    assert.equal(store.tasks().length, 0);
+    const receipt = await tool.execute(args, { sessionKey: key });
+    const job = JSON.parse(String(receipt));
+    id = job.id;
+    assert.equal(job.startAt, 1_810_000);
+    assert.equal(await tool.execute(args, { sessionKey: key }), receipt);
+    assert.equal(store.tasks().length, 1);
+    assert.equal(h.orderRuntime(id), "geplant");
+  } finally { release(); }
+  await h.drained();
+  const recovered: string[] = [];
+  const restored = new Harness({ runtime, executionStore: store, now: () => now, taskLifecycle: { enabled: true, explicitChatJobs: true },
+    completionCheck: async input => {
+      recovered.push(input.text);
+      return { state: "completed" };
+    } });
+  restored.addChannel(new MemoryChannel()); restored.onStateChange = async () => {}; t.after(() => restored.stop(0));
+  restored.restoreSessions(h.snapshotSessions());
+  now = 1_809_999;
+  await restored.recoverTasks();
+  restored.releaseRestored();
+  await restored.drained();
+  assert.deepEqual(recovered, [], "scheduled jobs must not be assessed at startup before the scheduler admits them");
+  assert.equal(restored.orderRuntime(id!), "geplant");
+  assert.equal(restored.snapshotSessions().find(snapshot => snapshot.key === key)?.tasks?.find(task => task.original === args.task)?.state, "waiting");
+  await restored.tick(); await restored.drained();
+  assert.equal(seen.length, 1);
+  now++;
+  await restored.tick(); await restored.drained();
+  await restored.tick(); await restored.drained();
+  assert.deepEqual(seen, ["Prüf die CI in 30 Minuten #ci", "Check the CI run"]);
+  assert.equal(store.tasks().length, 1);
+});
+
+test("explicit jobs: ordinary turns and steering retain chat but create no managed order", async t => {
+  const { store, file } = await storeFixture(t);
+  const runtime = new FakeRuntime(text => `Reply: ${text}`);
+  const checked: string[] = [];
+  const h = new Harness({ runtime, executionStore: store, taskLifecycle: { enabled: true, explicitChatJobs: true },
+    completionCheck: async input => { checked.push(input.text); return { state: "completed" }; } });
+  const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  installCommands({ harness: h, admins: ["owner"], approvals: { mode: "off", tools: [] }, agent: "test", skills: () => [], reloadSkills: async () => {}, restart: async () => {} });
+  const key = msg("").sessionKey;
+  const session = await h.sessionFor(key) as import("./fakes.js").FakeSession;
+  const { release, waitForStart } = holdNextPrompt(session);
+  try {
+    await h.accept({ ...msg("Read this", "owner"), id: "chat-1" });
+    await waitForStart();
+    await h.accept({ ...msg("Actually use the second example", "owner"), deliveryMode: "steer", id: "chat-2" });
+    assert.match(session.steered.join("\n"), /second example/);
+  } finally { release(); }
+  await h.drained();
+  await h.accept({ ...msg("What's the status?", "owner"), id: "chat-3" }); await h.drained();
+  await h.accept({ ...msg("/jobs run Not authorized", "guest"), id: "guest-job" }); await h.drained();
+  assert.equal(store.tasks().length, 0);
+  assert.deepEqual(checked, []);
+  assert.ok(channel.sent.some(item => item.text.includes("What's the status?")));
+  const old = await store.enrollTask(key, "legacy-chat", "Old chat order", "old-chat", "operator");
+  await h.accept({ ...msg("/jobs run Check build output", "owner"), id: "job-1" }); await h.drained();
+  await h.accept({ ...msg("/jobs run Check build output", "owner"), id: "job-1" }); await h.drained();
+  assert.deepEqual(checked, ["Check build output"]);
+  assert.equal(store.tasks().length, 2);
+  const reloaded = new ExecutionStore(file); await reloaded.load();
+  assert.equal(reloaded.coreTask(old.id)?.operatorStatus, "open", "legacy evidence is not changed");
+  assert.deepEqual(orderViews(reloaded, undefined, undefined, true).list(key).map(item => item.original), ["Check build output"]);
+  assert.deepEqual(orderViews(reloaded, undefined, undefined, true).list("mem:other"), []);
+});
+
+test("pausing an explicit wait preserves its checkpoint and does not create another order", async t => {
+  const { store } = await storeFixture(t);
+  let now = 1_000;
+  const key = msg("").sessionKey;
+  const ref = await store.enrollTask(key, "monitor", "Monitor CI", "monitor", "operator", undefined, true);
+  const h = new Harness({ runtime: new FakeRuntime(), executionStore: store, now: () => now,
+    taskLifecycle: { enabled: true, explicitChatJobs: true } });
+  h.addChannel(new MemoryChannel()); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  h.restoreSessions([{ key, tasks: [{ id: "monitor", taskRef: ref, original: "Monitor CI", state: "waiting", depth: 0,
+    next: "Check CI status", wait: { reason: "CI running", nextAt: 60_000, deadline: 180_000 } }] }]);
+  installCommands({ harness: h, admins: ["owner"], approvals: { mode: "off", tools: [] }, agent: "test", skills: () => [], reloadSkills: async () => {}, restart: async () => {} });
+  await h.accept({ ...msg(`/jobs pause ${ref.id}`, "owner"), id: "pause" }); await h.drained();
+  assert.equal(h.orderRuntime(ref.id), "pausiert");
+  now = 65_000;
+  await h.tick(); await h.drained();
+  assert.equal(h.orderRuntime(ref.id), "pausiert", "due timer does not run while paused");
+  now = 10_000;
+  await h.accept({ ...msg(`/jobs resume ${ref.id}`, "owner"), id: "resume" }); await h.drained();
+  assert.equal(h.orderRuntime(ref.id), "wartet");
+  assert.equal(store.tasks().length, 1);
+  await h.accept({ ...msg(`/jobs stop ${ref.id}`, "owner"), id: "stop" }); await h.drained();
+  assert.equal(h.orderRuntime(ref.id), "gestoppt");
 });
 
 test("oversized order constraints fail assessment packaging closed, never fall back to a planless prompt", () => {

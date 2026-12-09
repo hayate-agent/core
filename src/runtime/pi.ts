@@ -1417,7 +1417,7 @@ export class PiRuntime implements AgentRuntime {
               pi.registerTool({
                 name: tool.name, label: tool.name,
                 description: tool.name === "plugin_dispatch" ? `${tool.description}\n${DISPATCH_TOOL_GUIDANCE}` : tool.description,
-                ...(deferred && !essentialPluginTools.has(tool.name) ? { exposure: "deferred" as const } : {}),
+                ...(deferred && tool.name !== "plugin_background_job" && !essentialPluginTools.has(tool.name) ? { exposure: "deferred" as const } : {}),
                 // JSON Schema is the runtime-neutral contract; SDK consumes the same schema.
                 parameters: tool.parameters as import("@earendil-works/pi-coding-agent").ToolDefinition["parameters"],
                 // Parse string-encoded structured arguments before validation;

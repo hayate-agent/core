@@ -77,7 +77,7 @@ export interface HarnessConfig {
   /** Infrastructure-owned semantic continuation grants, keyed by exact conversation. */
   completionCheck?: { provider?: string | false; authorizations?: Record<string, import("./completion-check.js").CompletionAuthorization>; timeoutMs?: number };
   /** No invented default inactivity period; explicit operator policy only. */
-  taskLifecycle?: { inactivityMs?: number; retiredSessions?: string[] };
+  taskLifecycle?: { explicitChatJobs?: boolean; inactivityMs?: number; retiredSessions?: string[] };
   /** Exponential backoff for transient upstream model errors; see src/model-retry.ts. */
   modelRetry?: Partial<import("./model-retry.js").ModelRetryPolicy>;
   /** Explicit installation review selections, before normalization adds defaults. */
@@ -172,6 +172,8 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
   }
   if (overrides.reportProcessing !== undefined && (typeof overrides.reportProcessing !== "string" || !/^[a-z][a-z0-9_-]*$/.test(overrides.reportProcessing))) throw Error("Invalid reportProcessing");
   if (overrides.autoReloadToolPlugins !== undefined && typeof overrides.autoReloadToolPlugins !== "boolean") throw Error("autoReloadToolPlugins must be a boolean");
+  if (overrides.taskLifecycle?.explicitChatJobs !== undefined && typeof overrides.taskLifecycle.explicitChatJobs !== "boolean")
+    throw Error("taskLifecycle.explicitChatJobs must be a boolean");
   if (overrides.taskLifecycle?.inactivityMs !== undefined && (!Number.isSafeInteger(overrides.taskLifecycle.inactivityMs) || overrides.taskLifecycle.inactivityMs < 60000)) throw Error("taskLifecycle.inactivityMs must be an integer >= 60000");
   if (overrides.taskLifecycle?.retiredSessions !== undefined && (!Array.isArray(overrides.taskLifecycle.retiredSessions) || overrides.taskLifecycle.retiredSessions.length > 64 ||
       overrides.taskLifecycle.retiredSessions.some(scope => typeof scope !== "string" || !RETIRED_SESSION_SCOPE.test(scope))))
