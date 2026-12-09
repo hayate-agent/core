@@ -10,7 +10,7 @@ import { McpUserError } from "./mcp-management.js";
 import { isTaskPriority } from "./task-priority.js";
 import type { PluginCommand, PluginUI } from "./plugins.js";
 import { developmentGuide } from "./development.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { formatInterval, parseInterval } from "./interval.js";
 import type { Harness } from "./harness.js";
 import type { Scheduler } from "./scheduler.js";
@@ -495,6 +495,45 @@ export const COMMANDS: Command[] = [
     },
   },
   { name: "heartbeat", aliases: ["hb"], help: "Recurring prompt when idle: every <interval> <prompt> | status | pause | resume | clear", run: recurringCommand("heartbeat") },
+  {
+    name: "jobs", admin: true, help: "Background jobs: /jobs [run <task> | show <id> | answer <id> <question-id> <text> | steer <id> <text> | pause <id> | resume <id> | stop <id>]",
+    async run(args, input, ctx) {
+      if (input.source !== "channel" || !ctx.harness.isAcceptingChannelInput(input) || !isOperatorInput(input, ctx.admins))
+        return "⛔ Authenticated operator channel required.";
+      const store = ctx.harness.opts.executionStore;
+      if (!store || !ctx.harness.opts.taskLifecycle?.explicitChatJobs) return "Background jobs unavailable.";
+      const [action = ""] = args.trim().split(/\s+/, 1);
+      const target = args.trim().slice(action.length).trim();
+      if (action === "run" && target) {
+        await ctx.harness.enqueueBackgroundJob(input, target);
+        return "Background job queued. Use /jobs to inspect its state.";
+      }
+      const ids = store.sessionTaskIds(input.sessionKey);
+      const jobs = store.tasks().filter(task => task.backgroundJob && ids.has(task.id));
+      const describe = (job: typeof jobs[number]) => `${job.id} · ${ctx.harness.orderRuntime(job.id) ?? job.technical.state} · ${job.original.slice(0, 140)}`;
+      if (!action) return jobs.slice(-20).map(describe).join("\n") || "No background jobs in this chat.";
+      const [jobId, questionId] = target.split(/\s+/, 2);
+      const job = jobs.find(job => job.id === jobId);
+      if (!job) return "Unknown background job in this chat.";
+      const questions = ctx.harness.backgroundJobQuestions(input.sessionKey, job.id, job.generation);
+      if (action === "steer") return ctx.harness.steerBackgroundJob(input, job.id, target.slice(jobId.length).trim());
+      if (action === "show" && target === jobId) return [describe(job), job.technical.evidence,
+        ...questions.map(execution => `${execution.question!.id} · ${execution.question!.text}`)].filter(Boolean).join("\n");
+      if (action === "answer" && job.operatorStatus === "open" && questionId) {
+        const matching = questions.filter(execution => execution.question?.id === questionId);
+        const answer = target.slice(jobId.length).trimStart().slice(questionId.length).trim();
+        if (matching.length !== 1 || !answer || answer.length > 8000) return "No matching open question, or invalid answer.";
+        await store.answer(input.sessionKey, matching[0]!.id, questionId, answer, true, undefined, { id: job.id, generation: job.generation });
+        return "Answer saved; the background worker can resume.";
+      }
+      if (action === "pause" && target === jobId) return ctx.harness.pauseBackgroundJob(job.id);
+      if ((action === "stop" || action === "resume") && target === jobId) {
+        const request = `job:${createHash("sha256").update(input.id ?? randomUUID()).digest("hex")}`;
+        return ctx.harness.operatorOrderControl(job.id, action === "resume" ? "start" : "stop", request, (input.sender ?? "operator").slice(0, 256));
+      }
+      return "Use /jobs run <task>, show <id>, answer <id> <question-id> <text>, steer <id> <text>, pause <id>, resume <id> or stop <id>.";
+    },
+  },
   { name: "loop", aliases: ["proactive"], help: "Re-run a prompt: [interval] <prompt> [--times N] | status | run | pause | resume | stop", run: recurringCommand("loop") },
   {
     name: "status",

@@ -21,6 +21,8 @@ export interface CoreTask {
   lastOperatorAt: number; createdAt: number;
   /** Explicit schedules never expire just because nobody mentions them in chat. */
   scheduled: boolean;
+  /** Operator explicitly started an independently controlled background job. */
+  backgroundJob?: true;
   technical: { state: "unknown" | "open" | "running" | "waiting" | "blocked" | "completed" | "failed"; evidence?: string };
   plan?: TaskTodo[];
   /** Advisory proposal rejected after execution; retained beyond turn acknowledgement. */
@@ -174,7 +176,7 @@ export function sourceSeqOf(book: TaskBook | undefined): number {
   return book ? Math.max(book.sourceSeq ?? 0, 0, ...book.tasks.flatMap(t => t.sources.map(s => s.seq ?? 0))) : 0;
 }
 export function enrollTask(book: TaskBook, binding: Omit<TaskBinding, "ref">, original: string, sourceId: string,
-  kind: "operator" | "schedule" | "legacy", now: number, reservedSeq?: number): TaskRef {
+  kind: "operator" | "schedule" | "legacy", now: number, reservedSeq?: number, backgroundJob?: true): TaskRef {
   const old = book.bindings.find(b => b.sessionKey === binding.sessionKey && b.taskId === binding.taskId);
   if (old) {
     if (book.tasks.find(t => t.id === old.ref.id)?.original !== original) throw Error("Task original scope conflict");
@@ -183,7 +185,7 @@ export function enrollTask(book: TaskBook, binding: Omit<TaskBinding, "ref">, or
   if (!nonempty(original, 16 * 1024 * 1024) || !nonempty(sourceId, 256)) throw Error("Invalid task ingress");
   const task: CoreTask = { id: randomUUID(), generation: 1, revision: 1, operatorStatus: kind === "legacy" ? "unresolved" : "open",
     original, sources: [{ id: sourceId, text: original, at: now, kind: kind === "schedule" ? "schedule" : "operator", seq: nextSourceSeq(book, kind === "schedule" ? undefined : reservedSeq) }],
-    lastOperatorAt: now, createdAt: now, scheduled: kind === "schedule", technical: { state: "unknown" }, receipts: [] };
+    lastOperatorAt: now, createdAt: now, scheduled: kind === "schedule", ...(backgroundJob ? { backgroundJob } : {}), technical: { state: "unknown" }, receipts: [] };
   receipt(task, `create:${sourceId}`, kind === "legacy" ? "legacy-held" : "created", sourceId, now, taskDigest([original, kind, binding]));
   const ref = { id: task.id, generation: 1 }; book.tasks.push(task); book.bindings.push({ ...binding, ref }); return ref;
 }

@@ -180,11 +180,13 @@ export interface OrderView {
   /** Open orders only: current runtime state (e.g. "läuft", "gestoppt", "angehalten (Rückfrage offen)") and the operator
    * commands that apply (`/orders start|stop <id>`, sent by the operator through the chat; the view itself grants nothing). */
   runtime?: string; actions?: Array<"start" | "stop">;
+  backgroundJob?: true;
+  questions?: Array<{ id: string; text: string }>;
   /** Retained unresolved main-turn calls; display only, never arguments or results. */
   unresolvedActions?: Array<{ turnId: string; id: string; name: string; state: "pending" | "unknown" }>;
   steps: Array<{ id: string; title: string; status: "open" | "running" | "waiting" | "done" | "omitted" }>;
 }
-export interface HostOrders { list(sessionKey: string): OrderView[] }
+export interface HostOrders { list(sessionKey: string): OrderView[]; backgroundJobs?: true }
 /** The scheduled jobs (cron) that wake the agent up, as seen from ONE conversation: its own jobs and the agent-wide ones. Read-only; pausing,
  * resuming and running stay with the operator command (`/cron`). */
 export interface HostCron { list(sessionKey: string): import("./scheduler.js").CronView[] }
