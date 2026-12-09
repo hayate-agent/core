@@ -1077,9 +1077,10 @@ export class Harness {
     if (!carriers.length) return undefined;
     // Live work in ANY chat carrying the order wins over the newest carrier's held state.
     if (carriers.some(({ s, task }) => s.current?.taskId === task.id)) return "läuft";
-    if (carriers.some(({ s, task }) => s.queue.some(input => input.taskId === task.id))) return "eingereiht";
     if (carriers.some(({ s, task }) => this.opts.pendingNativeSubagent?.(s.key, task.id) ||
-      this.opts.executionStore?.list(s.key).some(child => ["ready", "running"].includes(child.status) && this.mayDependOn(child, task.id, task)))) return "Worker aktiv";
+      this.opts.executionStore?.list(s.key).some(child => child.status === "running" && this.mayDependOn(child, task.id, task)))) return "Worker aktiv";
+    if (carriers.some(({ s, task }) => s.queue.some(input => input.taskId === task.id) ||
+      this.opts.executionStore?.list(s.key).some(child => child.status === "ready" && this.mayDependOn(child, task.id, task)))) return "eingereiht";
     const { task } = this.orderSessionTask(orderId)!;
     if (task.state === "stopped") return "gestoppt";
     if (task.state === "completed") return "fertig";
