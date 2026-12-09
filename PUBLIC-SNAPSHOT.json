@@ -1,5 +1,5 @@
 {
-  "contentDigest": "44e91a8edcac9bbb944a112da301c6d1ba1ccb72e090b43527faa7f701f1b306",
+  "contentDigest": "7d0c04ed293a1dfe32d33fc261e0e41fc1d673e03c0eb29518334babac2bc134",
   "files": [
     {
       "mode": "100644",
@@ -554,7 +554,7 @@
     {
       "mode": "100644",
       "path": "plugins.lock.json",
-      "sha256": "bcab80920afb7114fd24d67c7c713d40d2ed5490f581a32b1dd76c0dbc7c5094"
+      "sha256": "cbd8b363ea57c33ee427bc9e2a1b904de0ebdbaca24d8a091618a23547c2f3d9"
     },
     {
       "mode": "100644",
@@ -5474,7 +5474,7 @@
     {
       "mode": "100644",
       "path": "vendor/plugins/src/tool-result-projector.ts",
-      "sha256": "69658e2adef5d5327797762886199b87fd3bff94f20beab8a199280e0d517746"
+      "sha256": "330b5c3a536153222e879abda872c366c0fc09fa47db351395a5dae357edc890"
     },
     {
       "mode": "100644",
@@ -5508,7 +5508,7 @@
     }
   ],
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
-  "pluginSHA": "a2449fa1849b3214ccd4df59d0ab9e94736400ed",
+  "pluginSHA": "11baf9b4d924ec96dd58123cfc49f22fa8fbf599",
   "schema": 1,
-  "sourceSHA": "b2457d621b8c3b2203e9e149c4519d545edfa83e"
+  "sourceSHA": "9e26fa0d0bee9c742890a9778364fec6c222e181"
 }
