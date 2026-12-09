@@ -335,8 +335,11 @@ export class DispatcherRuntime {
     progress();
     try {
       if (context.signal.aborted) throw Error("Dispatcher worker interrupted");
+      const owner = this.taskForSession(sessionKey);
+      const workspaceProgress = !options?.reportOnly && owner && !owner.parent.startsWith("cron-followup:") &&
+        executionTarget(owner, undefined)?.channel === "workspaces";
       await this.harness.accept({
-        id, sessionKey, source: "api", text,
+        id, sessionKey, source: "api", text: workspaceProgress ? `${text}\n\nDuring longer work, use plugin_dispatch_progress when you have a concrete finding, partial result, or materially changed wait. Write for the operator in their language. A wait update states what is pending and the next check or action. Do not send an acknowledgement, timer-only update, unchanged wait, raw logs, or internal reasoning. Continue working after the update; submit the normal result separately.` : text,
         replyTo: { channel: "dispatch", target: key },
         ...(Object.keys(rule).length ? { turn: { model: rule.model, ...(rule.thinking ? { thinking: rule.thinking } : {}) } } : {}),
       });
