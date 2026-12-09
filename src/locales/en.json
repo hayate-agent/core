@@ -41,6 +41,8 @@
   "mcp.enableFirst": "Enable this MCP server before signing in",
   "mcp.accountUnavailable": "This server does not advertise an account setup page. Manage external accounts at your identity provider.",
   "mcp.accountUsage": "Use /mcp account <name> without credentials.",
+  "mcp.accountDialog": "Open this link in your browser. Press Enter to close.",
+  "mcp.accountDialogClosed": "Account setup dialog closed.",
   "mcp.accountLink": "Open the gateway owner account setup in your browser: {url}",
   "mcp.tooMany": "Too many active MCP sign-ins",
   "mcp.shuttingDown": "MCP management is shutting down",

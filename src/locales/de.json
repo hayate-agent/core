@@ -41,6 +41,8 @@
   "mcp.enableFirst": "Diesen MCP-Server vor der Anmeldung aktivieren",
   "mcp.accountUnavailable": "Dieser Server bietet keine Kontoeinrichtung an. Externe Konten verwaltest du beim Identitätsanbieter.",
   "mcp.accountUsage": "Verwende /mcp account <name> ohne Zugangsdaten.",
+  "mcp.accountDialog": "Öffne diesen Link im Browser. Enter schließt die Ansicht.",
+  "mcp.accountDialogClosed": "Kontoeinrichtung geschlossen.",
   "mcp.accountLink": "Öffne die Kontoeinrichtung des Gateways im Browser: {url}",
   "mcp.tooMany": "Zu viele aktive MCP-Anmeldungen",
   "mcp.shuttingDown": "MCP-Verwaltung wird beendet",
