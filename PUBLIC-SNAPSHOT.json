@@ -1,5 +1,5 @@
 {
-  "contentDigest": "7d0c04ed293a1dfe32d33fc261e0e41fc1d673e03c0eb29518334babac2bc134",
+  "contentDigest": "3b69f16f2acc85a52ea5a00b4ca300fb088185f3bb84907658e321300363e2de",
   "files": [
     {
       "mode": "100644",
@@ -554,7 +554,7 @@
     {
       "mode": "100644",
       "path": "plugins.lock.json",
-      "sha256": "cbd8b363ea57c33ee427bc9e2a1b904de0ebdbaca24d8a091618a23547c2f3d9"
+      "sha256": "97dbb9c992677d2582ebd86501466c4685c741e5b4f5908d3bc2845171d8a54c"
     },
     {
       "mode": "100644",
@@ -5269,7 +5269,7 @@
     {
       "mode": "100644",
       "path": "vendor/plugins/src/cron-report-plugin.ts",
-      "sha256": "528d1f1e91ba62871dad23bbdea8a9b61185964bd54ba37f14e858dc4762cd21"
+      "sha256": "a1c09e878c3ba381f6600f7273df910b98af029419faaf4d96fd22fb8d1b1bf5"
     },
     {
       "mode": "100644",
@@ -5279,7 +5279,7 @@
     {
       "mode": "100644",
       "path": "vendor/plugins/src/cron-reports.ts",
-      "sha256": "259683d237e6322917e1f41df26a8221b7fbb20a85c505669bebc521e68f8b9f"
+      "sha256": "e89fa911968b20e35d351ca6c2d217434f35dd07a46ea70f6f27bdc5ed811d59"
     },
     {
       "mode": "100644",
@@ -5459,12 +5459,12 @@
     {
       "mode": "100644",
       "path": "vendor/plugins/src/session-query-plugin.ts",
-      "sha256": "dce91d90b0e75f015e19460419febfe71a43058a8dcc2fa9e16024576f8f2586"
+      "sha256": "d60bc504450deba89cca8ae52db6670f49cec705fff59108d54b5d07273a336d"
     },
     {
       "mode": "100644",
       "path": "vendor/plugins/src/session-query-worker.py",
-      "sha256": "c5b363256e089d7f3fd476a937c38b95ca04215c043693f89dc239fa54bd4e22"
+      "sha256": "fcc3a89d0804373a771c6c0703d99e66fa6abb3d912a1d8743ab14df9cb1cd74"
     },
     {
       "mode": "100644",
@@ -5508,7 +5508,7 @@
     }
   ],
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
-  "pluginSHA": "11baf9b4d924ec96dd58123cfc49f22fa8fbf599",
+  "pluginSHA": "6f73fc252dfd50ef0a98a55345131be8864ecf1e",
   "schema": 1,
-  "sourceSHA": "9e26fa0d0bee9c742890a9778364fec6c222e181"
+  "sourceSHA": "1801399d99f1c002ff6e332773cd02ae5d759841"
 }
