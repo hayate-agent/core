@@ -2579,17 +2579,22 @@ export class Harness {
       if (left > 0) this.operatorIngress.set(key, left); else this.operatorIngress.delete(key);
     }
   }
+  private assertInputAdmissionOpen(): void {
+    if (this.stopping || this.gatewayChanging || this.updateFenced) {
+      throw new PreDeliveryError("shutting down, update admission or gateway transition; retry input");
+    }
+  }
   private async acceptInput(input: Inbound): Promise<void> {
     this.captureLanguage(input);
     if (this.resetAdmissionBlocked(input)) throw Error("Conversation reset in progress; retry input");
-    if (this.stopping || this.gatewayChanging || this.updateFenced) throw new Error("shutting down, update admission or gateway transition; retry input");
+    this.assertInputAdmissionOpen();
     validateAttachmentAdmission(this.opts.attachmentRoot, input);
     if (input.attachments?.length) {
       // Reject foreign/missing/tampered references before recording seen IDs or accepting the inbox.
       await loadAttachments(this.opts.attachmentRoot!, input.sessionKey, input.attachments);
     }
     // Attachment IO can yield while admission is fenced or shutdown begins.
-    if (this.stopping || this.gatewayChanging || this.updateFenced) throw new Error("shutting down, update admission or gateway transition; retry input");
+    this.assertInputAdmissionOpen();
     // Local terminal lines have no upstream delivery ID; assign one at the trusted ingress.
     if (input.source === "channel" && input.replyTo?.channel === "console" && !input.id && naturalBudgetReset(input.text))
       input = { ...input, id: `console-budget:${randomUUID()}` };

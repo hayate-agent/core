@@ -13,6 +13,26 @@ function setup(answer?: (t: string, k: string) => string) {
   return { runtime, harness, ch };
 }
 
+test("steering sent during graceful drain is explicitly rejected before delivery", async () => {
+  const { harness, runtime } = setup();
+  const session = await harness.sessionFor("mem:room1");
+  const active = runtime.sessions.get("mem:room1")!;
+  active.hold();
+  await harness.submit(msg("active turn"));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(active.prompts, ["active turn"]);
+  const stopped = harness.stop(1000);
+  try {
+    await assert.rejects(harness.accept({ ...msg("late steering"), id: "late-steering", deliveryMode: "steer" }),
+      (err: unknown) => err instanceof PreDeliveryError && err.code === "PRE_DELIVERY_REJECTED");
+    assert.deepEqual(active.prompts, ["active turn"]);
+    assert.ok(!harness.pendingInputs().some(input => input.id === "late-steering"));
+  } finally {
+    await stopped;
+  }
+  assert.equal(session, active);
+});
+
 test("generated work in a human conversation cannot inherit an interactive model lane", async () => {
   const { harness, runtime } = setup(() => "offline fixture");
   let backgroundTurns = 0;
