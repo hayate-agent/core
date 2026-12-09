@@ -12,7 +12,7 @@ import { installCommands } from "../src/commands.js";
 import { reclaimTaskBookOffline } from "../src/task-book-maintenance.js";
 import { SessionLock } from "../src/session-lock.js";
 import { mkdir } from "node:fs/promises";
-import { taskLifecyclePlugin } from "../src/task-lifecycle-plugin.js";
+import { backgroundJobGuidance, taskLifecyclePlugin } from "../src/task-lifecycle-plugin.js";
 import { orderViews } from "../src/order-views.js";
 import { reviewTaskLifecycleProposal } from "../src/task-lifecycle-review.js";
 import { DispatcherRuntime } from "../src/dispatcher-runtime.js";
@@ -463,7 +463,8 @@ test("conversation schedules one CI follow-up, and only the due tick executes it
   const seen: string[] = [];
   let tool: import("../src/plugins.js").PluginTool | undefined;
   const runtime = new FakeRuntime(text => { seen.push(text); return "OK"; });
-  const h = new Harness({ runtime, executionStore: store, now: () => now, taskLifecycle: { enabled: true, explicitChatJobs: true } });
+  const h = new Harness({ runtime, executionStore: store, now: () => now, taskLifecycle: { enabled: true, explicitChatJobs: true },
+    reportContext: async input => backgroundJobGuidance(input) });
   await taskLifecyclePlugin(h, async (_key, proposal) => (proposal as { delayMs?: number }).delayMs === 1_800_000).activate({ registerCommand() {}, registerTool(value: import("../src/plugins.js").PluginTool) { if (value.name === "plugin_background_job") tool = value; } } as any);
   assert.ok(tool);
   const args = { task: "Check the CI run", delayMs: 1_800_000, requestId: "ci" };
@@ -476,6 +477,8 @@ test("conversation schedules one CI follow-up, and only the due tick executes it
   try {
     await h.accept({ ...msg("Prüf die CI in 30 Minuten #ci", "owner"), id: "schedule-ci", operatorSurface: true });
     await waitForStart();
+    assert.match(session.options.at(-1)?.instructions ?? "", /use this tool in the current turn/);
+    assert.doesNotMatch(session.options.at(-1)?.instructions ?? "", /explain.*\/jobs run/);
     await assert.rejects(() => tool!.execute({ ...args, delayMs: 0 }, { sessionKey: key }), /not authorized/);
     assert.equal(store.tasks().length, 0);
     const receipt = await tool.execute(args, { sessionKey: key });

@@ -796,7 +796,7 @@ export class Harness {
     return true;
   }
   private operatorTaskInstructions(input: Inbound): string | undefined {
-    if (this.plainConversationInput(input)) return "This is a regular conversation turn, not a background job. Do not promise unattended work, submit a background worker, or schedule a continuation for it. If separate ongoing work is useful, explain its scope and the /jobs run command.";
+    if (this.plainConversationInput(input)) return "This conversation turn is not itself a background job. Do not submit a worker or schedule a continuation for this turn. If the background-job tool is available, follow its guidance to admit separate authorized work. Do not promise unattended work without a successful admission receipt.";
     if (!this.opts.taskLifecycle?.enabled || !input.taskRef) return;
     const task = this.opts.executionStore?.coreTask(input.taskRef.id);
     if (!task) return;
