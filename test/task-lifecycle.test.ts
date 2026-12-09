@@ -32,6 +32,24 @@ async function storeFixture(t: import("node:test").TestContext) {
   return { home, file, store };
 }
 
+function holdNextPrompt(session: import("./fakes.js").FakeSession) {
+  let notifyStarted!: () => void;
+  const started = new Promise<void>(resolve => { notifyStarted = resolve; });
+  const release = session.hold(notifyStarted);
+  return {
+    release,
+    async waitForStart() {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([started, new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Held prompt did not start")), 10_000);
+        })]);
+      } finally { clearTimeout(timer); }
+      assert.equal(session.busy, true);
+    },
+  };
+}
+
 test("interrupted settlement commits task outcome with the turn", async t => {
   const { store, file } = await storeFixture(t);
   const ref = await store.enrollTask("room", "operator", "Original", "operator", "operator");
@@ -453,12 +471,11 @@ test("conversation schedules one CI follow-up, and only the due tick executes it
   h.addChannel(new MemoryChannel()); h.onStateChange = async () => {}; t.after(() => h.stop(0));
   const key = msg("").sessionKey;
   const session = await h.sessionFor(key) as import("./fakes.js").FakeSession;
-  const release = session.hold();
+  const { release, waitForStart } = holdNextPrompt(session);
   let id: string;
   try {
     await h.accept({ ...msg("Prüf die CI in 30 Minuten #ci", "owner"), id: "schedule-ci", operatorSurface: true });
-    for (let i = 0; i < 100 && !session.busy; i++) await new Promise(resolve => setTimeout(resolve, 5));
-    assert.equal(session.busy, true);
+    await waitForStart();
     await assert.rejects(() => tool!.execute({ ...args, delayMs: 0 }, { sessionKey: key }), /not authorized/);
     assert.equal(store.tasks().length, 0);
     const receipt = await tool.execute(args, { sessionKey: key });
@@ -494,11 +511,10 @@ test("explicit jobs: ordinary turns and steering retain chat but create no manag
   installCommands({ harness: h, admins: ["owner"], approvals: { mode: "off", tools: [] }, agent: "test", skills: () => [], reloadSkills: async () => {}, restart: async () => {} });
   const key = msg("").sessionKey;
   const session = await h.sessionFor(key) as import("./fakes.js").FakeSession;
-  const release = session.hold();
+  const { release, waitForStart } = holdNextPrompt(session);
   try {
     await h.accept({ ...msg("Read this", "owner"), id: "chat-1" });
-    for (let i = 0; i < 100 && !session.busy; i++) await new Promise(resolve => setTimeout(resolve, 5));
-    assert.equal(session.busy, true);
+    await waitForStart();
     await h.accept({ ...msg("Actually use the second example", "owner"), deliveryMode: "steer", id: "chat-2" });
     assert.match(session.steered.join("\n"), /second example/);
   } finally { release(); }
