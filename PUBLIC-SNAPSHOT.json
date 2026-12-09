@@ -1,5 +1,5 @@
 {
-  "contentDigest": "2158eb47d4acfb54b0fedbea8f6753fc1bd13ae420fa77eac8d569ab064a7a79",
+  "contentDigest": "4c9c0f3320d4ac2f158cdf50221c37627ab3bba3580555506a3b1e6bfa364f42",
   "files": [
     {
       "mode": "100644",
@@ -554,7 +554,7 @@
     {
       "mode": "100644",
       "path": "plugins.lock.json",
-      "sha256": "94f5f79aba96d92168a486d27f262861baedc8f9e0fc2aad00eb8722aebaee25"
+      "sha256": "176f6d7b12a35158b40fc585cc146c3a7d4466ff4125ebc541d94490f961a27b"
     },
     {
       "mode": "100644",
@@ -1024,7 +1024,7 @@
     {
       "mode": "100644",
       "path": "src/harness.ts",
-      "sha256": "ac734b3ea4e93e004c84878e7b9dcb0c741b2d6a7375d063758b9993b3a4dff4"
+      "sha256": "95decd0e0af11cd1aca90885b372aaedb3a54c61d0f1179799e170dc54931336"
     },
     {
       "mode": "100644",
@@ -2959,7 +2959,7 @@
     {
       "mode": "100644",
       "path": "test/harness.test.ts",
-      "sha256": "9e3e4b9ace1749bed30dbbd0fe939a2a6a470e95ed2c50e943ef0c1a34b92afe"
+      "sha256": "43848bde20cfc5d3669edcb2889f481180b33e6a5f90d55857a95b9733f4ab1e"
     },
     {
       "mode": "100644",
@@ -5518,7 +5518,7 @@
     }
   ],
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
-  "pluginSHA": "65f110373c00326d0091419bdd9b0bbf6975a861",
+  "pluginSHA": "432627bfbac4eccf84857810e8fe485adae213a5",
   "schema": 1,
-  "sourceSHA": "b8b5c23bb7509e0a85b484523a114d09fa7cc7ca"
+  "sourceSHA": "0bf0f9a1158c9275a24c0d2174d1730fc01e4df5"
 }
