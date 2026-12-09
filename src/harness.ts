@@ -346,6 +346,7 @@ export class Harness {
   home?: Address;
   /** Set by the command layer; returns true if the input was a handled command. */
   commandHandler?: CommandHandler;
+  commandCatalog?: (input: Inbound) => Promise<{ name: string; description?: string; kind?: "skill" }[]>;
   /** Called after anything that may change persistable state; resolves when written. */
   onStateChange?: () => void | Promise<void>;
   private timer?: NodeJS.Timeout;
@@ -435,6 +436,12 @@ export class Harness {
   }
 
   // ---------------------------------------------------------------- lifecycle
+
+  async channelSlashCommands(name: string, sender: string, sessionKey: string) {
+    const channel = this.channels.get(name);
+    if (!channel || !this.commandCatalog) return [];
+    return this.commandCatalog(this.channelIngress(channel, { source: "channel", sessionKey, sender, text: "", replyTo: { channel: name, target: sessionKey } }));
+  }
 
   /** Channel ingress provenance: strip any adapter-supplied operator stamp, then stamp only inputs that
    * this adapter delivers for its own reply channel with its declared operator sender. */
