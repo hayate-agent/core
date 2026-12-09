@@ -172,7 +172,9 @@ export interface Execution {
   controlRevision?: number;
   parentContinuation?: { requestId: string; executionHash: string; evidence: string; fingerprint: string; resumedManualPause?: boolean; at: number };
   terminalAt?: number;
-  question?: { id: string; text: string; answer?: string; retainedAssessment?: boolean; eventId?: string; /** Swarm proposal: only the authenticated operator may answer. */ swarm?: true };
+  question?: { id: string; text: string; answer?: string; retainedAssessment?: boolean; eventId?: string; /** Swarm proposal: only the authenticated operator may answer. */ swarm?: true;
+    /** Settled worker turn waiting for the authenticated job operator. */
+    worker?: { intentKey: string; session: string } };
   /** Durable receipt for the current stalled-assessment notification. */
   assessmentStalledEventId?: string;
   /** Question episode represented by the stalled notification. */
@@ -340,6 +342,9 @@ export class ExecutionStore {
             (item.question.answer !== undefined && (typeof item.question.answer !== "string" || item.question.answer.length > 8000)) ||
             (item.question.retainedAssessment !== undefined && typeof item.question.retainedAssessment !== "boolean") ||
             (item.question.swarm !== undefined && (item.question.swarm !== true || item.question.retainedAssessment)) ||
+            (item.question.worker !== undefined && (!item.question.worker || item.question.swarm || item.question.retainedAssessment ||
+              typeof item.question.worker.intentKey !== "string" || ![`step:${item.id}:`, `turn:${item.id}:`].some(prefix => item.question!.worker!.intentKey.startsWith(prefix)) ||
+              typeof item.question.worker.session !== "string" || !item.question.worker.session.startsWith(`dispatch:${item.id}:`))) ||
             (item.question.eventId !== undefined && (typeof item.question.eventId !== "string" || !item.question.eventId)))) throw Error("Invalid execution question");
         if (item.assessmentStalledEventId !== undefined && (typeof item.assessmentStalledEventId !== "string" || !item.assessmentStalledEventId)) throw Error("Invalid assessment notification receipt");
         if (item.terminalAt !== undefined && (!Number.isSafeInteger(item.terminalAt) || item.terminalAt < 0)) throw Error("Invalid terminal timestamp");
@@ -518,7 +523,7 @@ export class ExecutionStore {
         input.id !== `dispatch-event:${receipt.eventId}`) return false;
     const task = this.data.executions.find(item => item.id === input.hostEvent!.executionId && item.parent === input.sessionKey);
     const question = task?.question;
-    return !!task && !!question && question.id === receipt.id && question.eventId === receipt.eventId &&
+    return !!task && !!question && !question.worker && question.id === receipt.id && question.eventId === receipt.eventId &&
       (question.answer === undefined ? task.status === "paused" : activeAnsweredTurn && task.status !== "cancelled") && !task.parentStopped && !task.ownershipHold &&
       this.executionTaskAllowed(task) &&
       (task.dependency?.expiresAt === undefined || task.dependency.expiresAt > this.now()) &&
@@ -1345,13 +1350,32 @@ export class ExecutionStore {
       this.event(draft, task, "status", text);
     });
   }
-  ask(id: string, token: string, text: string, retainedAssessment = false, swarm = false): Promise<void> {
+  ask(id: string, token: string, text: string, retainedAssessment = false, swarm = false,
+    worker?: { intentKey: string; report: string }): Promise<void> {
     return this.mutate(draft => {
       const task = this.owned(draft, id, token);
       if (swarm && (retainedAssessment || task.intent)) throw Error("Swarm proposal requires an effect-free boundary");
       // Trusted strategy may ask about retained review evidence. The intent
       // stays unresolved; an answer cannot settle it or authorize effect replay.
-      if (task.intent && !retainedAssessment) throw Error("Cannot ask with unresolved effect intent");
+      if (worker) {
+        const ref = task.dependency?.taskRef;
+        const book = draft.taskBook;
+        if (swarm || retainedAssessment || !ref || !book || !taskOpen(book, ref) || !book.tasks.some(row => row.id === ref.id && row.backgroundJob))
+          throw Error("Worker questions require an open background job");
+        // A question parks the current turn; it does not admit new work or
+        // approve the report. Preserve any concurrent steering for the next
+        // claim, where it is consumed alongside the operator’s answer.
+        const session = `dispatch:${id}:${token}`;
+        if (task.intent?.key !== worker.intentKey || task.recoverySession !== session || worker.report.length > 64000 ||
+            draft.turns?.some(turn => turn.sessionKey === session && turn.toolEvidence?.calls.some(call => call.state !== "settled")))
+          throw Error("Worker question requires a settled turn with no unresolved tool calls");
+        // Settle the completed worker turn and publish the question atomically.
+        // There must never be a ready checkpoint that would replay that turn.
+        task.settledEffect = { key: worker.intentKey, result: worker.report };
+        delete task.intent;
+        task.restarts = 0;
+        draft.turns = draft.turns?.filter(turn => turn.sessionKey !== session);
+      } else if (task.intent && !retainedAssessment) throw Error("Cannot ask with unresolved effect intent");
       if (retainedAssessment) {
         const saved = task.checkpoint ? JSON.parse(task.checkpoint) : undefined;
         if (!saved?.assessment?.mainClarification || saved.assessment.index !== saved.outcomes?.length ||
@@ -1364,7 +1388,8 @@ export class ExecutionStore {
       // later notification for this one. This does not release the intent.
       delete task.assessmentStalledEventId;
       delete task.assessmentStalledQuestionId;
-      task.question = { id: randomUUID(), text, ...(retainedAssessment ? { retainedAssessment: true } : {}), ...(swarm ? { swarm: true as const } : {}) };
+      task.question = { id: randomUUID(), text, ...(retainedAssessment ? { retainedAssessment: true } : {}), ...(swarm ? { swarm: true as const } : {}),
+        ...(worker ? { worker: { intentKey: worker.intentKey, session: `dispatch:${id}:${token}` } } : {}) };
       task.status = "paused";
       delete task.workerRetry;
       delete task.assessmentHold;
@@ -1571,6 +1596,7 @@ export class ExecutionStore {
       if (backgroundJob && (!operator || task.question.swarm || task.ownershipHold || task.dependency?.taskRef?.id !== backgroundJob.id ||
           task.dependency.taskRef.generation !== backgroundJob.generation || !draft.taskBook || !taskOpen(draft.taskBook, backgroundJob) ||
           (task.dependency.expiresAt !== undefined && task.dependency.expiresAt <= this.now()))) throw Error("Background job question is no longer eligible");
+      if (task.question.worker && (!operator || !backgroundJob)) throw Error("Worker questions can only be answered by the background job operator");
       // A swarm proposal is an operator decision; Main/models cannot accept it.
       if (task.question.swarm && !operator) throw Error("Swarm proposals are answered only by the operator (/swarm)");
       if (task.question.swarm) {
