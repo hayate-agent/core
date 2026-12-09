@@ -9,7 +9,7 @@
     "context-plugin.ts": "1da424038b5f5dd8e88999d86c4b26fecca5d21ca4170b83fdba9958eef787f0",
     "context-strategy-plugin.ts": "104c0e4a9b9619d361a8089b43724986366bc3665993c2146268e5f847698643",
     "continuation-plugin.ts": "e5485881f09b871912fa5574af6fe9c7b323abe01b03b8876cd235b436595a7d",
-    "cron-report-plugin.ts": "528d1f1e91ba62871dad23bbdea8a9b61185964bd54ba37f14e858dc4762cd21",
+    "cron-report-plugin.ts": "a1c09e878c3ba381f6600f7273df910b98af029419faaf4d96fd22fb8d1b1bf5",
     "cron-report-processing.ts": "c2dd4c396ffd53066ae26de5eac7158b4d0bcd0d8bb3a23c0d873c0af37814c2",
     "cron-reports.ts": "e89fa911968b20e35d351ca6c2d217434f35dd07a46ea70f6f27bdc5ed811d59",
     "dispatcher-plugin.ts": "8dcafde10d1aa6676835b89571ef9dfaf51bdbb026cec81aa133b7e9c7be27c6",
@@ -48,7 +48,7 @@
     "review.ts": "43f8f31a3cabeee3ea85a6599093e924124f8e5eadea8ab4c95a84a2c7ec4124",
     "session-observer-plugin.ts": "53de3d2a70d69f6a37ed8abfedd44ec234486a31ddfd36ee63757bb69d2d8a38",
     "session-query-plugin.ts": "dce91d90b0e75f015e19460419febfe71a43058a8dcc2fa9e16024576f8f2586",
-    "session-query-worker.py": "c5b363256e089d7f3fd476a937c38b95ca04215c043693f89dc239fa54bd4e22",
+    "session-query-worker.py": "fcc3a89d0804373a771c6c0703d99e66fa6abb3d912a1d8743ab14df9cb1cd74",
     "subagent-plugin.ts": "5b7ae55c28e50c48ce0a3671c400245ee0fd725ce7c5ad6866a8e63f0b65cd5e",
     "tool-result-projector.ts": "330b5c3a536153222e879abda872c366c0fc09fa47db351395a5dae357edc890",
     "typesafe-api-plugin.ts": "62b7d06bdd696027099a9f77af713cafa071f91144d611c1ec4d06d95769d0df",
@@ -58,6 +58,6 @@
     "wasm-tools-plugin.ts": "438c6ac8899e283e4268f51ef451275bf16a37b584db84ee8302a26200cc70de"
   },
   "repository": "https://git.vanillacore.net/harness/plugins",
-  "revision": "0cc7af0d70440d4caf24f7ac810e8c730bc406d3",
+  "revision": "18332a479678b1f57ad124325b80c4cf9550066e",
   "schema": 1
 }
