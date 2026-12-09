@@ -193,8 +193,9 @@ test("start honours the earliest deadline of every carrier and shows live work f
   const started = [f.task(), f.harness.taskBudgetStatus("matrix:room", "m1").task].find(task => task.state === "active")!;
   assert.equal(started.expiresAt, later, "the started carrier keeps the binding deadline");
   const child = await f.store.submit("matrix:room", "req-m1", "worker", "direct", 1, { taskId: "m1", original: "JA? DANN TESTE ES?!", depth: 0, expiresAt: later });
+  assert.equal(f.harness.orderRuntime(f.ref.id), "eingereiht", "a queued worker does not make the order look active");
   await f.store.claim(child.id);
-  assert.equal(f.harness.orderRuntime(f.ref.id), "Worker aktiv", "live work in another chat is shown");
+  assert.equal(f.harness.orderRuntime(f.ref.id), "Worker aktiv", "claimed work in another chat is shown");
 });
 
 test("stop aborts a running turn that has no delivery ID (console/timer input)", async t => {
