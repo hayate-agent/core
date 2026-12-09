@@ -941,8 +941,33 @@ export function parseCommand(text: string): { name: string; args: string } | und
   return m ? { name: m[1].toLowerCase(), args: m[2] ?? "" } : undefined;
 }
 
+function registeredCommand(ctx: CommandContext, name: string) {
+  const builtin = BY_NAME.get(name);
+  return builtin ? { builtin, plugin: undefined } : { builtin: undefined, plugin: ctx.pluginCommands?.get(name) };
+}
+
 /** Install the command layer on a harness. Unknown /words fall through to the agent. */
 export function installCommands(ctx: CommandContext): void {
+  ctx.harness.commandCatalog = async input => {
+    if (input.literal || input.source === "api" || input.source === "host") return [];
+    const names = new Set([...BY_NAME.keys(), ...(ctx.pluginCommands?.keys() ?? [])]);
+    const admin = isAdmin(ctx, input);
+    const entries: Awaited<ReturnType<NonNullable<typeof ctx.harness.commandCatalog>>> = [];
+    for (const name of names) {
+      const { builtin, plugin } = registeredCommand(ctx, name);
+      const command = builtin ?? plugin;
+      if (command && (!command.admin || admin) && parseCommand(`/${name}`)?.name === name) {
+        entries.push({ name, description: command.help });
+      }
+    }
+    await ctx.reloadSkills();
+    for (const skill of ctx.skills()) {
+      if (names.has(skill.name) || parseCommand(`/${skill.name}`)?.name !== skill.name) continue;
+      names.add(skill.name);
+      entries.push({ name: skill.name, description: skill.description, kind: "skill" });
+    }
+    return entries;
+  };
   ctx.harness.operatorBudgetActorAllowed = actor => isOperatorActor(actor, ctx.admins, channel => ctx.harness.channels.get(channel)?.operatorSender);
   ctx.harness.commandHandler = async (input) => {
     const reset = naturalBudgetReset(input.text);
@@ -963,9 +988,8 @@ export function installCommands(ctx: CommandContext): void {
     }
     const parsed = parseCommand(input.text);
     if (!parsed) return false;
-    const cmd = BY_NAME.get(parsed.name);
+    const { builtin: cmd, plugin } = registeredCommand(ctx, parsed.name);
     if (!cmd) {
-      const plugin = ctx.pluginCommands?.get(parsed.name);
       if (plugin) {
         if (plugin.admin && !isAdmin(ctx, input)) reply(ctx, input, message(resolveLanguage(ctx.language?.get(), { kind: "system" }), "command.adminOnly"));
         else {

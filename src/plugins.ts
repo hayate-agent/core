@@ -214,6 +214,8 @@ export interface PluginAPI {
   readonly cron?: HostCron;
   /** The usable models with their reasoning levels, read-only (for a model picker in the chat header). */
   readonly models?: HostModels;
+  /** Read the slash catalog as the sender of a registered channel, without submitting input. */
+  readonly slashCommands?: (channel: string, sender: string, sessionKey: string) => Promise<{ name: string; description?: string; kind?: "skill" }[]>;
   /** Effective plugin configuration file in home (installation file plus operator-released agent overlay keys). */
   readonly config?: import("./config-overlays.js").HostConfig;
   readonly services: PluginServices;
@@ -274,7 +276,7 @@ export class PluginHost {
   private loading?: Promise<void>;
   private stopping?: Promise<void>;
 
-  load(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "mcpOAuth" | "orders" | "models" | "cron" | "config" | "externalMcpToolGuard">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
+  load(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "mcpOAuth" | "orders" | "models" | "slashCommands" | "cron" | "config" | "externalMcpToolGuard">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
     if (this.closed || this.closing) return Promise.reject(new Error("Plugin host is closed"));
     if (this.loading) return Promise.reject(new Error("Plugin activation already in progress"));
     const loading = this.activate(files, context, reserved, reservedChannels, bundled, optionalModules);
@@ -283,7 +285,7 @@ export class PluginHost {
     return loading;
   }
 
-  private async activate(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "mcpOAuth" | "orders" | "models" | "cron" | "config" | "externalMcpToolGuard">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
+  private async activate(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "mcpOAuth" | "orders" | "models" | "slashCommands" | "cron" | "config" | "externalMcpToolGuard">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
     if (this.closed) throw new Error("Plugin host is closed");
     const names = new Set([...reserved, ...this.commands.keys()]);
     const channelNames = new Set([...reservedChannels, ...this.channels.keys()]);
