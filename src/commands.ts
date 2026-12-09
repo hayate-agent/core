@@ -510,7 +510,12 @@ export const COMMANDS: Command[] = [
       }
       const ids = store.sessionTaskIds(input.sessionKey);
       const jobs = store.tasks().filter(task => task.backgroundJob && ids.has(task.id));
-      const describe = (job: typeof jobs[number]) => `${job.id} · ${ctx.harness.orderRuntime(job.id) ?? job.technical.state} · ${job.original.slice(0, 140)}`;
+      const describe = (job: typeof jobs[number]) => {
+        let end = 140;
+        if (job.original.charCodeAt(end - 1) >= 0xD800 && job.original.charCodeAt(end - 1) <= 0xDBFF &&
+          job.original.charCodeAt(end) >= 0xDC00 && job.original.charCodeAt(end) <= 0xDFFF) end--;
+        return `${job.id} · ${ctx.harness.orderRuntime(job.id) ?? job.technical.state} · ${job.original.slice(0, end)}`;
+      };
       if (!action) return jobs.slice(-20).map(describe).join("\n") || "No background jobs in this chat.";
       const [jobId, questionId] = target.split(/\s+/, 2);
       const job = jobs.find(job => job.id === jobId);
