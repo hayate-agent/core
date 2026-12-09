@@ -1,5 +1,5 @@
 {
-  "contentDigest": "36c25d6655ec7af48943a32895c4bfdf0fe7639193e72a63b3e29eea6f2a9a74",
+  "contentDigest": "14b44f1c6f6df924ad79e3c62542c25a2e667ba3a1801b78477f69a34c6bfcbc",
   "files": [
     {
       "mode": "100644",
@@ -769,7 +769,7 @@
     {
       "mode": "100644",
       "path": "src/cli.ts",
-      "sha256": "def1205ab9eb36d4b82ffe78fb3bbcc7f9b76ce0abc8990a74999a05412884f6"
+      "sha256": "4ecbc47b10f5abb287eb2adeaea3f3a71ce84aecd35ce9791beeba4852d13863"
     },
     {
       "mode": "100644",
@@ -908,6 +908,11 @@
     },
     {
       "mode": "100644",
+      "path": "src/dispatch-progress-plugin.ts",
+      "sha256": "98057ef0d54abb74bf4bba93c778c7a6432927f82446182997a532814d666fa0"
+    },
+    {
+      "mode": "100644",
       "path": "src/dispatch-recovery-plugin.ts",
       "sha256": "aecc8d29f018607f4aaf41e3bf18eff6f3c1e935ade844964c374ccf52ec341f"
     },
@@ -924,7 +929,7 @@
     {
       "mode": "100644",
       "path": "src/dispatcher-runtime.ts",
-      "sha256": "7e4af82f204c51e7e4983f9ba466525eb61baa416070486dc5a39916d729a482"
+      "sha256": "065a435ecde677d286000b67f93dacf5d4a4ea100b792a1aaab2339d31c90de0"
     },
     {
       "mode": "100644",
@@ -979,7 +984,7 @@
     {
       "mode": "100644",
       "path": "src/execution.ts",
-      "sha256": "e8a3f7582e78a26a374d89bfa4fe71f0ff10b79e4c6aa5036f5567d6614554b6"
+      "sha256": "25f7d7638fb411dcaac63327ccf011b00ef5de1c69311b2c8f59b92abb1c3cb9"
     },
     {
       "mode": "100644",
@@ -1239,7 +1244,7 @@
     {
       "mode": "100644",
       "path": "src/notification-routing.ts",
-      "sha256": "1cf60b624897461af1987e312bc9824a7cc6859771a0d1d5ca20cb2e0d2a3a07"
+      "sha256": "40702e930f0ab0b4e82ec7febef1d7fba9e949735443026e4c1a4559a084097b"
     },
     {
       "mode": "100644",
@@ -2520,6 +2525,11 @@
       "mode": "100644",
       "path": "test/dispatch-plan-history-plugin.test.ts",
       "sha256": "d436a6e2370b494a1d044366e42df0be70888e9086e68488c5866ceae8956b54"
+    },
+    {
+      "mode": "100644",
+      "path": "test/dispatch-progress.test.ts",
+      "sha256": "4ce8f0ef7f6478a13790a7ebcc3f730a384eb9540746abd3a71b39f05a049339"
     },
     {
       "mode": "100644",
@@ -5510,5 +5520,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "9d55d428ca60046d1cb6633bd58826e66428624f",
   "schema": 1,
-  "sourceSHA": "005c778228a8d11b1aa65aca83b79c97d74aa125"
+  "sourceSHA": "d33b1b1bbd5502cf09546e82964e7ad446f8f449"
 }
