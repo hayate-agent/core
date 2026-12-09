@@ -142,6 +142,7 @@ export interface HarnessOptions {
   /** Native children retain their own durable result owner, not a dispatcher claim. */
   nativeSubagentExecution?: (input: Inbound) => import("./execution.js").Execution | undefined;
   pendingNativeSubagent?: (key: string, taskId?: string) => boolean;
+  nativeSubagentActivity?: (key: string, taskId: string) => "queued" | "running" | undefined;
   /** Externally owned workers must recover through their own durable ledger, never inbox replay. */
   externallyRecoveredSession?: (sessionKey: string) => boolean;
   /** Trusted installation deadline, independent of model continuation plans. */
@@ -1077,9 +1078,10 @@ export class Harness {
     if (!carriers.length) return undefined;
     // Live work in ANY chat carrying the order wins over the newest carrier's held state.
     if (carriers.some(({ s, task }) => s.current?.taskId === task.id)) return "läuft";
-    if (carriers.some(({ s, task }) => this.opts.pendingNativeSubagent?.(s.key, task.id) ||
+    if (carriers.some(({ s, task }) => this.opts.nativeSubagentActivity?.(s.key, task.id) === "running" ||
       this.opts.executionStore?.list(s.key).some(child => child.status === "running" && this.mayDependOn(child, task.id, task)))) return "Worker aktiv";
     if (carriers.some(({ s, task }) => s.queue.some(input => input.taskId === task.id) ||
+      this.opts.nativeSubagentActivity?.(s.key, task.id) === "queued" ||
       this.opts.executionStore?.list(s.key).some(child => child.status === "ready" && this.mayDependOn(child, task.id, task)))) return "eingereiht";
     const { task } = this.orderSessionTask(orderId)!;
     if (task.state === "stopped") return "gestoppt";

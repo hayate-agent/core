@@ -608,6 +608,7 @@ async function main(argv: string[]): Promise<void> {
       ? !!subagents.resultExecution(input) : !!dispatchRuntime?.hostEventAllowed(input)),
     nativeSubagentExecution: input => subagents.resultExecution(input),
     pendingNativeSubagent: (key, taskId) => subagents.pending(key, taskId),
+    nativeSubagentActivity: (key, taskId) => subagents.activity(key, taskId),
     // Reserve this namespace even with dispatch disabled: stale opaque turns
     // must be reconciled through the ledger, not replayed by Harness startup.
     externallyRecoveredSession: key => key.startsWith("dispatch:"),
