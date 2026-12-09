@@ -95,7 +95,7 @@ import { operatorRulesPlugin } from "./operator-rules-plugin.js";
 import { SudoSessions, SudoStore, sudoSecretAccess } from "./sudo.js";
 import { ConfigOverlays, configOverlayPlugin, hostConfig } from "./config-overlays.js";
 import { Components } from "./components.js";
-import { taskLifecyclePlugin } from "./task-lifecycle-plugin.js";
+import { backgroundJobGuidance, taskLifecyclePlugin } from "./task-lifecycle-plugin.js";
 import { taskLifecycleAuthorizer, taskEvidenceCloseAuthorizer } from "./task-lifecycle-review.js";
 import { taskPriorityPlugin } from "./task-priority-plugin.js";
 import { operatorPriorityIntent } from "./priority-intent.js";
@@ -452,7 +452,7 @@ async function main(argv: string[]): Promise<void> {
     projectToolResults: (messages, policy) => (strategies.current ?? disabledContextStrategies).project(messages, policy),
     modelDefaults: () => ({ revision: settings.revision, model: effectiveModels().model, thinking: effectiveModels().thinking }),
     tools: (() => {
-      const workflow = workflowTools(config.tools, config.memory.enabled, false);
+      const workflow = workflowTools(config.tools, config.memory.enabled, false, config.taskLifecycle?.explicitChatJobs);
       const tools = workflow?.length ? [...new Set([...workflow, ...(reviewModule?.modelTools ?? [])])] : workflow;
       return dispatchPolicy.enabled && tools?.length ? [...new Set([...tools, "plugin_dispatch", "plugin_dispatch_decisions", "plugin_dispatch_plan_history", "plugin_dispatch_recovery", "plugin_worker_tasks"])] : tools;
     })(),
@@ -620,7 +620,7 @@ async function main(argv: string[]): Promise<void> {
     capabilityContext: input => capabilityContext({
       revision: settings.revision, sessionKey: input.sessionKey,
       selectedTools: (() => {
-        const workflow = workflowTools(config.tools, config.memory.enabled, false);
+        const workflow = workflowTools(config.tools, config.memory.enabled, false, config.taskLifecycle?.explicitChatJobs);
         const tools = workflow?.length ? [...new Set([...workflow, ...(reviewModule?.modelTools ?? [])])] : workflow;
         return dispatchPolicy.enabled && tools?.length ? [...new Set([...tools, "plugin_dispatch", "plugin_dispatch_decisions", "plugin_dispatch_plan_history", "plugin_dispatch_recovery", "plugin_worker_tasks"])] : tools;
       })(),
@@ -650,7 +650,8 @@ async function main(argv: string[]): Promise<void> {
       plugins.policies.assertReady();
     },
     reportOutput: (input, output) => plugins.reportProcessing.record(input, output),
-    reportContext: input => plugins.reportProcessing.context(input),
+    reportContext: async input => [await plugins.reportProcessing.context(input),
+      config.taskLifecycle?.explicitChatJobs && config.tools?.length !== 0 ? backgroundJobGuidance(input) : ""].filter(Boolean).join("\n"),
     turnCommitted: async (input) => { await improvement?.committed(input); },
     continuationDeadline: input => config.completionCheck?.authorizations?.[input.sessionKey]?.expiresAt,
     topicLabeler: hashtag.topicLabeler,

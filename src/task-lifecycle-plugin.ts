@@ -1,8 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
+import type { Inbound } from "./types.js";
 import type { Harness } from "./harness.js";
 import type { PluginModule } from "./plugins.js";
 import { renderTask, withSettledTodos, type TaskTodo } from "./task-lifecycle.js";
 import type { TaskLifecycleVerdict } from "./task-lifecycle-review.js";
+
+export function backgroundJobGuidance(input: Pick<Inbound, "source" | "operatorSurface" | "explicitBackgroundJob">): string {
+  if (input.source !== "channel" || input.operatorSurface !== true || input.explicitBackgroundJob) return "";
+  return "Background jobs are available via plugin_background_job. When the operator asks in ordinary chat for authorized work to run independently or once later, use this tool in the current turn; do not make the operator type a command. Do not schedule ordinary questions, feedback, or hashtag references. Confirm scheduling only after a successful tool receipt.";
+}
 
 /** Thin Core command/tool surface; it does not own state or schedule a judge loop. */
 export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, proposal: object, signal?: AbortSignal) => Promise<TaskLifecycleVerdict>,
