@@ -18,7 +18,8 @@ export interface DispatchContext {
   /** Host observation only; does not change execution authority or ownership. */
   workerDiagnostic?(text: string): Promise<void>;
   /** Persists a question and suspends this execution; never returns normally. */
-  question?(text: string, retainedAssessment?: boolean, swarm?: boolean): Promise<never>;
+  question?(text: string, retainedAssessment?: boolean, swarm?: boolean,
+    worker?: { intentKey: string; report: string }): Promise<never>;
   intent(key: string, replay: "safe" | "unsafe", route?: import("./model-roles.js").ModelPair, decisionRevision?: number): Promise<void>;
   settleIntent(key: string, result: string, checkpoint: string, decisionRevision?: number): Promise<void>;
   /** Authenticated parent data, not authority expansion or verdict override. */
@@ -290,8 +291,8 @@ export class Dispatcher {
           await this.store.workerDiagnostic(task.id, token, text);
           void this.flushEvents().catch(this.report);
         },
-        question: async (text, retainedAssessment, swarm) => {
-          check(); await this.store.ask(task.id, token, text, retainedAssessment, swarm);
+        question: async (text, retainedAssessment, swarm, worker) => {
+          check(); await this.store.ask(task.id, token, text, retainedAssessment, swarm, worker);
           void this.flushEvents().catch(this.report);
           throw new ExecutionClaimConflict("Execution waiting for answer");
         },

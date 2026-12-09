@@ -47,7 +47,7 @@ function retainFixture(t: import("node:test").TestContext, fixture: { home: stri
 }
 /** Real Harness, store and dispatcher; fake model runtime emitting observed selection and tool events. */
 async function setup(t: import("node:test").TestContext, script: Script, opts: { roles?: ModelRoles; unavailable?: string[]; home?: string; file?: string;
-  manualProgress?: boolean; retainedTranscript?: string; validators?: ValidatorRegistry; runtimeProvenance?: () => import("../src/dispatcher-sequential.js").WorkerRuntimeProvenance; http?: (request: PlannerHttpRequest) => Promise<PlannerHttpOutcome> } = {}) {
+  backgroundJobs?: boolean; direct?: boolean; manualProgress?: boolean; retainedTranscript?: string; validators?: ValidatorRegistry; runtimeProvenance?: () => import("../src/dispatcher-sequential.js").WorkerRuntimeProvenance; http?: (request: PlannerHttpRequest) => Promise<PlannerHttpOutcome> } = {}) {
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
   const home = opts.home ?? await mkdtemp(path.join(os.tmpdir(), "seq-dispatch-"));
@@ -106,14 +106,15 @@ async function setup(t: import("node:test").TestContext, script: Script, opts: {
   };
   const store = new ExecutionStore(file); await store.load();
   let bridge!: DispatcherRuntime;
-  const harness = new Harness({ runtime, tickMs: 60000, busyMode: "queue", beforeExecution: input => bridge.beforeTurn(input.sessionKey) });
+  const harness = new Harness({ runtime, tickMs: 60000, busyMode: "queue", beforeExecution: input => bridge.beforeTurn(input.sessionKey),
+    ...(opts.backgroundJobs ? { executionStore: store, taskLifecycle: { enabled: true, explicitChatJobs: true } } : {}) });
   harness.onStateChange = async () => {};
   bridge = new DispatcherRuntime(harness, store, undefined, () => ({ config: opts.roles ?? roles, defaults }), opts.validators ?? legacyValidatorRegistry(), opts.runtimeProvenance);
   harness.addChannel(bridge.channel);
   const events: ExecutionEvent[] = [];
   const errors: unknown[] = [];
   let settle!: () => void; let settled = new Promise<void>(r => { settle = r; });
-  const dispatcher = new Dispatcher(store, bridge.sequential, 1, async event => {
+  const dispatcher = new Dispatcher(store, opts.direct ? bridge.strategy : bridge.sequential, 1, async event => {
     events.push(event);
     if (event.type === "result" || (event.type === "status" && ["blocked", "paused"].includes(event.status ?? ""))) settle();
   }, error => errors.push(String(error)));
@@ -152,6 +153,90 @@ async function setup(t: import("node:test").TestContext, script: Script, opts: {
     } };
 }
 const state = (checkpoint?: string) => JSON.parse(checkpoint!) as SequentialState;
+
+for (const mode of ["sequential", "direct", "concurrent parent decision"] as const) test(`a job worker asks a business question and continues after the operator answers (${mode})`, async t => {
+  const direct = mode === "direct";
+  const race = mode === "concurrent parent decision";
+  let enter!: () => void;
+  const entered = new Promise<void>(resolve => { enter = resolve; });
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const steering = "Limit inspection to health endpoints";
+  let turns = 0;
+  const question = "Which environment should I inspect: staging or production?";
+  const task = "Inspect the requested environment; ask if it is not specified.";
+  const f = await setup(t, {
+    plan: steps(["inspect the chosen environment", "simple"]),
+    worker: async prompt => {
+      turns++;
+      if (prompt.includes('"answer":"staging"')) {
+        if (race) assert.ok(prompt.includes(steering), "resumed worker receives the pending decision as well as the answer");
+        return "Inspected staging\nSTEP-STATUS: complete";
+      }
+      assert.equal(turns, 1, "do not replay the effect-capable worker turn before an answer");
+      if (race) { enter(); await held; }
+      return `STEP-STATUS: question: ${question}`;
+    },
+  }, { backgroundJobs: true, direct });
+  const ref = await f.store.enrollTask("parent", "job", task, "start-job", "operator", undefined, true);
+  await f.dispatcher.start();
+  const execution = await f.dispatcher.submitScheduled("parent", "job-worker", task, { taskId: "job", taskRef: ref, original: task, depth: 0 },
+    direct ? { model: "p/default", thinking: "high" } : undefined);
+  if (race) {
+    try {
+      await entered;
+      const receipt = await f.dispatcher.decide("parent", execution.id, "worker-question-race", steering);
+      assert.equal(receipt.state, "pending");
+    } finally { release(); }
+  }
+  await f.dispatcher.waitForExecution(execution.id);
+  await f.dispatcher.flushEvents();
+  const pending = f.store.list("parent")[0]!;
+  assert.equal(pending.status, "paused");
+  assert.equal(pending.question?.text, question);
+  if (race) assert.equal(pending.decisions?.[0]?.state, "pending");
+  assert.equal(pending.settledEffect?.result, `STEP-STATUS: question: ${question}`);
+  const questionId = pending.question!.id;
+  assert.ok(questionId);
+  const event = f.events.find(event => event.type === "question");
+  assert.ok(event);
+  assert.match(f.bridge.eventText(event), new RegExp(`/jobs answer ${ref.id} ${questionId}`));
+  assert.equal(f.store.questionAllowed({ id: `dispatch-event:${event.id}`, source: "host", sessionKey: "parent",
+    hostEvent: { executionId: execution.id, question: { id: questionId, eventId: event.id } },
+    text: f.store.questionText(execution.id, pending.question!) }), false, "operator question must not activate Main");
+  const retained = new ExecutionStore(f.file); await retained.load();
+  assert.equal(retained.list("parent")[0]?.question?.id, questionId);
+  assert.equal(retained.list("parent")[0]?.intent, undefined);
+  assert.equal(f.calls.worker.length, 1);
+  assert.equal(f.calls.review.length, 0, "a worker question is not a request for validator escalation");
+  await assert.rejects(f.store.answer("parent", execution.id, questionId, "production"), /only.*operator/i);
+  // WebUI's Answer action sends this command on the authenticated channel;
+  // test the actual Core ingress and command handler, not a direct store write.
+  const { installCommands } = await import("../src/commands.js");
+  let send: (input: import("../src/types.js").Inbound) => Promise<void>;
+  const webui = { name: "workspaces", operatorSender: "webui", send: async () => {},
+    start: async (accept: typeof send) => { send = accept; }, stop: async () => {} };
+  await f.harness.replaceGateway(webui.name, webui);
+  installCommands({ harness: f.harness, approvals: { mode: "off", tools: [] }, admins: [], agent: "test",
+    reloadSkills: async () => {}, skills: () => [], restart: async () => {},
+    personality: { available: async () => [], set: async () => {} } });
+  assert.equal(f.harness.backgroundJobQuestions("parent", ref.id, ref.generation)[0]?.question?.id, questionId);
+  const answer = { id: "webui-answer", source: "channel" as const, sessionKey: "parent", sender: "webui",
+    replyTo: { channel: webui.name, target: "parent" }, text: `/jobs answer ${ref.id} ${questionId} staging` };
+  await send!({ ...answer, id: "impostor-answer", sender: "guest", operatorSurface: true });
+  await send!({ ...answer, id: "stale-answer", text: `/jobs answer ${ref.id} stale staging` });
+  assert.equal(f.store.list("parent")[0]?.question?.answer, undefined);
+  await send!(answer);
+  assert.equal(f.store.list("parent")[0]?.question?.answer, "staging");
+  await f.dispatcher.kick();
+  await f.dispatcher.waitForExecution(execution.id);
+  const completed = f.store.list("parent")[0]!;
+  assert.equal(completed.id, execution.id);
+  assert.equal(completed.status, "completed");
+  assert.match(completed.result!, /Inspected staging/);
+  assert.equal(f.calls.worker.length, 2);
+  if (race) assert.equal(completed.decisions?.[0]?.state, "applied");
+});
 
 test("uncertain assessment asks Main once, retains effects, and stops identical retries", async t => {
   const f = await setup(t, {
