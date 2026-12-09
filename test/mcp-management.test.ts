@@ -24,6 +24,31 @@ async function fixture(t: import("node:test").TestContext) {
   return { home, settings, manager, op, notifications, reloads: () => reloads };
 }
 
+test("slash and WebUI account setup open only the advertised same-origin owner form", async t => {
+  const f = await fixture(t);
+  let advertised: string | undefined, requested = 0;
+  const server = createServer((req, res) => {
+    requested++;
+    assert.equal(req.url, '/.well-known/oauth-authorization-server/hayate-oauth');
+    assert.equal(req.headers.authorization, undefined);
+    res.end(JSON.stringify({ hayate_account_setup_endpoint: advertised }));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address(); assert.ok(address && typeof address !== 'string');
+  const origin = `http://127.0.0.1:${address.port}`;
+  await f.manager.execute(`add hermes ${origin}/mcp`, f.op);
+  advertised = `${origin}/hayate-oauth/account`;
+  assert.ok((await f.manager.execute('account hermes', f.op)).endsWith(advertised));
+  assert.deepEqual(await f.manager.webHost(f.home).accountSetup('hermes'), { url: advertised });
+  await assert.rejects(f.manager.execute('account hermes extra', f.op), /without credentials/);
+  assert.equal(requested, 2);
+  advertised = 'https://other.invalid/hayate-oauth/account';
+  await assert.rejects(f.manager.webHost(f.home).accountSetup('hermes'), /does not advertise/);
+  advertised = undefined;
+  await assert.rejects(f.manager.execute('account hermes', f.op), /does not advertise/);
+});
+
 test("native MCP CRUD preserves unrelated configuration, persists enablement and hides credentials", async t => {
   const f = await fixture(t);
   assert.match(await f.manager.execute("status", f.op), /disabled/);
