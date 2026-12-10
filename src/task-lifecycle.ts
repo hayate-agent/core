@@ -316,6 +316,23 @@ export function retireTasks(book: TaskBook, scopes: readonly string[], now: numb
   }
   return ids;
 }
+/** Chat-only mandates stop at the Jobs cutover. Their evidence is retained;
+ * neither a scheduled occurrence nor an explicitly admitted job is a chat order. */
+export function isChatOrder(task: CoreTask): boolean {
+  return !task.scheduled && task.backgroundJob !== true;
+}
+export function archiveChatOrders(book: TaskBook, now: number): string[] {
+  const archived: string[] = [];
+  for (const task of book.tasks) {
+    if (task.operatorStatus !== "open" || !isChatOrder(task)) continue;
+    task.operatorStatus = "unresolved";
+    task.revision++;
+    receipt(task, `jobs-cutover:${task.generation}`, "operator-close", "operator-config:taskLifecycle.explicitChatJobs", now,
+      taskDigest([task.id, "jobs-cutover"]), "Legacy chat order archived without completing or replaying its work");
+    archived.push(task.id);
+  }
+  return archived;
+}
 export function renderTask(task: CoreTask): string {
   const state = task.operatorStatus === "done" ? "Auftrag erledigt" : task.operatorStatus === "unresolved" ? "Altauftrag: Operatorentscheidung erforderlich" : "Auftrag offen";
   const lines = [`${state} · ${task.id} · Generation ${task.generation}, Revision ${task.revision}`, task.original.slice(0, 800)];

@@ -11,8 +11,11 @@ Set `taskLifecycle.explicitChatJobs: true` in the agent configuration to separat
 normal chat and API turns from managed work. Chat replies, feedback and status
 questions still use conversation history and durable turn settlement, but do not
 create new operator orders or start unattended continuations. Explicit scheduled
-work is unchanged. Existing orders are not migrated or closed; `/orders` still
-inspects historical orders, while the chat's background job list shows only jobs.
+work is unchanged. At startup, existing open chat orders are archived without
+replaying them, marking the underlying work complete, or creating jobs from ambiguous
+historical intent. Their sources, plans and receipts remain inspectable; they cannot
+be restarted in Jobs mode. `/orders` is not registered in Jobs mode; the chat's
+background job list shows only explicit jobs.
 Topics/hashtags remain conversation references; crons remain separate triggers.
 
 From an authenticated operator chat, the agent can use `plugin_background_job`

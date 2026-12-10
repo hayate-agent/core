@@ -16,6 +16,30 @@ async function setup() {
   return { dir, store, enroll };
 }
 
+test("Jobs cutover durably fences legacy chat orders without finishing them or interrupting jobs and schedules", async t => {
+  const { dir, store, enroll } = await setup();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const chat = await enroll("workspace:chat", "unverified historical work");
+  const job = await store.enrollTask("workspace:chat", "t:job", "actual background work", "src:job", "operator", undefined, true);
+  const cron = await store.enrollTask("workspace:chat", "t:cron", "scheduled work", "src:cron", "schedule");
+  const original = store.coreTask(chat.id)!;
+  assert.deepEqual(await store.archiveChatOrders(), [chat.id]);
+  const reload = new ExecutionStore(path.join(dir, "executions.json"));
+  await reload.load();
+  assert.equal(reload.taskIsOpen(chat), false);
+  assert.equal(reload.taskIsOpen(job), true);
+  assert.equal(reload.taskIsOpen(cron), true);
+  const archived = reload.coreTask(chat.id)!;
+  assert.equal(archived.operatorStatus, "unresolved");
+  assert.deepEqual(archived.technical, original.technical);
+  assert.deepEqual(archived.sources, original.sources);
+  assert.match(archived.receipts.at(-1)!.reason!, /without completing or replaying/);
+  assert.deepEqual(await reload.archiveChatOrders(), []);
+  const harness = new Harness({ runtime: new FakeRuntime(() => ""), executionStore: reload,
+    taskLifecycle: { enabled: true, explicitChatJobs: true } });
+  await assert.rejects(harness.operatorTaskDecision(chat.id, "reopen", "operator:1", "reopen", "workspace:chat"), /read-only/);
+});
+
 test("orders bound only to a retired conversation scope close with an operator receipt; evidence stays and reopen works", async t => {
   const { dir, store, enroll } = await setup();
   t.after(() => rm(dir, { recursive: true, force: true }));

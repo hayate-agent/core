@@ -313,6 +313,11 @@ async function main(argv: string[]): Promise<void> {
     workerRetryMax: () => dispatcherConfig(settings.effective().dispatcher).workerRetryMax,
   });
   await executions.load();
+  // Fence retired chat mandates before channels, timers or worker recovery can run.
+  if (config.taskLifecycle?.explicitChatJobs) {
+    const archived = await executions.archiveChatOrders();
+    if (archived.length) log(`archived ${archived.length} legacy chat orders without replay`);
+  }
   const maintenanceJournal = new MaintenanceJournal(path.join(config.home, "update-maintenance.json"));
   await maintenanceJournal.load();
   await maintenanceJournal.recover();

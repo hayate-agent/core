@@ -1,4 +1,4 @@
-import { TaskPlanError, retireTasks as retireBookTasks, retirableTaskIds, enrollTask, sourceSeqOf, operatorTransition, commitTaskOutcome, expireInactiveTasks, validateTaskBook, taskOpen, type TaskBook, type TaskRef, type TaskOutcome, type CoreTask, type TaskReceipt, taskDigest, renderTask, evidenceClose, laterOperatorInput } from "./task-lifecycle.js";
+import { TaskPlanError, retireTasks as retireBookTasks, retirableTaskIds, archiveChatOrders as archiveBookChatOrders, isChatOrder, enrollTask, sourceSeqOf, operatorTransition, commitTaskOutcome, expireInactiveTasks, validateTaskBook, taskOpen, type TaskBook, type TaskRef, type TaskOutcome, type CoreTask, type TaskReceipt, taskDigest, renderTask, evidenceClose, laterOperatorInput } from "./task-lifecycle.js";
 import { validCronCheckpoint } from "./cron-checkpoint.js";
 import { executionMetadata, type ExecutionMetadata } from "./builtin-plugins/execution-metadata.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -1079,6 +1079,16 @@ export class ExecutionStore {
   }
   /** Operator-retired conversation scopes (taskLifecycle.retiredSessions). A proven no-op neither
    * clones nor rewrites the ledger, so this is cheap on every tick. */
+  archiveChatOrders(): Promise<string[]> {
+    const isOpenChatOrder = (task: CoreTask) => task.operatorStatus === "open" && isChatOrder(task);
+    return this.mutate(async draft => {
+      if (!draft.taskBook) return [];
+      for (const task of draft.taskBook.tasks) if (isOpenChatOrder(task)) await this.archiveTaskReceipts(task);
+      const archived = archiveBookChatOrders(draft.taskBook, this.now());
+      validateTaskBook(draft.taskBook);
+      return archived;
+    }, undefined, data => !data.taskBook?.tasks.some(isOpenChatOrder)).then(ids => ids ?? []);
+  }
   retireTasks(scopes: readonly string[]): Promise<string[]> {
     return this.mutate(async draft => {
       if (!draft.taskBook) return [];
