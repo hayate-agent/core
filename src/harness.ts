@@ -2929,10 +2929,10 @@ export class Harness {
     if (this.resetDiscarded.has(input)) return;
     if (this.resetAdmissionBlocked(input)) throw Error("Conversation reset in progress; retry input");
     const s = this.state(input.sessionKey);
-    // A steer must reach the running prompt now, not wait behind that prompt
-    // for topic classification. Avoid an unjournaled external labeler call;
-    // explicit hashtags are still assigned by prepareTopic below.
-    if (this.forcedSteer.has(input)) await this.prepareTopic(input, undefined, true);
+    // Steering a running turn is not a new conversation turn. Match /steer:
+    // keep explicit hashtags, but do not queue behind semantic topic labeling.
+    if (this.forcedSteer.has(input) || (input.source === "channel" && input.deliveryMode === "steer" && s.running))
+      await this.prepareTopic(input, undefined, true);
     if (this.needsTopic(input)) {
       input.id ??= `ingress:${randomUUID()}`;
       input.outputTags = undefined;
