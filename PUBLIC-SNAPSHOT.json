@@ -1,5 +1,5 @@
 {
-  "contentDigest": "936f4332f4ff544cb185c1c37521911ef81134c488944f33a67ee3b63028440e",
+  "contentDigest": "355ede892b53261ee2e9d2fdb55030f19f7c726e6c446dd803ce37ec53e97f7d",
   "files": [
     {
       "mode": "100644",
@@ -999,7 +999,7 @@
     {
       "mode": "100644",
       "path": "src/external-mcp-tool-guard.ts",
-      "sha256": "600f578ebe11e9a3763810d97a624fdd5a9f8f76ff364e0d7d7a6d505dc72dbc"
+      "sha256": "c42e89898b5844ec3c8edff759ce7d97dc67a89445bcbdc6adf4c9048e57636b"
     },
     {
       "mode": "100644",
@@ -1024,7 +1024,7 @@
     {
       "mode": "100644",
       "path": "src/harness.ts",
-      "sha256": "abf0ea4856cfc776ac7fdc4e73d570b8efed181187dfdcbed8f26ceebe280125"
+      "sha256": "63095f25c80075d5f70877558824db9fdac065388c4d9f8cd5ff5592aebfecce"
     },
     {
       "mode": "100644",
@@ -1319,7 +1319,7 @@
     {
       "mode": "100644",
       "path": "src/plugins.ts",
-      "sha256": "7f54e01024053de6f514a6b333c7c75710c523754b585803e8f96799ed153a8c"
+      "sha256": "97689a64de794fb9d25bba43db0aae29e118e91fbf304d09e3347b89e999bea8"
     },
     {
       "mode": "100644",
@@ -2839,7 +2839,7 @@
     {
       "mode": "100644",
       "path": "test/external-mcp-tool-guard.test.ts",
-      "sha256": "b0701128b6e9eb986c8e5303af4729e80f5078664bc18fcf099879f6e4a88793"
+      "sha256": "4c840d0026b354af1a92e072d4c24968b7323a81e77935c450facc5e26cb0554"
     },
     {
       "mode": "100644",
@@ -3999,7 +3999,7 @@
     {
       "mode": "100644",
       "path": "test/plugin-channels.test.ts",
-      "sha256": "73c822fba3f78c2011f355d0bbb94659909800051ff8881c22ebc1f0ca196b5f"
+      "sha256": "1f057feb3a88567142dd9b9d0a746e71a16ea8ac54e673ca1cbe04cb708a8828"
     },
     {
       "mode": "100644",
@@ -5520,5 +5520,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "00f79cc96027f035c2e10e66e0ec0612ef514a68",
   "schema": 1,
-  "sourceSHA": "ea25d11b996fb7e10039887376ba14b0c9dfb915"
+  "sourceSHA": "3487780ba40d9bd6dc43abb5072b5f308ee91a57"
 }

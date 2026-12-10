@@ -73,6 +73,8 @@ export interface PluginChannel {
 
 export interface PluginChannelControl {
   readonly finalReplies?: 1;
+  /** This host applies the MCP OAuth tool guard to per-conversation sessions. */
+  readonly mcpConversationSessions?: 1;
   cancel(session: string, id: string): Promise<"queued" | "running" | false>;
 }
 
@@ -107,6 +109,7 @@ function wrapChannel(channel: PluginChannel): Channel {
       await deliver(input);
     }, control ? Object.freeze({
       ...(control.finalReplies === 1 ? { finalReplies: 1 as const } : {}),
+      ...(name === "mcp" ? { mcpConversationSessions: 1 as const } : {}),
       // Namespaced exactly like delivered inputs: a channel can only address its own sessions and ids.
       cancel: (session: string, id: string) => {
         if (typeof session !== "string" || !session || typeof id !== "string" || !id) return Promise.reject(new Error("Invalid cancel target"));
