@@ -29,7 +29,7 @@ export function dashboardToolName(server: string, tool: string): string {
   const hash = createHash("sha256").update(`${server.length}:${server}\0${tool}`).digest("hex").slice(0, 16);
   return `mcph_${hash}_${`${server}_${tool}`.replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 50)}`;
 }
-const DASHBOARD_MAX_TOOLS = 64, DASHBOARD_MAX_RESULT = 180_000 /* stays below the 200 000 byte relay/ledger envelope */, DASHBOARD_IDLE_MS = 60_000;
+const DASHBOARD_MAX_RESULT = 180_000 /* stays below the 200 000 byte relay/ledger envelope */, DASHBOARD_IDLE_MS = 60_000;
 
 export class McpUserError extends Error {
   constructor(public readonly key: MessageKey, locale = "en") { super(message(locale, key)); }
@@ -504,9 +504,9 @@ export class McpManagement {
         });
       } catch { continue; }
     }
-    return found.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "read" ? -1 : 1)).slice(0, DASHBOARD_MAX_TOOLS);
+    return found.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "read" ? -1 : 1));
   }
-  /** Runs one tool from `dashboardTools`. The name must be in the current list; nothing else is reachable. */
+  /** Runs one currently exposed tool, independent of dashboard catalog pagination. */
   async dashboardCall(cwd: string, name: string, args: Record<string, unknown>, options: { readOnly?: boolean; signal?: AbortSignal } = {}): Promise<unknown> {
     if (typeof name !== "string" || !args || typeof args !== "object" || Array.isArray(args)) throw Error("Invalid dashboard tool call");
     const epoch = this.epoch; // everything below is valid only for this configuration state

@@ -16,6 +16,7 @@ const tools = [
   { name: 'unmarked', inputSchema: { type: 'object', properties: {} } },
   { name: 'broken', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
   { name: 'secret', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+  ...(process.argv[3] === 'many' ? Array.from({ length: 64 }, (_, i) => ({ name: 'read_' + i, inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } })) : []),
 ];
 import { existsSync } from 'node:fs';
 // A server that changes its mind: once <flag> exists, list_tickets is no longer read-only.
@@ -39,7 +40,7 @@ createInterface({ input: process.stdin }).on('line', line => {
 // "close-ticket" contains a character that is not allowed in a name, so its name carries the hash of the exact (server, tool) pair.
 const CLOSE = dashboardToolName("ado", "close-ticket");
 
-async function fixture(t: import("node:test").TestContext, enabled = true) {
+async function fixture(t: import("node:test").TestContext, enabled = true, many = false) {
   const home = await mkdtemp(path.join(os.tmpdir(), "hayate-mcp-dashboard-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   const settings = new SettingsService(path.join(home, "settings.local.yaml"), { mcp: { enabled } }); await settings.load();
@@ -47,7 +48,7 @@ async function fixture(t: import("node:test").TestContext, enabled = true) {
   t.after(() => manager.close());
   const server = path.join(home, "ado.mjs"); await writeFile(server, SERVER);
   const op: McpOperator = { cwd: home, owner: "owner/session", notify: () => {} };
-  await manager.execute(`add ado -- "${process.execPath}" "${server}" "${path.join(home, "flip")}"`, op);
+  await manager.execute(`add ado -- "${process.execPath}" "${server}" "${path.join(home, "flip")}"${many ? " many" : ""}`, op);
   return { home, manager, op, settings };
 }
 
@@ -59,6 +60,13 @@ test("dashboards get the tools of enabled MCP servers; only server-declared read
   assert.equal(byName[CLOSE], "write", "explicitly not read-only");
   assert.equal(byName.mcp__ado__unmarked, "write", "no mark means write, never read");
   assert.ok(tools.every(tool => /^[A-Za-z0-9_.:-]{1,80}$/.test(tool.name)), "names are valid for the dashboard protocol");
+});
+
+test("a dashboard can call an exposed write after more than 64 reads", async t => {
+  const f = await fixture(t, true, true); const host = f.manager.dashboardHost(f.home);
+  assert.ok((await host.list()).findIndex(tool => tool.name === CLOSE) >= 64);
+  await assert.rejects(host.call(CLOSE, { id: 7 }, { readOnly: true }), /not read-only/);
+  assert.equal(await host.call(CLOSE, { id: 7 }), "closed 7");
 });
 
 test("a dashboard can run a read tool and gets the data, a failing tool reports the error", async t => {

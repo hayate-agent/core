@@ -1,5 +1,5 @@
 {
-  "contentDigest": "1bda44361a6117f18e29c3252f6aa7d8d74c6aabe8dd82bc0f78932edcee6ada",
+  "contentDigest": "0a27a2fec6eae4b5b0e80e3df9e6d4abd16594d4270e0e680f25b9b937c4728d",
   "files": [
     {
       "mode": "100644",
@@ -1139,7 +1139,7 @@
     {
       "mode": "100644",
       "path": "src/mcp-management.ts",
-      "sha256": "8786fdad289fd289a0184138f094839c33d01baacb08c8983ac0fa9fd219791e"
+      "sha256": "26db6ebff62a8eaf1fea760cf7b52a4f21e3a96e6482b0d626564e03f79333a2"
     },
     {
       "mode": "100644",
@@ -3429,7 +3429,7 @@
     {
       "mode": "100644",
       "path": "test/mcp-dashboard-tools.test.ts",
-      "sha256": "f0f22058806027198761bb407f1be97cfcbf7cd1313fc8576b2c1325ee2c10ec"
+      "sha256": "f78702d875711aed4b4ce9cd2dc0da5382c52aad15f7566a2fe17df61ead054c"
     },
     {
       "mode": "100644",
@@ -5520,5 +5520,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "e5cea9c4392d8f20ce4142406d6c289d4941eb06",
   "schema": 1,
-  "sourceSHA": "8e66fd2486605d036ca2249dc77fdb2ee43f37cc"
+  "sourceSHA": "8c38bd28b16b81efffe8e1163c2d3e13c0695670"
 }
