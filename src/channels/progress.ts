@@ -37,6 +37,8 @@ export class GatewayProgress {
   event(event: TurnEvent): void {
     if (this.closed || this.mode === "off") return;
     if (event.type === "model_queue") {
+      if (this.count >= 50) return;
+      this.count++;
       this.pending.push(event.state === "waiting" ? "⏳ Wartet auf lokale Modellkapazität; noch keine eigene Modellaktivität."
         : event.state === "admitted" ? "Lokale Modellanfrage zugelassen; Anbieterfortschritt noch unbekannt." : "Warten auf lokale Modellkapazität abgebrochen.");
       this.flush();
@@ -50,6 +52,8 @@ export class GatewayProgress {
       return;
     }
     if (event.type === "compaction") {
+      if (this.count >= 50) return;
+      this.count++;
       this.pending.push(event.state === "started" ? "⏳ Kontext wird komprimiert."
         : event.state === "completed" ? "✓ Kontextkomprimierung abgeschlossen."
           : `⚠ Kontextkomprimierung ${event.state === "cancelled" ? "abgebrochen" : "fehlgeschlagen"}; Originalkontext bleibt erhalten.`);
