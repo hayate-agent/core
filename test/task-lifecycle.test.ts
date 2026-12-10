@@ -457,7 +457,7 @@ test("order command dispatch rejects synthetic channel labels under open-admin b
   assert.equal(store.coreTask(ref.id)!.operatorStatus, "done");
 });
 
-test("conversation schedules one CI follow-up, and only the due tick executes it", async t => {
+test("the agent schedules a follow-up without model approval, and only the due tick executes it", async t => {
   const { store } = await storeFixture(t);
   let now = 10_000;
   const seen: string[] = [];
@@ -465,7 +465,7 @@ test("conversation schedules one CI follow-up, and only the due tick executes it
   const runtime = new FakeRuntime(text => { seen.push(text); return "OK"; });
   const h = new Harness({ runtime, executionStore: store, now: () => now, taskLifecycle: { enabled: true, explicitChatJobs: true },
     reportContext: async input => backgroundJobGuidance(input) });
-  await taskLifecyclePlugin(h, async (_key, proposal) => (proposal as { delayMs?: number }).delayMs === 1_800_000).activate({ registerCommand() {}, registerTool(value: import("../src/plugins.js").PluginTool) { if (value.name === "plugin_background_job") tool = value; } } as any);
+  await taskLifecyclePlugin(h, async () => { assert.fail("Job creation must not call the lifecycle reviewer"); }).activate({ registerCommand() {}, registerTool(value: import("../src/plugins.js").PluginTool) { if (value.name === "plugin_background_job") tool = value; } } as any);
   assert.ok(tool);
   const args = { task: "Check the CI run", delayMs: 1_800_000, requestId: "ci" };
   await assert.rejects(() => tool!.execute(args, { sessionKey: msg("").sessionKey }), /authenticated conversation/);
@@ -475,11 +475,11 @@ test("conversation schedules one CI follow-up, and only the due tick executes it
   const { release, waitForStart } = holdNextPrompt(session);
   let id: string;
   try {
-    await h.accept({ ...msg("Prüf die CI in 30 Minuten #ci", "owner"), id: "schedule-ci", operatorSurface: true });
+    await h.accept({ ...msg("Behebe die CI-Regression #ci", "owner"), id: "schedule-ci", operatorSurface: true });
     await waitForStart();
-    assert.match(session.options.at(-1)?.instructions ?? "", /use this tool in the current turn/);
+    assert.match(session.options.at(-1)?.instructions ?? "", /does not need to ask for a job explicitly/);
     assert.doesNotMatch(session.options.at(-1)?.instructions ?? "", /explain.*\/jobs run/);
-    await assert.rejects(() => tool!.execute({ ...args, delayMs: 0 }, { sessionKey: key }), /not authorized/);
+    await assert.rejects(() => tool!.execute({ ...args, delayMs: -1 }, { sessionKey: key }), /Invalid background-job request/);
     assert.equal(store.tasks().length, 0);
     const receipt = await tool.execute(args, { sessionKey: key });
     const job = JSON.parse(String(receipt));
@@ -510,7 +510,7 @@ test("conversation schedules one CI follow-up, and only the due tick executes it
   now++;
   await restored.tick(); await restored.drained();
   await restored.tick(); await restored.drained();
-  assert.deepEqual(seen, ["Prüf die CI in 30 Minuten #ci", "Check the CI run"]);
+  assert.deepEqual(seen, ["Behebe die CI-Regression #ci", "Check the CI run"]);
   assert.equal(store.tasks().length, 1);
 });
 

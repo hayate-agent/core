@@ -1,5 +1,5 @@
 {
-  "contentDigest": "eb4b093b1ded5a30600acd0a3235a3beb50ec679775f95d6649eb3ba4f860ed9",
+  "contentDigest": "1bda44361a6117f18e29c3252f6aa7d8d74c6aabe8dd82bc0f78932edcee6ada",
   "files": [
     {
       "mode": "100644",
@@ -554,7 +554,7 @@
     {
       "mode": "100644",
       "path": "plugins.lock.json",
-      "sha256": "55d57a2e3b0e7e7f74811bcaa64ea7b3310426c36a98d5dc8fe221aa71687c9c"
+      "sha256": "5cfe2887dee2943f0ad83a3b4a7cf25553f825efb7bde68eaf8b4400cdde8883"
     },
     {
       "mode": "100644",
@@ -1639,12 +1639,12 @@
     {
       "mode": "100644",
       "path": "src/task-lifecycle-plugin.ts",
-      "sha256": "1f0cec233ff977d61799e9db63426bcc980e7730b67d276d3f1bfae88f39d50a"
+      "sha256": "111d1cd4886a391d3dd75aa9ebb3addcdc8b2b84c2ef574751f0532476f60537"
     },
     {
       "mode": "100644",
       "path": "src/task-lifecycle-review.ts",
-      "sha256": "345ea47c029a8629fbda1e1725a28dff5a69a758eaaf5347206acf39031714d8"
+      "sha256": "c6cc65da12a619adc7875a92bc59cc7fe4689bb1a7a27f9f517c49daf6c4f92c"
     },
     {
       "mode": "100644",
@@ -4849,7 +4849,7 @@
     {
       "mode": "100644",
       "path": "test/task-lifecycle.test.ts",
-      "sha256": "c18e8120ad27b037dc5a78d37eb1161aaa06267c95984422ef0c38d34422b416"
+      "sha256": "ad0ac3ec1519926ed0332913b9bae96e13b770468e52bfb696674e4948388ee3"
     },
     {
       "mode": "100644",
@@ -5518,7 +5518,7 @@
     }
   ],
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
-  "pluginSHA": "e4a6016568cf5f737b0e36bd1b13cfec3c7f1965",
+  "pluginSHA": "e5cea9c4392d8f20ce4142406d6c289d4941eb06",
   "schema": 1,
-  "sourceSHA": "5025544159c3d90423fa294c3604560595e2fa51"
+  "sourceSHA": "8e66fd2486605d036ca2249dc77fdb2ee43f37cc"
 }
