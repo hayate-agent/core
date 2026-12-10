@@ -37,10 +37,11 @@ test("full progress never reads MCP arguments or results, but retains status", a
 test("heartbeats share the per-turn progress budget", async () => {
   const sent: string[] = [];
   const progress = new GatewayProgress("reduced", async (text) => { sent.push(text); }, 2);
-  for (let i = 0; i < 49; i++) progress.event({ type: "tool", name: "review", phase: "start" });
+  for (let i = 0; i < 49; i++) progress.event({ type: "tool", name: `review${i}`, phase: "start" });
   await new Promise((resolve) => setTimeout(resolve, 40));
   await progress.finish();
-  assert.equal(sent.join("\n").split("läuft weiterhin").length - 1, 1);
+  // One heartbeat message summarizes all 49 active tools, then the budget is spent.
+  assert.equal(sent.join("\n").split("läuft weiterhin").length - 1, 49);
 });
 
 test("long reviews emit truthful heartbeats and stop after completion", async () => {

@@ -60,7 +60,8 @@ export class GatewayProgress {
     let error = event.error;
     if (event.phase === "start") {
       const active = this.active.get(event.name);
-      if (active) { active.count++; this.count++; return; }
+      // Coalesced starts emit no message and must not consume the message budget.
+      if (active) { active.count++; return; }
       if (this.active.size < 50) this.active.set(event.name, { since: Date.now(), count: 1, error: false });
     } else {
       const active = this.active.get(event.name);
