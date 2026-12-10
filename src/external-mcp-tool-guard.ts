@@ -10,7 +10,7 @@ export function guardExternalMcpTool(services: PluginServices, parentOf: (key: s
   const seen = new Set<string>();
   for (let owner: string | undefined = key; owner && !seen.has(owner); owner = parentOf(owner)) {
     seen.add(owner);
-    if (/^plugin:mcp:oauth-[a-f0-9]{64}$/.test(owner) && rule.allowsTool(owner, tool) !== true)
+    if (/^plugin:mcp:oauth-[a-f0-9]{64}(?::chat-[0-9a-f-]{36})?$/.test(owner) && rule.allowsTool(owner, tool) !== true)
       throw new ToolGuardError("external_tool_denied", "Tool not permitted for this MCP identity");
   }
 }

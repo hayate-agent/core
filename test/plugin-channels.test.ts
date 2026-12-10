@@ -220,6 +220,37 @@ test("literal client requests stay separate turns under steer and interrupt busy
   }
 });
 
+test("an explicit MCP steer can only join its exact running turn and returns through its own receipt", async () => {
+  const runtime = new FakeRuntime();
+  const harness = new Harness({ runtime, tickMs: 60000, log: () => {} });
+  const session = `oauth-${"a".repeat(64)}:chat-12345678-1234-4234-8234-123456789abc`;
+  const key = `plugin:mcp:${session}`;
+  const steer = { session, target: "steer", id: "steer", thread: "initial", deliveryMode: "steer", text: "narrow scope" };
+  (globalThis as any).testPluginReplies = [];
+  try {
+    await fixture(literalTransport.replace("name:'clients'", "name:'mcp'"), async host => {
+      for (const channel of host.channels.values()) harness.addChannel(channel);
+      await harness.start();
+      const deliver = (globalThis as any).testPluginDeliver;
+      assert.equal((globalThis as any).testPluginControl.mcpConversationSessions, 1);
+      await assert.rejects(deliver({ ...steer, id: "idle" }), { code: "PRE_DELIVERY_REJECTED" });
+      await harness.sessionFor(key);
+      const fake = runtime.sessions.get(key)!;
+      const release = fake.hold();
+      try {
+        await deliver({ session, target: "initial", text: "first", id: "initial" });
+        while (!harness.state(key).prompting) await new Promise(resolve => setImmediate(resolve));
+        await assert.rejects(deliver({ ...steer, id: "wrong", thread: "other" }), { code: "PRE_DELIVERY_REJECTED" });
+        await deliver(steer);
+        assert.deepEqual(fake.steered, ["narrow scope"]);
+      } finally { release(); }
+      await harness.drained();
+      const replies = (globalThis as any).testPluginReplies.map((r: any) => [r.to.target, r.text]);
+      assert.deepEqual(replies.sort(), [["initial", "echo: first"], ["steer", "echo: first"]]);
+    });
+  } finally { await harness.stop(0); for (const key of ['testPluginReplies','testPluginDeliver','testPluginControl']) delete (globalThis as any)[key]; }
+});
+
 test("cancel ownership binds to the exact input cancel would select, also for colliding ids", async () => {
   const runtime = new FakeRuntime();
   const harness = new Harness({ runtime, tickMs: 60000, log: () => {} });

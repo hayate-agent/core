@@ -397,7 +397,18 @@ export class Harness {
     }
   }
 
+  private isMcpSteering(input: Inbound): boolean {
+    return input.literal === true && input.source === "channel" && input.deliveryMode === "steer" &&
+      input.replyTo?.channel === "mcp" && !!input.replyTo.thread &&
+      /^plugin:mcp:oauth-[a-f0-9]{64}:chat-[0-9a-f-]{36}$/.test(input.sessionKey);
+  }
+
   private holdExplicitDelivery(s: SessionState, input: Inbound): void {
+    if (this.isMcpSteering(input) && input.replyTo) {
+      s.outbox.push(this.outbox.create(s.key, input.replyTo, "The running turn ended before consuming this steering message.", "failed"));
+      s.unsaved = true;
+      return;
+    }
     (s.heldRecoveryInputs ??= []).push(input);
     const task = this.tasks(s).find(t => t.id === input.taskId && t.id !== s.current?.taskId);
     if (task && task.state !== "stopped" && task.state !== "completed") {
@@ -2975,7 +2986,12 @@ export class Harness {
     // API's reply. Queued API requests still receive foreground queue priority.
     // Same for a literal-input channel (external clients): each request is its own turn with its
     // own result and its own cancel target, never steered into or interrupting another.
-    const separateApiTurn = input.source === "api" || s.current?.source === "api" || !!input.literal || !!s.current?.literal ||
+    const mcpSteering = this.isMcpSteering(input);
+    if (mcpSteering && (!s.running || !s.prompting || !s.session || !s.current?.literal || s.stopPending ||
+        s.current.replyTo?.channel !== "mcp" || s.current.replyTo.target !== input.replyTo?.thread)) {
+      throw new PreDeliveryError("The specified MCP turn is not accepting steering");
+    }
+    const separateApiTurn = input.source === "api" || s.current?.source === "api" || (!mcpSteering && (!!input.literal || !!s.current?.literal)) ||
       !!input.explicitBackgroundJob || !!s.current?.explicitBackgroundJob ||
       (this.plainConversationInput(input) && !!s.current?.taskRef) ||
       (!!input.attachments?.length && input.deliveryMode !== "followUp" && input.deliveryMode !== "steer") || (!!s.current?.attachments?.length && input.deliveryMode === undefined);
@@ -3040,7 +3056,7 @@ export class Harness {
           // asynchronous ledger write. Existing open orders receive a clarification;
           // without a running order, retain the input as its own mandate.
           if (input.source === "channel") this.rememberCompletion(s, "user", input.text);
-          if (input.source === "channel" && !this.plainConversationInput(input)) {
+          if (input.source === "channel" && !mcpSteering && !this.plainConversationInput(input)) {
             const runningTask = this.tasks(s).find(task => task.id === turn.taskId);
             const runningRef = runningTask?.taskRef;
             if (this.opts.taskLifecycle?.enabled && runningRef && this.opts.executionStore!.taskIsOpen(runningRef)) {
@@ -3229,6 +3245,7 @@ export class Harness {
         (input.deliveryMode === "steer" || input.deliveryMode === "followUp")) {
       throw new PreDeliveryError("Explicit delivery is unavailable during an isolated API or literal turn; retry when idle");
     }
+    if (mcpSteering) throw new PreDeliveryError("The specified MCP turn is not accepting steering");
     if (deferPump) {
       s.queue.push(input); // accept() saves the inbox, then starts the pump
       return;
@@ -6029,6 +6046,13 @@ export class Harness {
     const foregroundReply = input.source !== "channel" && input.source !== "api" && input.source !== "host"
       ? s.steered?.findLast(item => item.source === "channel") : undefined;
     const replyInput = foregroundReply ?? input;
+    // Keep the original reply address and settle each consumed MCP steering receipt in
+    // the same durable outbox. The gateway projects the shared answer only once.
+    for (const steer of s.steered ?? []) {
+      if (!this.isMcpSteering(steer) || !steer.replyTo) continue;
+      const text = outcome || reply === NO_REPLY ? "" : reply;
+      s.outbox.push({ ...this.outbox.create(s.key, steer.replyTo, text, outcome), ...(!outcome ? { finalReply: true as const } : {}) });
+    }
     // An API run always gets its result (even empty): that is how the run finishes.
     if (replyInput.source === "api" && replyInput.replyTo) {
       const entry = { ...this.outbox.create(s.key, replyInput.replyTo, reply === NO_REPLY ? "" : reply, outcome, input.outputTags), ...(replyInput.progressId ? { progressId: replyInput.progressId } : {}) };
