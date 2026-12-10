@@ -5,6 +5,14 @@ import { message } from "../language.js";
 // PI exposes resource helpers without the server-tool namespace prefix.
 const mcpResourceTools = new Set(["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"]);
 
+// Keep telemetry budgets in UTF-16 units without splitting valid surrogate pairs.
+function progressPrefix(text: string, limit: number): string {
+  let end = limit;
+  if (text.charCodeAt(end - 1) >= 0xD800 && text.charCodeAt(end - 1) <= 0xDBFF &&
+      text.charCodeAt(end) >= 0xDC00 && text.charCodeAt(end) <= 0xDFFF) end--;
+  return text.slice(0, end);
+}
+
 export type ProgressMode = "off" | "reduced" | "full";
 export function progressMode(value = "off"): ProgressMode {
   if (value === "off" || value === "reduced" || value === "full") return value;
@@ -79,7 +87,7 @@ export class GatewayProgress {
       const state = event.phase === "start" ? "usage.tool.started" : error ? "usage.tool.failed" : "usage.tool.completed";
       this.pending.push(`${event.phase === "start" ? "⏳" : error ? "⚠" : "✓"} ${label} ${message(event.locale ?? "en", state)}`);
     } else {
-      this.pending.push(`${event.phase === "start" ? "⏳" : error ? "⚠" : "✓"} ${label}${!event.name.startsWith("mcp__") && !mcpResourceTools.has(event.name) && event.detail ? `\n${event.detail.slice(0, 2000)}` : ""}`);
+      this.pending.push(`${event.phase === "start" ? "⏳" : error ? "⚠" : "✓"} ${label}${!event.name.startsWith("mcp__") && !mcpResourceTools.has(event.name) && event.detail ? `\n${progressPrefix(event.detail, 2000)}` : ""}`);
     }
     this.count++;
     if (!this.scheduled) this.scheduled = setTimeout(() => { this.scheduled = undefined; this.flush(); }, 1500);
@@ -87,7 +95,7 @@ export class GatewayProgress {
   private flush(): void {
     if (!this.pending.length) return;
     // Progress is ephemeral: keep only the newest batch behind a slow sender.
-    this.queuedText = this.pending.splice(0).join("\n\n").slice(0, 8000);
+    this.queuedText = progressPrefix(this.pending.splice(0).join("\n\n"), 8000);
     if (this.draining) return;
     this.draining = true;
     this.sending = this.drain();
