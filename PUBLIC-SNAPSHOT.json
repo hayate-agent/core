@@ -1,5 +1,5 @@
 {
-  "contentDigest": "355ede892b53261ee2e9d2fdb55030f19f7c726e6c446dd803ce37ec53e97f7d",
+  "contentDigest": "3329ccaa1c52fda601fb399361871da6b6bf37d5200018b81a11fc47a171831b",
   "files": [
     {
       "mode": "100644",
@@ -554,7 +554,7 @@
     {
       "mode": "100644",
       "path": "plugins.lock.json",
-      "sha256": "0956a19e86124113750cd527cbed803bd389661a8af92fff343294e8cede6299"
+      "sha256": "55d57a2e3b0e7e7f74811bcaa64ea7b3310426c36a98d5dc8fe221aa71687c9c"
     },
     {
       "mode": "100644",
@@ -5518,7 +5518,7 @@
     }
   ],
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
-  "pluginSHA": "00f79cc96027f035c2e10e66e0ec0612ef514a68",
+  "pluginSHA": "e4a6016568cf5f737b0e36bd1b13cfec3c7f1965",
   "schema": 1,
-  "sourceSHA": "3487780ba40d9bd6dc43abb5072b5f308ee91a57"
+  "sourceSHA": "7b0044cba2fd2364c383204668d8ce86a8924012"
 }
