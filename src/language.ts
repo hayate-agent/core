@@ -46,6 +46,7 @@ export function inferTextLanguage(text: string): string | undefined {
   const sample = text.slice(0, 4000).toLowerCase();
   if ((sample.match(/[а-яё]/g)?.length ?? 0) >= 8) return "ru";
   const words = sample.match(/[a-zäöüßáéíóúñ]+/g) ?? [];
+  if (words.length === 0) return undefined;
   const marks: Record<string, Set<string>> = {
     de: new Set(["und", "der", "die", "das", "ich", "nicht", "bitte", "ist", "mit", "auf", "den", "dem", "auch", "noch", "wird", "für", "eine", "einen", "sind", "wie", "du", "zum", "zur", "schließe", "übernehme", "sämtliche"]),
     en: new Set(["the", "and", "is", "are", "please", "with", "for", "this", "that", "not", "you", "to", "of", "it", "what", "be", "on", "all"]),
