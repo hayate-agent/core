@@ -380,6 +380,33 @@ test("explicit followUp is handed to the native running session before idle inpu
   assert.deepEqual(session.prompts, ["running", "idle"]);
 });
 
+test("explicit Workspace steering reaches the active prompt without waiting for topic labeling", async () => {
+  const runtime = new FakeRuntime();
+  const labelCalls: string[] = [];
+  const harness = new Harness({ runtime, busyMode: "queue", log: () => {},
+    topicLabeler: async text => { labelCalls.push(text); return ["classified"]; },
+  });
+  harness.addChannel(new MemoryChannel());
+  await harness.sessionFor("mem:room1");
+  const session = runtime.sessions.get("mem:room1")!;
+  const release = session.hold();
+  try {
+    await harness.accept(msg("running #active"));
+    await new Promise(resolve => setImmediate(resolve));
+    await harness.accept({ ...msg("change direction"), deliveryMode: "steer" });
+    assert.deepEqual(session.steered, ["change direction"]);
+    assert.deepEqual(session.prompts, ["running #active"]);
+    assert.deepEqual(labelCalls, []);
+  } finally {
+    release();
+    await harness.drained();
+  }
+  assert.deepEqual(session.prompts, ["running #active"]);
+  await harness.accept({ ...msg("start from idle"), deliveryMode: "steer" });
+  await harness.drained();
+  assert.deepEqual(labelCalls, ["start from idle"]);
+});
+
 test("explicit followUp and idle override background yield and steer default", async () => {
   for (const mode of ["followUp", "idle"] as const) {
     const { harness, runtime } = setup();
