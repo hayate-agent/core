@@ -38,7 +38,7 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
         return JSON.stringify(await harness.scheduleConversationJob(ctx.sessionKey, args.task, args.delayMs, args.requestId));
       },
     });
-    api.registerCommand({ name: "orders", admin: true,
+    if (!harness.opts.taskLifecycle?.explicitChatJobs) api.registerCommand({ name: "orders", admin: true,
       help: "Orders: /orders [all|show <id>|start <id>|stop <id>|done <id>|reopen <id>]. In a WebUI/workspace chat the list shows that chat's orders; /orders all and messengers show all. start continues a paused order (fresh independent check), stop ends its work but keeps it open. Operator completion overrides technical validation.",
       async run(args, ctx) {
         if (!ctx.operatorAuthorized || ctx.source !== "channel") throw Error("Authentic operator command ingress required");

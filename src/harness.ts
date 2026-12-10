@@ -1,4 +1,4 @@
-import { renderTask, mergePlanUpdate, commitTaskOutcome, type TaskRef, type TaskTodo, type TaskOutcome } from "./task-lifecycle.js";
+import { renderTask, isChatOrder, mergePlanUpdate, commitTaskOutcome, type TaskRef, type TaskTodo, type TaskOutcome } from "./task-lifecycle.js";
 import { completionFailureDetail } from "./validator.js";
 import { TaskToolEvidenceStore } from "./task-tool-evidence.js";
 /**
@@ -846,6 +846,8 @@ export class Harness {
   async operatorTaskDecision(id: string, action: "close" | "reopen" | "clarify", sourceId: string, text: string, key: string, origin?: Inbound, reservedSeq?: number): Promise<string> {
     const store = this.opts.executionStore; const record = store?.coreTask(id);
     if (!this.opts.taskLifecycle?.enabled || !store || !record) throw Error("Unknown operator task");
+    if (action !== "close" && this.opts.taskLifecycle.explicitChatJobs && isChatOrder(record))
+      throw Error("Legacy chat orders are read-only; create a background job for new work");
     if (origin && this.sessions.get(key)?.current !== origin) throw Error("Originating operator turn changed");
     const currentInput = origin;
     const retained = action === "clarify" ? this.tasks(this.state(key)).find(t =>
@@ -1169,6 +1171,8 @@ export class Harness {
     if (!this.onStateChange) throw Error("Durable persistence required");
     const store = this.opts.executionStore, order = store?.coreTask(orderId);
     if (!this.opts.taskLifecycle?.enabled || !store || !order) throw Error("Unknown order");
+    if (action === "start" && this.opts.taskLifecycle.explicitChatJobs && isChatOrder(order))
+      throw Error("Legacy chat orders are read-only; create a background job for new work");
     const found = this.orderSessionTask(orderId);
     if (!found) throw Error("Order has no retained conversation task; give a new instruction instead");
     const { s, task } = found;

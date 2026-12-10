@@ -1,5 +1,5 @@
 {
-  "contentDigest": "85874491667b34459257050d90bd4e48f04bba09a2c457a93dcfbc3f36673d93",
+  "contentDigest": "936f4332f4ff544cb185c1c37521911ef81134c488944f33a67ee3b63028440e",
   "files": [
     {
       "mode": "100644",
@@ -469,7 +469,7 @@
     {
       "mode": "100644",
       "path": "docs/task-lifecycle.md",
-      "sha256": "8870bd8e17c96e4a3eac5ee214e0dc73064324e9166bf9b79d0b2ba16ba89b92"
+      "sha256": "24aab7f8ebdc530afc4afe17a233c5b71c0ba38b6c48c2c1800b9fb23871d479"
     },
     {
       "mode": "100644",
@@ -769,7 +769,7 @@
     {
       "mode": "100644",
       "path": "src/cli.ts",
-      "sha256": "766247b962cb2ee6e4719ce2826f22ca8edec3720929b3d1f4a0bdbb89a671a2"
+      "sha256": "6e357cc25e99ec7aa88f67e1a74aaa7af42b9933e25cef0683904cb7deca2c78"
     },
     {
       "mode": "100644",
@@ -984,7 +984,7 @@
     {
       "mode": "100644",
       "path": "src/execution.ts",
-      "sha256": "93523d7822058f93445a692e684694fd6d8836defa20e4f77f2a9b680e27c40b"
+      "sha256": "48773096e3e786c26027ece114f21f6124fc9b07ce53c4e66194f48293144144"
     },
     {
       "mode": "100644",
@@ -1024,7 +1024,7 @@
     {
       "mode": "100644",
       "path": "src/harness.ts",
-      "sha256": "f6cd0f3f3bf57d36d8e6f86685192fb0f917ceddf48e036776c31a49d1709d28"
+      "sha256": "abf0ea4856cfc776ac7fdc4e73d570b8efed181187dfdcbed8f26ceebe280125"
     },
     {
       "mode": "100644",
@@ -1639,7 +1639,7 @@
     {
       "mode": "100644",
       "path": "src/task-lifecycle-plugin.ts",
-      "sha256": "5c35839db950f3874223215555d9acae7957dd40777278aa3f32b797d3fcfb66"
+      "sha256": "1f0cec233ff977d61799e9db63426bcc980e7730b67d276d3f1bfae88f39d50a"
     },
     {
       "mode": "100644",
@@ -1649,7 +1649,7 @@
     {
       "mode": "100644",
       "path": "src/task-lifecycle.ts",
-      "sha256": "bad1fdd31c0ffe0ab9fccc6d09e52fbdc09f6fcf020e6aafb596e5efd86d0237"
+      "sha256": "39cb729f2490b58a3cbd26d17e9baea50d49d5c577006da2f7c25ebb75373f6c"
     },
     {
       "mode": "100644",
@@ -4274,7 +4274,7 @@
     {
       "mode": "100644",
       "path": "test/retired-session-orders.test.ts",
-      "sha256": "c2998f1c0d51b79a656332f3ad1ba8900d9a81dbaa4b6d3e49130eb4dd52910a"
+      "sha256": "462df23a4db715edd8d701dee803ae0129d446d53b2d1ca187f6a2303c2baa52"
     },
     {
       "mode": "100644",
@@ -5520,5 +5520,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "00f79cc96027f035c2e10e66e0ec0612ef514a68",
   "schema": 1,
-  "sourceSHA": "636cbe47fae09f287ca28eda828e57576c23d570"
+  "sourceSHA": "ea25d11b996fb7e10039887376ba14b0c9dfb915"
 }
