@@ -24,6 +24,7 @@ export async function captureChangeset(cwd: string, baseRef: string): Promise<Ch
   let diff = await git(root, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--binary", base, "--"]);
   const tracked = (await git(root, ["diff", "--no-renames", "--name-only", "-z", base, "--"])).split("\0").filter(Boolean);
   const untracked = (await git(root, ["ls-files", "--others", "--exclude-standard", "-z"])).split("\0").filter(Boolean).sort();
+  let diffBytes = Buffer.byteLength(diff);
   for (const file of untracked) {
     const absolute = path.resolve(root, file);
     if (!absolute.startsWith(`${root}${path.sep}`)) throw new Error("Invalid changeset path");
@@ -35,9 +36,11 @@ export async function captureChangeset(cwd: string, baseRef: string): Promise<Ch
     if (!isUtf8(body)) throw new Error("Untracked invalid UTF-8 file requires operator review");
     // Byte length makes the framing injective: a body cannot forge another file header.
     const mode = info.mode & 0o100 ? "100755" : "100644";
-    diff += `\nUntracked file ${JSON.stringify(file)} (${body.length} bytes, mode ${mode})\n${body.toString("utf8")}\n`;
-    if (Buffer.byteLength(diff) > LIMIT) throw new Error("Changeset exceeds review size limit");
+    const frame = `\nUntracked file ${JSON.stringify(file)} (${body.length} bytes, mode ${mode})\n${body.toString("utf8")}\n`;
+    diff += frame;
+    diffBytes += Buffer.byteLength(frame);
+    if (diffBytes > LIMIT) throw new Error("Changeset exceeds review size limit");
   }
-  if (Buffer.byteLength(diff) > LIMIT) throw new Error("Changeset exceeds review size limit");
+  if (diffBytes > LIMIT) throw new Error("Changeset exceeds review size limit");
   return { root, base, diff, files: [...new Set([...tracked, ...untracked])].sort(), fingerprint: createHash("sha256").update(base).update("\0").update(diff).digest("hex") };
 }
