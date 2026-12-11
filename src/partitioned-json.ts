@@ -114,7 +114,7 @@ export class PartitionedJson {
         } else values.push(value);
         known.add(ref.hash);
       }
-      document[name] = values;
+      Object.defineProperty(document, name, { value: values, enumerable: true, writable: true, configurable: true });
     }
     // Only adopt a fully verified generation. A missing shard must never look
     // like a missing ledger and silently start empty.
@@ -153,7 +153,7 @@ export class PartitionedJson {
     const collections: Record<string, Reference[]> = {};
     const payloads = new Map<string, string>();
     for (const [name, chunk] of Object.entries(this.arrays)) {
-      const values = header[name];
+      const values = Object.hasOwn(header, name) ? header[name] : undefined;
       delete header[name];
       if (values === undefined) continue;
       if (!Array.isArray(values)) throw Error(`Invalid partition array ${name}`);
@@ -170,7 +170,7 @@ export class PartitionedJson {
         refs.push(ref);
         payloads.set(hash, raw);
       }
-      collections[name] = refs;
+      Object.defineProperty(collections, name, { value: refs, enumerable: true, writable: true, configurable: true });
     }
     const index = encode({ format: "hayate-partitioned-json", version: 1, document: header, collections } satisfies Index);
     if (!this.initialized) await this.load();
