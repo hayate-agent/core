@@ -18,6 +18,10 @@ const validTags = (tags: unknown): tags is string[] => Array.isArray(tags) && ta
 
 /** Code-point-safe prefix bounded by serialized JSON size, including escaping. */
 function jsonPrefix(text: string, budget: number): string {
+  if (Number.isSafeInteger(budget) && budget >= 2) {
+    const ascii = text.slice(0, budget - 2);
+    if (!/[^\x20-\x21\x23-\x5b\x5d-\x7f]/.test(ascii)) return ascii;
+  }
   let result = "", used = 2;
   for (const point of text) {
     const code = point.charCodeAt(0);
