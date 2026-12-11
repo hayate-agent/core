@@ -74,6 +74,9 @@ export async function compactTaskReport(directory: string, text: string): Promis
 export function sliceKeepingReceipts(text: string, limit: number): string {
   if (text.length <= limit) return text;
   let head = text.slice(0, limit);
+  // The hard cap may land between a valid supplementary codepoint's surrogates.
+  const last = head.charCodeAt(head.length - 1), next = text.charCodeAt(head.length);
+  if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) head = head.slice(0, -1);
   const fences = [...text.matchAll(RECEIPT_FENCE)];
   const lost = fences.filter(m => m.index! + m[0].length > limit);
   if (!lost.length) return head;
