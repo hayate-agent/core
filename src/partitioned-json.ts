@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { hash } from "node:crypto";
 import { lstat, open } from "node:fs/promises";
 import { constants } from "node:fs";
 import path from "node:path";
@@ -12,7 +12,7 @@ interface Index {
   document: Record<string, unknown>;
   collections: Record<string, Reference[]>;
 }
-const hashOf = (raw: string) => createHash("sha256").update(raw).digest("hex");
+const hashOf = (raw: string) => hash("sha256", raw, "hex");
 const encode = (value: unknown) => `${JSON.stringify(value)}\n`;
 
 /** One writer, under the host home lock and its owning store's transaction queue.
