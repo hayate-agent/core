@@ -110,7 +110,8 @@ export class PartitionedJson {
         const value = JSON.parse(content);
         if (this.arrays[name]! > 1) {
           if (!Array.isArray(value) || value.length > this.arrays[name]!) throw Error("Invalid partition chunk");
-          values.push(...value);
+          // Configured chunks can exceed the engine's argument-count limit.
+          for (const item of value) values.push(item);
         } else values.push(value);
         known.add(ref.hash);
       }
