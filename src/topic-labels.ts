@@ -37,16 +37,21 @@ function jsonPrefix(text: string, budget: number): string {
  * Only included candidate ids may be selected; never inherit a hidden bundle. */
 export function boundedTopicInput(text: string, candidates: TopicCandidate[], recent: TopicContext[], budget = 3000) {
   const data = { incoming: jsonPrefix(text, Math.min(1600, budget - 64)), candidates: [] as TopicCandidate[], recent: [] as TopicContext[] };
+  let serializedLength = JSON.stringify(data).length;
   for (const item of recent.slice(-8)) {
     const context = { role: item.role, text: jsonPrefix(item.text, 242) };
+    const added = JSON.stringify(context).length + (data.recent.length ? 1 : 0);
+    if (serializedLength + added > budget) continue;
     data.recent.push(context);
-    if (JSON.stringify(data).length > budget) data.recent.pop();
+    serializedLength += added;
   }
   for (const candidate of candidates.slice(-16)) {
     if (!candidate.id || candidate.id.length > 100 || !Array.isArray(candidate.tags) || candidate.tags.length > 24 || !candidate.tags.every(validTag) || data.candidates.some(item => item.id === candidate.id)) continue;
     const item = { id: candidate.id, text: jsonPrefix(candidate.text, 322), tags: [...candidate.tags] };
+    const added = JSON.stringify(item).length + (data.candidates.length ? 1 : 0);
+    if (serializedLength + added > budget) continue;
     data.candidates.push(item);
-    if (JSON.stringify(data).length > budget) data.candidates.pop();
+    serializedLength += added;
   }
   return data;
 }
