@@ -18,7 +18,7 @@ export function repetitions(task: { depth: number; repetition?: RepetitionBudget
   if (!budget) return task.depth;
   if (budget.version !== 1 || !Number.isSafeInteger(budget.repetitions) || budget.repetitions < 0 ||
       !Number.isSafeInteger(budget.attempts) || budget.attempts < 0 || !Array.isArray(budget.evidence) ||
-      budget.evidence.length > 256 || budget.evidence.some(value => typeof value !== 'string')) return 20;
+      budget.evidence.length > 256 || Array.from(budget.evidence).some(value => typeof value !== 'string')) return 20;
   // Older runtimes reset on every different tool result (timestamps, status
   // reads, test duration). Recover the *known* receipt-only tail on load instead
   // of granting twenty more turns to a loop after an upgrade/restart.
