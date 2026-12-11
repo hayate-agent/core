@@ -32,6 +32,8 @@ const safeName = (name: string) => /^[a-zA-Z][a-zA-Z0-9_.:-]{0,63}$/.test(name) 
 /** One bounded timer per actual running process turn; never enqueues a prompt. */
 export class TurnActivity {
   private readonly sequence = ++nextSequence;
+  private readonly snapshotId: string;
+  private readonly snapshotParent?: string;
   private readonly started: number;
   private last: number;
   private lastEmitted: number;
@@ -51,6 +53,8 @@ export class TurnActivity {
     private readonly emit: (event: ActivityEvent) => void, policy: ActivityPolicy = {}, private readonly now = Date.now) {
     // Assignment identity is host-owned, not a live view of caller-owned metadata.
     this.input = { ...input, outputTags: input.outputTags ? [...input.outputTags] : undefined };
+    this.snapshotId = `turn-${identity(this.input.id)}`;
+    this.snapshotParent = this.input.parent ? `context-${identity(this.input.parent)}` : undefined;
     this.enabled = policy.enabled !== false;
     this.started = this.last = this.lastEmitted = now();
     this.interval = Number.isFinite(policy.intervalMs) ? Math.max(1000, Math.min(300000, policy.intervalMs!)) : 30000;
@@ -63,7 +67,7 @@ export class TurnActivity {
   }
   snapshot(): ActivitySnapshot {
     const now = this.now();
-    return { ...this.input, outputTags: this.input.outputTags ? [...this.input.outputTags] : undefined, sequence: this.sequence, id: `turn-${identity(this.input.id)}`, parent: this.input.parent ? `context-${identity(this.input.parent)}` : undefined,
+    return { ...this.input, outputTags: this.input.outputTags ? [...this.input.outputTags] : undefined, sequence: this.sequence, id: this.snapshotId, parent: this.snapshotParent,
       execution: this.execution ? { ...this.execution } : undefined, executionState: this.executionState,
       phase: this.phase, activity: this.activity, tools: [...this.tools.values()].map(tool => ({ ...tool })), elapsedMs: Math.max(0, now - this.started), inactiveMs: Math.max(0, now - this.last) };
   }
