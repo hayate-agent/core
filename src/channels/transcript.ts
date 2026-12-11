@@ -42,7 +42,7 @@ export class ConversationTranscript implements Component {
         const gutter = tint("│", "35", this.color);
         for (const line of component.render(available)) lines.push(truncateToWidth(`${gutter} ${line}`, width));
       } else {
-        lines.push(...component.render(width));
+        for (const line of component.render(width)) lines.push(line);
       }
     }
     return lines;
