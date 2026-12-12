@@ -55,7 +55,7 @@ test("new persona and diagnostics use product name but preserve configured ident
     assert.equal((await diagnose(opts.home)).lines[0], "Hayate Agent diagnostics");
     const sections = personaSections({ soul: "Retain this operator identity." }, { name: "custom-agent" });
     assert.match(sections[0], /running in Hayate Agent/);
-    assert.match(sections[0], /configured agent key is "custom-agent"/);
+    assert.match(sections[0], /agent key "custom-agent"/);
     assert.match(sections.join("\n"), /Retain this operator identity/);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

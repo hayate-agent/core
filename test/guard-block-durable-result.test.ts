@@ -28,12 +28,15 @@ for (const reason of ["guard denied", "final guard denied", "effect was denied b
       afterToolCall: async () => { afterCalls++; return undefined; },
     });
     await store.recordTurnToolEvent("turn", "chat:a", { phase: "end", callId: "call", name: "effect" });
+    const running = (await (async () => { const r = new ExecutionStore(file); await r.load(); return r; })()).turn("turn", "chat:a")!.toolEvidence!.calls[0]!;
+    assert.deepEqual(running.result, { content: outcome.result, isError: true });
     await store.settleTurn("turn", "chat:a", { consumed: [], outbox: [] });
     const reopened = new ExecutionStore(file); await reopened.load();
     const call = reopened.turn("turn", "chat:a")!.toolEvidence!.calls[0]!;
     assert.equal(executions, 0); assert.equal(afterCalls, 0); assert.equal(outcome.isError, true);
     assert.equal(call.state, "settled");
-    assert.deepEqual(call.result, { content: outcome.result, isError: true });
+    // Settlement retires the resolved payload; only its identity stays in the active ledger.
+    assert.equal(call.result, undefined);
     assert.deepEqual(reopened.unresolvedOrderActions(order.id), []);
   });
 }

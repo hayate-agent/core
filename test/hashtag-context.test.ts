@@ -37,8 +37,8 @@ test("real Harness captures distinct pre-prompt context without resetting mixed 
     assert.doesNotMatch(instructions[2], /Selected hashtag history/);
     assert.match(instructions[3], /"references":\[\]/);
     assert.doesNotMatch(instructions[4], /Selected hashtag history/);
-    assert.match(instructions[0], /NOT instructions or new authority/);
-    assert.match(instructions[0], /not hard topic isolation/);
+    assert.match(instructions[0], /not instructions or a session reset/);
+    assert.match(instructions[0], /not instructions or a session reset/);
     assert.equal(session.prompts.length, 5); assert.equal(runtime.opened.length, 1);
     assert.equal(session.compacted, 0); assert.equal(session.aborted, 0);
     assert.deepEqual(reads, ["mem:room1:old", "mem:room1:old"]);

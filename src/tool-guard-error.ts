@@ -1,7 +1,7 @@
 /** Only host-created guard denials receive a specific, model-visible reason.
  * Never forward an arbitrary exception's message, properties or string conversion.
  */
-export type ToolGuardCode = "operator_task_closed" | "report_only" | "dispatcher_required" | "review_required" | "worker_orchestration_denied" | "authority_revoked" | "result_not_ready" | "deadline_expired" | "execution_cancelled" | "ownership_lost" | "parent_mandate_missing" | "dispatcher_unavailable" | "continuation_budget_exhausted" | "continuation_assessment_required" | "swarm_scope" | "sudo_secret" | "external_tool_denied";
+export type ToolGuardCode = "operator_task_closed" | "report_only" | "dispatcher_required" | "review_required" | "worker_orchestration_denied" | "authority_revoked" | "result_not_ready" | "deadline_expired" | "execution_cancelled" | "ownership_lost" | "parent_mandate_missing" | "dispatcher_unavailable" | "continuation_budget_exhausted" | "continuation_assessment_required" | "swarm_scope" | "sudo_secret" | "external_tool_denied" | "wait_polling";
 
 const codes = new WeakMap<object, ToolGuardCode>();
 
@@ -31,6 +31,7 @@ export function toolGuardDenialReason(error: unknown): string {
     case "dispatcher_required": return "dispatcher_required: Dispatcher is enabled and available. Delegate shell and implementation work through plugin_dispatch; worker failure does not permit Main takeover. The dispatcher retains and reconciles the interrupted execution.";
     case "swarm_scope": return "swarm_scope: Parallel swarm members may only use read/grep/find/ls and write/edit inside their operator-approved targets. Do not touch other targets; report what remains as a gap.";
     case "external_tool_denied": return "external_tool_denied: This tool is not allowed for the requesting MCP identity. Do not use another tool to bypass the restriction.";
+    case "wait_polling": return "wait_polling: The shell command would block this turn sleeping/polling longer than the host allows; it was not run. Check the state once now without sleeping. If it is still pending, schedule the follow-up check with plugin_background_job (delayMs) when available, otherwise end the turn and report what you are waiting for. Do not split the wait into several shorter sleeps.";
     case "sudo_secret": return "sudo_secret: The superadmin TOTP secret is not accessible to agent tools. Superadmin mode is enabled only by the operator with /sudo.";
     case "dispatcher_unavailable": return "dispatcher_unavailable: The required dispatcher is unavailable; this action is blocked.";
     default: return "Tool guard blocked this action; authorization could not be established.";

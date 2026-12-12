@@ -76,7 +76,10 @@ export class Dispatcher {
     /** Host-captured address of the parent's current turn; persisted so results return to the requesting room. */
     private readonly origin?: (parent: string) => Execution["origin"],
     /** Live parent metadata, never supplied by workers; undefined means normal. */
-    private readonly parentPriority?: (task: Execution) => TaskPriority | undefined
+    private readonly parentPriority?: (task: Execution) => TaskPriority | undefined,
+    /** Host-owned admission for immediate delegation from a plain conversation turn,
+     * which itself owns no task. The host binds identity to the live turn; never a model selector. */
+    private readonly delegationMandate?: (parent: string) => Promise<Execution["dependency"] | undefined>
   ) {
     if (!Number.isSafeInteger(capacity) || capacity < 1) throw Error("Invalid dispatcher capacity");
     for (const item of [strategy, ...retained])
@@ -149,10 +152,16 @@ export class Dispatcher {
   }
   /** Versioned model-facing capability. Older hosts must fail closed, not ignore the assertion. */
   /** Host supplies the current turn identity; omission is never a context selector. */
-  submitCurrent(parent: string, requestId: string, input: string): Promise<Execution> {
+  async submitCurrent(parent: string, requestId: string, input: string): Promise<Execution> {
     const mandate = this.checkpoint?.(parent);
-    if (!mandate?.taskId) return Promise.reject(Error("parent-mandate-missing: no active host task for delegation"));
-    return this.submitBound(parent, requestId, input, mandate.taskId);
+    if (mandate?.taskId) return this.submitBound(parent, requestId, input, mandate.taskId);
+    // A plain conversation turn owns no task. Main may still hand larger work to
+    // workers: the host admits a delegation mandate bound to that live turn.
+    if (!this.delegationMandate) throw Error("parent-mandate-missing: no active host task for delegation");
+    if (!this.recovered || this.stopped || this.admissionFenced()) throw Error("Dispatcher unavailable");
+    const delegated = await this.delegationMandate(parent);
+    if (!delegated?.taskId) throw Error("parent-mandate-missing: no active host task for delegation");
+    return this.submitBound(parent, requestId, input, delegated.taskId);
   }
   submitBound(parent: string, requestId: string, input: string, expectedTaskId: string): Promise<Execution> {
     return this.submit(parent, requestId, input, expectedTaskId);

@@ -1,0 +1,176 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { IdleRestartGate, IDLE_RESTART_MAX_WAIT_MS } from "../src/idle-restart.js";
+import { SettingsService, runtimeSettingsDefaults } from "../src/settings.js";
+import { defaultConfig } from "../src/config.js";
+import { type CommandContext, installCommands } from "../src/commands.js";
+import { Harness } from "../src/harness.js";
+import { FakeRuntime, MemoryChannel, msg } from "./fakes.js";
+
+const fast = { pollMs: 1, settleMs: 5 };
+
+test("prepared update restarts only after idle has held for the settle period", async () => {
+  let idle = false;
+  const restarts: string[] = [];
+  const gate = new IdleRestartGate({ ...fast, maxWaitMs: 60_000, isIdle: () => idle, restart: reason => { restarts.push(reason); } });
+  const done = gate.request();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(restarts, [], "never restarts while a turn runs");
+  idle = true;
+  await done;
+  assert.deepEqual(restarts, ["idle"]);
+});
+
+test("a short idle gap between turns does not trigger the restart", async () => {
+  let idle = false, flips = 0;
+  const restarts: string[] = [];
+  const gate = new IdleRestartGate({ pollMs: 1, settleMs: 30, maxWaitMs: 60_000,
+    isIdle: () => { flips++; return idle && flips % 5 !== 0; }, restart: reason => { restarts.push(reason); } });
+  const done = gate.request();
+  idle = true;
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.deepEqual(restarts, []);
+  idle = true; flips = 1; // stable from here on
+  const stable = setInterval(() => { flips = 1; }, 1);
+  await done; clearInterval(stable);
+  assert.deepEqual(restarts, ["idle"]);
+});
+
+test("waiting is bounded: without any idle moment the restart still happens", async () => {
+  const restarts: string[] = [];
+  const gate = new IdleRestartGate({ ...fast, maxWaitMs: 20, isIdle: () => false, restart: reason => { restarts.push(reason); } });
+  await gate.request();
+  assert.deepEqual(restarts, ["max-wait"]);
+});
+
+test("repeated prepared notices share one waiter and cancel stops it", async () => {
+  const restarts: string[] = [];
+  const gate = new IdleRestartGate({ ...fast, maxWaitMs: 60_000, isIdle: () => false, restart: reason => { restarts.push(reason); } });
+  const first = gate.request(), second = gate.request();
+  assert.equal(first, second);
+  assert.equal(gate.pending, true);
+  gate.cancel();
+  await first;
+  assert.deepEqual(restarts, []);
+  assert.equal(gate.pending, false);
+});
+
+test("harness reports restart idle only when no turn runs or waits to start", async () => {
+  const runtime = new FakeRuntime();
+  const harness = new Harness({ runtime, busyMode: "queue", tickMs: 60_000, log: () => {} });
+  harness.addChannel(new MemoryChannel());
+  await harness.start();
+  try {
+    await harness.sessionFor("mem:room1");
+    assert.equal(harness.restartIdle(), true);
+    const session = runtime.sessions.get("mem:room1")!;
+    let started!: () => void;
+    const promptStarted = new Promise<void>(resolve => { started = resolve; });
+    const release = session.hold(started);
+    await harness.submit(msg("long task"));
+    await promptStarted;
+    assert.equal(harness.restartIdle(), false, "running turn blocks the restart");
+    release();
+    await harness.drained();
+    assert.equal(harness.restartIdle(), true);
+  } finally { await harness.stop(1000); }
+});
+
+test("default maximum idle wait is 5 minutes", () => {
+  assert.equal(IDLE_RESTART_MAX_WAIT_MS, 5 * 60_000);
+});
+
+test("a live change of the maximum wait applies to a restart already waiting", async () => {
+  let maxWaitMs = 60_000;
+  const restarts: string[] = [];
+  const gate = new IdleRestartGate({ ...fast, maxWaitMs: () => maxWaitMs, isIdle: () => false, restart: reason => { restarts.push(reason); } });
+  const done = gate.request();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(restarts, []);
+  maxWaitMs = 0;
+  await done;
+  assert.deepEqual(restarts, ["max-wait"]);
+});
+
+test("installation config validates idleWaitSeconds", () => {
+  assert.equal(defaultConfig({ home: "/tmp/x", updates: { idleWaitSeconds: 120 } }).updates?.idleWaitSeconds, 120);
+  assert.throws(() => defaultConfig({ home: "/tmp/x", updates: { idleWaitSeconds: 3601 } }), /0 to 3600/);
+  assert.throws(() => defaultConfig({ home: "/tmp/x", updates: { idleWaitSeconds: 1.5 } }), /0 to 3600/);
+  assert.throws(() => defaultConfig({ home: "/tmp/x", updates: { other: 1 } as never }), /0 to 3600/);
+});
+
+test("runtime override persists, layers over the installation value and resets", async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "idle-wait-settings-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const file = path.join(home, "settings.local.yaml");
+  const service = () => new SettingsService(file, runtimeSettingsDefaults({ updates: { idleWaitSeconds: 600 } }));
+  let settings = service(); await settings.load();
+  assert.equal(settings.effective().updates?.idleWaitSeconds, 600);
+  await settings.setUpdateIdleWaitSeconds(90);
+  settings = service(); await settings.load();
+  assert.equal(settings.effective().updates?.idleWaitSeconds, 90);
+  await assert.rejects(settings.setUpdateIdleWaitSeconds(-1), /0 to 3600/);
+  await assert.rejects(settings.setUpdateIdleWaitSeconds(4000), /0 to 3600/);
+  assert.equal(settings.effective().updates?.idleWaitSeconds, 90);
+  await settings.setUpdateIdleWaitSeconds(undefined);
+  settings = service(); await settings.load();
+  assert.equal(settings.effective().updates?.idleWaitSeconds, 600);
+});
+
+test("/update idle-wait shows, sets (seconds or minutes) and resets the maximum wait", async () => {
+  const runtime = new FakeRuntime();
+  const harness = new Harness({ runtime, tickMs: 60_000, busyMode: "queue", log: () => {} });
+  harness.onStateChange = async () => {};
+  const ch = new MemoryChannel(); harness.addChannel(ch);
+  let seconds: number | undefined;
+  const ctx: CommandContext = { harness, approvals: { mode: "off", tools: [] }, skills: () => [], reloadSkills: async () => {},
+    personality: { current: undefined, available: async () => [], set: async () => {} }, admins: ["operator"], agent: "agent", restart: async () => {},
+    updateIdleWait: { get: () => ({ seconds: seconds ?? 300, source: seconds === undefined ? "default" : "runtime override" }),
+      set: async value => { seconds = value; }, pending: () => false } };
+  installCommands(ctx);
+  const send = async (text: string, sender = "operator") => { await harness.submit(msg(text, sender)); await harness.drained(); return ch.sent.at(-1)?.text ?? ""; };
+  assert.match(await send("/update idle-wait"), /at most 300 s .*default/);
+  assert.match(await send("/update idle-wait 2m"), /at most 120 s .*runtime override/);
+  assert.equal(seconds, 120);
+  assert.match(await send("/update idle-wait 45"), /at most 45 s/);
+  assert.match(await send("/update idle-wait soon"), /usage/);
+  assert.equal(seconds, 45);
+  assert.match(await send("/update idle-wait reset"), /at most 300 s .*default/);
+  assert.equal(seconds, undefined);
+  const before = ch.sent.length;
+  await send("/update idle-wait 10", "stranger");
+  assert.equal(seconds, undefined, "non-admins cannot change it");
+  assert.ok(ch.sent.length >= before);
+  await harness.stop(0);
+});
+
+for (const layered of [false, true]) test(`manual edit and removal in settings.local.yaml apply live${layered ? " (settings.d)" : ""}`, async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "idle-wait-live-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  if (layered) await mkdir(path.join(home, "settings.d"));
+  const file = path.join(home, "settings.local.yaml");
+  const settings = new SettingsService(file, runtimeSettingsDefaults({ updates: { idleWaitSeconds: 600 } }));
+  await settings.load();
+  const limit = () => settings.effective().updates?.idleWaitSeconds;
+  assert.equal(limit(), 600);
+  await writeFile(file, "updates:\n  idleWaitSeconds: 0\n");
+  await settings.reload();
+  assert.equal(limit(), 0);
+  // A waiting gate picks the edit up on its next check.
+  await writeFile(file, "updates:\n  idleWaitSeconds: 3600\n");
+  const restarts: string[] = [];
+  const gate = new IdleRestartGate({ ...fast, beforeCheck: () => settings.reload(), maxWaitMs: () => (limit() ?? 300) * 1000,
+    isIdle: () => false, restart: reason => { restarts.push(reason); } });
+  const done = gate.request();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(restarts, []);
+  await writeFile(file, "updates:\n  idleWaitSeconds: 0\n");
+  await done;
+  assert.deepEqual(restarts, ["max-wait"]);
+  await writeFile(file, "{}\n");
+  await settings.reload();
+  assert.equal(limit(), 600, "removal restores the installation value");
+});

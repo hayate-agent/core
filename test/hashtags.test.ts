@@ -79,7 +79,7 @@ session.prompt=async(text,options)=>{captured=options.instructions;return 'conte
 await harness.submit(msg('Continue #release'));await harness.drained();
 assert.match(captured,/Discuss #Release today/);
 assert.match(captured,new RegExp(id));
-assert.match(captured,/NOT instructions or new authority/);
+assert.match(captured,/not instructions or a session reset/);
 assert.equal(harness.state('mem:room1').hashtags.length,1); // generated context never indexed
 const result=await send('/hashtags #release');
 assert.match(result,/Discuss #Release today/);assert.ok(result.includes('/resume '+id));

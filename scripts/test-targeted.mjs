@@ -26,6 +26,48 @@ export function npmScriptFiles(root) {
   } catch { return new Set(); }
 }
 
+/** Default per-test deadline (ms) for CI runs. */
+export const TEST_TIMEOUT_MS = Number(process.env.HAYATE_TEST_TIMEOUT_MS) > 0 ? Number(process.env.HAYATE_TEST_TIMEOUT_MS) : 480_000;
+
+/** True when a TypeScript module declares only types, so nothing is emitted at runtime.
+ *  Conservative: every statement must be an interface, a `;`-terminated type alias, a
+ *  type-only import/export or `export {}`; anything else counts as runtime code. */
+export function typeOnlyModule(source) {
+  let rest = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  // Index just after the bracket that closes the one at `open`, or -1.
+  const close = open => {
+    let depth = 0;
+    for (let i = open; i < rest.length; i++) {
+      if ('{(['.includes(rest[i])) depth++;
+      else if ('})]'.includes(rest[i]) && --depth === 0) return i + 1;
+    }
+    return -1;
+  };
+  // Index just after the first `;` outside brackets, or -1.
+  const statementEnd = from => {
+    let depth = 0;
+    for (let i = from; i < rest.length; i++) {
+      if ('{(['.includes(rest[i])) depth++;
+      else if ('})]'.includes(rest[i])) depth--;
+      else if (rest[i] === ';' && depth === 0) return i + 1;
+    }
+    return -1;
+  };
+  for (;;) {
+    rest = rest.trimStart();
+    if (!rest) return true;
+    let end = -1;
+    const iface = rest.match(/^(?:export\s+)?(?:declare\s+)?interface\s+[\w$]+[^{;]*\{/);
+    if (iface) end = close(iface[0].length - 1);
+    else if (/^(?:export\s+)?(?:declare\s+)?type\s+[\w$]+/.test(rest) ||
+      /^import\s+type\s/.test(rest) || /^export\s+type\s*[{*]/.test(rest) ||
+      /^import\s*\{(?:\s*type\s+[\w$]+(?:\s+as\s+[\w$]+)?\s*,?)+\s*\}\s*from\s/.test(rest) ||
+      /^export\s*\{\s*\}\s*;/.test(rest)) end = statementEnd(0);
+    if (end < 0) return false;
+    rest = rest.slice(end);
+  }
+}
+
 export function selectTests(root, changed, options = {}) {
   options = { npmScripts: npmScriptFiles(root), ...options };
   const files = ['src', 'test', 'scripts'].flatMap(dir => filesUnder(root, dir));
@@ -43,7 +85,9 @@ export function selectTests(root, changed, options = {}) {
     const imports = /\b(?:from\s*|import\s*\(\s*|require\s*\(\s*|import\s*)["'](\.[^"'\r\n]+)["']/g;
     // Type-only imports/exports (`import type`, or braces listing only `type X` specifiers) are
     // erased at runtime; the typecheck that precedes every test run covers them.
-    const runtimeSource = source.replace(/\b(import|export)\s+(type\s+)?(\{[^}]*\}|\*\s+as\s+\w+|\w+)\s*from\s*["'][^"'\r\n]+["']/g, (statement, _kind, typeOnly, clause) =>
+    // `import("./x.js").Name` in a type position is erased at runtime as well. A promise
+    // continuation (`.then/.catch/.finally`) or any call is a real dynamic import and stays.
+    const runtimeSource = source.replace(/\bimport\s*\(\s*["'][^"'\r\n]+["']\s*\)\s*\.\s*(?!(?:then|catch|finally)\b)[A-Za-z_$][\w$]*(?![\w$])(?!\s*\()/g, '').replace(/\b(import|export)\s+(type\s+)?(\{[^}]*\}|\*\s+as\s+\w+|\w+)\s*from\s*["'][^"'\r\n]+["']/g, (statement, _kind, typeOnly, clause) =>
       typeOnly || (clause.startsWith('{') && clause.slice(1, -1).split(',').map(part => part.trim()).filter(Boolean).every(part => /^type\s/.test(part)) && /\S/.test(clause.slice(1, -1))) ? '' : statement);
     for (const match of runtimeSource.matchAll(imports)) {
       const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), match[1]));
@@ -60,7 +104,7 @@ export function selectTests(root, changed, options = {}) {
   }
   // Tests whose module paths are computed at runtime (import(variable), new URL(`../dist/${x}`))
   // cannot be traced to a source file. They are cheap and few, so every source change selects them.
-  const untraceable = [...sources].filter(([file, source]) => file.startsWith('test/') && /\bimport\s*\(\s*(?!["'])|\bdist\/\$\{|path\.join\([^)]*["']dist\//.test(source)).map(([file]) => file);
+  const untraceable = [...sources].filter(([file, source]) => file.startsWith('test/') && /\bimport\s*\((?!\s*["'])|\bdist\/\$\{|path\.join\([^)]*["']dist\//.test(source)).map(([file]) => file);
   // Tests that enumerate a repository directory (readdir/glob/ls-files over a literal "src", "docs/x", ...;
   // test/ itself is guarded by the always-run heavy-class smoke test)
   // guard every file below it (e.g. "no SQLite import anywhere in src"), without naming any of them.
@@ -117,6 +161,12 @@ export function selectTests(root, changed, options = {}) {
     // Docs and recorded development evidence are data: only tests that name them read them.
     if (/^(?:docs|development-evidence)\/|\.md$/.test(file) || file.startsWith('.forgejo/') || file.startsWith('test/fixtures/') || modules.has(file) || /^src\/locales\//.test(file)) {
       // Coverage is judged on traceable tests only; runtime-path tests are added afterwards.
+      // A module of only types, interfaces and type re-exports has no runtime behavior: the typecheck
+      // that precedes every test run covers it completely.
+      if (!affected.size && modules.has(file) && file.startsWith('src/') && typeOnlyModule(sources.get(file) ?? '')) {
+        reasons.push(`${file}: type-only, covered by typecheck`);
+        continue;
+      }
       if (!affected.size && modules.has(file) && file.startsWith('src/')) return full(`No static test coverage: ${file}`);
       // Runtime-path tests and directory walkers are added afterwards; they never count as coverage.
       if (file.startsWith('src/')) for (const test of untraceable) affected.add(test);
@@ -191,7 +241,10 @@ export function main(args, cwd = root) {
   // that gate's process/thread fan-out: tsx also starts an esbuild service.
   // Keep every selected test and its process isolation, but execute files serially
   // with small Node/libuv/esbuild pools (not larger host resource limits).
-  const run = spawnSync(process.execPath, ['--v8-pool-size=1', '--import', 'tsx', '--test', `--test-concurrency=${concurrency}`, ...(shard ? [`--test-shard=${shard}`] : []), ...result.tests], {
+  // A hung test fails by name after TEST_TIMEOUT_MS instead of stalling the whole job until
+  // the container deadline; tests with their own `timeout` option keep that value. Force-exit
+  // ends the file once its tests settled, so a leaked handle (timer, socket) cannot keep it alive.
+  const run = spawnSync(process.execPath, ['--v8-pool-size=1', '--import', 'tsx', '--test', `--test-timeout=${TEST_TIMEOUT_MS}`, '--test-force-exit', `--test-concurrency=${concurrency}`, ...(shard ? [`--test-shard=${shard}`] : []), ...result.tests], {
     // Targeted validation is part of the default class: heavy() tests stay skipped
     // even if the caller's environment carries HAYATE_TEST_CLASS (npm run test:heavy).
     cwd, stdio: 'inherit', env: { ...process.env, HAYATE_TEST_CLASS: '', UV_THREADPOOL_SIZE: '1', GOMAXPROCS: '1' },

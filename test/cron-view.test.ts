@@ -4,6 +4,8 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Scheduler } from "../src/scheduler.js";
+import { Harness } from "../src/harness.js";
+import { FakeRuntime } from "./fakes.js";
 
 const own = { platform: "workspace", chat_id: "chat1", user_id: "op" };
 const jobs = [
@@ -33,6 +35,34 @@ test("a conversation sees its own scheduled jobs and the agent-wide ones, never 
     assert.equal(JSON.stringify(scheduler.view("workspace:chat1")).includes("secret of another chat"), false);
     assert.equal("origin" in view[0] || "deliver" in view[0], false, "no creator or delivery data");
   } finally { scheduler.stop(); await rm(home, { recursive: true, force: true }); }
+});
+
+test("settled occurrence history survives restoring the host sessions and stays in its own chat", async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "cron-history-")), file = path.join(home, "jobs.yaml");
+  const runtime = new FakeRuntime(() => "Done");
+  const harness = new Harness({ runtime, completionCheck: async () => ({ state: "completed" }) });
+  harness.onStateChange = async () => {};
+  const scheduler = new Scheduler(harness, { jobsFile: file, timezone: "UTC" });
+  const restored = new Harness({ runtime: new FakeRuntime(() => { throw Error("No replay expected"); }) });
+  const next = new Scheduler(restored, { jobsFile: file, timezone: "UTC" });
+  try {
+    const configured = { ...jobs[0], deliver: "local" };
+    await writeFile(file, JSON.stringify({ jobs: [configured] }));
+    await scheduler.load();
+    const job = scheduler.find("mine")!;
+    await scheduler.runJob(job, true); await harness.waitForSessionIdle("cron:mine");
+    await scheduler.runJob(job, true); await harness.waitForSessionIdle("cron:mine");
+    const original = scheduler.view("workspace:chat1")[0].occurrences!;
+    assert.deepEqual(original.map(run => run.state), ["completed", "completed"], JSON.stringify(harness.state("cron:mine").tasks?.map(task => [task.id, task.state, task.cronScope, task.anchor?.receivedAt])));
+    assert.equal(new Set(original.map(run => run.id)).size, 2);
+    restored.restoreSessions(JSON.parse(JSON.stringify(harness.snapshotSessions())));
+    await next.load();
+    assert.deepEqual(next.view("workspace:chat1")[0].occurrences, original);
+    assert.deepEqual(next.view("workspace:chat2"), []);
+    await writeFile(file, JSON.stringify({ jobs: [{ ...configured, prompt: "Different configuration" }] }));
+    await next.load();
+    assert.equal(next.view("workspace:chat1")[0].occurrences, undefined);
+  } finally { scheduler.stop(); next.stop(); await harness.stop(0); await restored.stop(0); await rm(home, { recursive: true, force: true }); }
 });
 
 test("the view is bounded and cut", async () => {

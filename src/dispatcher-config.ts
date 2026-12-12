@@ -27,22 +27,28 @@ export interface DispatcherConfig {
   workerRetryMax: number;
   /** Per-task model routing rules (first match wins; at most one empty-match fallback, last). */
   rules?: DispatchModelRule[];
-  /** Operator-approved parallel agent swarm. Always proposed first; a swarm occupies ONE capacity slot. */
+  /** Parallel agent swarm of the sequential strategy; a swarm occupies ONE capacity slot. */
   swarm?: DispatcherSwarmConfig;
 }
 export interface DispatcherSwarmConfig {
   enabled: boolean;
   /** Members per swarm, bounded by the host subagent ceiling. */
   maxSize: number;
+  /** Who decides that a valid proposal runs in parallel: the Dispatcher itself (default) or the operator (`/swarm … ja`). */
+  approval?: "dispatcher" | "operator";
 }
 /** Same ceiling as concurrently active subagents; a swarm never exceeds it. */
 export const SWARM_MEMBER_CEILING = 4;
+/** Default (no `swarm` configured): the sequential Dispatcher decides itself whether independent parts run in parallel.
+ * An explicitly configured swarm without `approval` keeps the operator approval it always required; automatic
+ * dispatcher approval for it is an explicit `approval: dispatcher` decision. */
 export function swarmConfig(value: unknown): DispatcherSwarmConfig {
-  if (value === undefined) return { enabled: false, maxSize: SWARM_MEMBER_CEILING };
-  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some(key => !["enabled", "maxSize"].includes(key))) throw Error("Invalid dispatcher.swarm");
-  const config = { enabled: false, maxSize: SWARM_MEMBER_CEILING, ...(value as Partial<DispatcherSwarmConfig>) };
+  if (value === undefined) return { enabled: true, maxSize: SWARM_MEMBER_CEILING, approval: "dispatcher" };
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some(key => !["enabled", "maxSize", "approval"].includes(key))) throw Error("Invalid dispatcher.swarm");
+  const config = { enabled: true, maxSize: SWARM_MEMBER_CEILING, approval: "operator" as "dispatcher" | "operator", ...(value as Partial<DispatcherSwarmConfig>) };
   if (typeof config.enabled !== "boolean" || !Number.isSafeInteger(config.maxSize) || config.maxSize < 2 || config.maxSize > SWARM_MEMBER_CEILING)
     throw Error(`Invalid dispatcher.swarm (maxSize must be 2..${SWARM_MEMBER_CEILING})`);
+  if (!["dispatcher", "operator"].includes(String(config.approval))) throw Error("Invalid dispatcher.swarm (approval must be dispatcher or operator)");
   return config;
 }
 export function dispatcherConfig(value?: Partial<DispatcherConfig>): DispatcherConfig {
@@ -55,6 +61,8 @@ export function dispatcherConfig(value?: Partial<DispatcherConfig>): DispatcherC
       !Number.isSafeInteger(config.workerRetryMax) || config.workerRetryMax < 1 ||
       !Number.isSafeInteger(config.retentionDays) || config.retentionDays < 1 || config.retentionDays > 3650) throw Error("Invalid dispatcher configuration");
   if (config.enabled && !config.concurrentRequests) throw Error("Dispatcher requires explicit concurrentRequests support");
+  // The sequential strategy plans parallel parts by default; other strategies have no planner for it.
+  if (config.swarm === undefined && config.strategy === "sequential") config.swarm = swarmConfig(undefined);
   if (config.swarm !== undefined) {
     const swarm = swarmConfig(config.swarm);
     // Swarm proposals come from the sequential planner; never silently ignored.

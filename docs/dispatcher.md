@@ -159,6 +159,9 @@ not the number of retained tasks or configured persistent workers. The runtime
 must also have headroom for Main, approvals and review requests.
 
 Capacity is the **worker execution limit**, not a dispatcher execution slot.
+One sequential dispatch runs its steps one after another in a single execution
+(one slot); parallelism inside one dispatch comes from a swarm (see below), and
+capacity bounds how many dispatches run at the same time.
 The scheduler accepts multiple durable tasks, fills available worker capacity and
 handles independent completions while other tasks are still running. It does not
 wait for an unrelated publisher before starting an independent review if worker
@@ -315,7 +318,7 @@ scheduler, ledger and worker bridge. It requires enabled [model roles](model-rol
    above 64 KiB before modifying the SDK session, avoiding a partially created
    first session file followed by an endless EEXIST retry loop.
 
-Not yet included: parallel steps, replanning after failure, per-step operator
+Not yet included: replanning after failure, per-step operator
 approval of the plan, and plugin-visible plan inspection beyond `/dispatch` status.
 
 With an explicit nonempty model-tool allowlist, dispatcher mode adds
@@ -711,29 +714,38 @@ Observe `signal` and wait for actual worker termination before returning on
 cancellation. Restart after code/configuration changes; a build does not activate
 them in an already running process.
 
-## Operator-approved agent swarms
+## Parallel agent swarms
 
-`dispatcher.swarm: { enabled: false, maxSize: 4 }` (requires `strategy: sequential`).
-`maxSize` is 2..4, bounded by the host subagent ceiling. There is no automatic
-mode: a swarm never starts without an explicit operator decision.
+`dispatcher.swarm: { enabled: true, maxSize: 4, approval: dispatcher }` is the
+default for `strategy: sequential`. The Dispatcher planner decides per task
+whether it runs sequentially or in parallel: it always returns the complete
+sequential `steps` and, only when the task has 2..maxSize genuinely independent
+parts, an additional `swarm` with each member's task, role, required evidence and
+exclusive write targets (disjoint; `[]` means read-only), plus a synthesis note.
+Any defect drops only the swarm; the sequential steps run instead. Members' roles
+must resolve to configured, preflighted model roles. Work that needs shell, git,
+network, builds or tests stays sequential, because members cannot use those tools.
 
-When enabled, the sequential planner may add an optional `swarm` proposal next
-to its complete sequential `steps`: 2..maxSize independent members, each with
-task, role, required evidence and its exclusive write targets (disjoint; `[]`
-means read-only), plus a synthesis note. Any defect drops only the proposal.
-Members' roles must resolve to configured, preflighted model roles; otherwise
-no proposal is made.
-
-The proposal is a durable execution question delivered to the operator (not to
-Main). Only `/swarm <executionId> <vN> ja | nein | <Korrektur>` from an authenticated
-admin in the operator conversation answers it; `plugin_dispatch answer` and
+Without any `dispatcher.swarm` entry the default is `approval: dispatcher`. An
+explicitly configured swarm without `approval` keeps the operator approval it
+always required (no silent policy change on upgrade); set `approval: dispatcher`
+explicitly to let the Dispatcher decide. With `approval: dispatcher` a valid swarm starts immediately; the
+decision is recorded as made by the Dispatcher and shown in the result. With
+`approval: operator` the swarm is a proposal instead: a durable execution
+question delivered to the operator (not to Main). Only
+`/swarm <executionId> <vN> ja | nein | <Korrektur>` from an authenticated admin in
+the operator conversation answers it; `plugin_dispatch answer` and
 `/dispatch answer` are refused. `vN` is the proposal version printed in the
 proposal; an answer naming a superseded version (e.g. a delayed old message) is
 refused instead of being applied to the current proposal. Held, revoked or
 expired proposals are neither delivered nor answerable. Exactly the word `ja` (case-insensitive, no
 punctuation) starts the swarm; exactly `nein` records a rejection receipt and runs the
 sequential plan. Any other text is a correction: the planner revises the
-proposal (at most 2 corrections) and asks again.
+proposal (at most 2 corrections) and asks again. `enabled: false` disables
+parallel plans entirely.
+
+Parallel execution within one dispatch makes the planner decision more
+consequential: use a capable `dispatcher` model role.
 
 Members are confined at the tool boundary, not only by their prompt: a member
 may use `read`, `grep`, `find` and `ls`, and `write`/`edit` only for paths that
@@ -755,3 +767,15 @@ interrupted one from its retained transcript, or reports it as a gap when no
 evidence exists. Every member report is independently validated; anything not
 confirmed is reported as a gap. The final result lists all members and the
 synthesis task for the parent.
+
+## Operator view of a dispatch
+
+Worker activity carries host-derived display data only: `dispatchStep` (step id,
+complexity role, position and the Dispatcher plan's own task text for that step,
+for the first attempt, validator correction rounds and parallel members alike) and
+`dispatchPlan` (title, `sequential` or `parallel`, and every planned step with its
+role, task text and state). Both come from the execution's checkpoint and the host
+turn id, never from worker text, and grant nothing. Work views show a dispatch as
+one checklist: what each sub-task does, which role and model it uses, and which
+steps are still pending. A chat turn's durable carrier (`turn:<sha256>`) is the
+chat turn itself and never appears as a job or order.

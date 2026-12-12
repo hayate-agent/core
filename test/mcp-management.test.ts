@@ -106,6 +106,19 @@ test("native MCP CRUD preserves unrelated configuration, persists enablement and
   await assert.rejects(f.manager.execute('add bad {"type":"sse","url":"https://example.invalid"}', f.op), /Invalid/);
 });
 
+test("/mcp available lists every configured server without connecting", async t => {
+  const f = await fixture(t);
+  assert.match(await f.manager.execute("available", f.op), /0 \(0 enabled\)[\s\S]*No MCP servers configured/);
+  await f.manager.execute('add local {"command":"node","enabled":false}', f.op);
+  await f.manager.execute("add docs https://unreachable.invalid/mcp", f.op);
+  const text = await f.manager.execute("available", f.op);
+  assert.match(text, /2 \(1 enabled\)/);
+  assert.match(text, /local: disabled; stdio; codemode; global/);
+  assert.match(text, /docs: enabled; http; codemode; global/);
+  await assert.rejects(f.manager.execute("available extra", f.op), /Use \/mcp available/);
+  assert.match(await f.manager.execute("help", f.op), /\/mcp available/);
+});
+
 test("/mcp routes authenticated user management without model/skill turns, including other gateways", async t => {
   const f = await fixture(t); const runtime = new FakeRuntime(); const channel = new MemoryChannel();
   const h = new Harness({ runtime, tickMs: 60000, topicLabeler: async text => { assert.fail("MCP commands must not reach semantic topic models: " + text); } });

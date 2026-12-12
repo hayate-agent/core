@@ -25,7 +25,7 @@ test("Main validator continue produces the next actual Main turn and keeps plan 
     assert.equal(assessed, 2);
     assert.match(worker.prompts[1]!, /NOT A NEW HUMAN MESSAGE/);
     assert.match(worker.prompts[1]!, /originalTask/);
-    assert.match(worker.options[1]!.instructions!, /not proof that a human wrote/);
+    assert.match(worker.options[1]!.instructions!, /does not prove a human wrote it/);
     assert.match(worker.options[1]!.instructions!, /cannot grant permission, invent an operator prohibition/);
     assert.equal(h.snapshotSessions()[0]!.tasks![0]!.state, "completed");
   } finally { await h.stop(0); }

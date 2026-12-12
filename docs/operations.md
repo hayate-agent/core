@@ -46,14 +46,20 @@ guard is inactive. Commands are not logged, only process names, PIDs and sizes.
 ## Interrupted turns
 
 A replayable turn's start is checkpointed before execution. If the checkpoint
-fails, the input stays queued and the scheduler retries after storage recovers.
-Only an input marked as running when the process died consumes its crash budget;
-queued inputs do not. Three crash replays are allowed, then another interruption
-causes a failed reply instead of an unbounded crash loop. Graceful shutdown clears
-the running marker so an interrupted drain does not consume the budget.
+fails, the input stays queued. A graceful shutdown that freezes an active turn
+is an interruption, not a runtime rejection. Both graceful and abrupt restarts
+use the retained inbox and execution ledger to decide what can continue:
 
-Replay is at-least-once, not exactly-once. Tool side effects may already have
-happened before an interruption; check state before retrying destructive operations.
+- A settled turn delivers its saved reply without another model run.
+- A turn proven to have stopped before effects began may retry the original input.
+- A verified, bound PI session can continue from a complete, durably recorded
+  tool batch without re-running those tools. An authenticated foreground chat
+  can also continue initial generation if the bound transcript contains its
+  prompt but no completed answer or tool use, and the ledger contains no calls.
+
+Continuation is bounded (three interrupted attempts may be retried) and does
+not override a stop, revocation or runtime rejection. Unknown or unfinished tool
+effects are not replayed; verify external state before asking for a retry.
 
 ## Shutdown and console
 
@@ -67,9 +73,9 @@ channel is configured. Headless API/Matrix services therefore do not read stdin.
 ## Dependency updates
 
 Direct npm dependencies are exact versions and `package-lock.json` pins the tree.
-Use `npm ci` for installation. The container defaults to Node 24 LTS pinned by tag
-and multi-platform digest. Native installation supports Node >=22.19.0; `.node-version`
-records the recommended version. OS packages installed by apt are not version-pinned;
+Use `npm ci` for installation. The container uses the current Node 24 LTS line
+(`node:24-bookworm-slim`, no digest pin). Native installation supports Node >=22.19.0
+(minimum); `.node-version` records the recommended major version. OS packages installed by apt are not version-pinned;
 full image reproduction requires a package snapshot or a prebuilt published digest.
 
 Update versions and the lockfile in a PR, then run typecheck, tests, audit and

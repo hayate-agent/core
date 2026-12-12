@@ -191,14 +191,20 @@ export class NativeSoftwareUpdates {
   }
   start(): void {
     if (this.timer || this.stopped || this.external || !this.policy.enabled) return;
-    if (this.prepared) {
+    // A staged candidate (from a manual check) must not stop automatic updates:
+    // with autoInstall the next scheduled check supersedes it.
+    const superseded = () => this.prepared?.installation === "staged" && this.policy.autoInstall;
+    if (this.prepared && !superseded()) {
       if (this.prepared.installation === "operator" || (this.prepared.installation !== "staged" && this.policy.autoInstall)) this.notify("prepared", "Previously validated source installation awaits durable restart");
       return;
     }
     const tick = async () => {
       this.timer = undefined;
       if (this.stopped) return;
-      if (!this.busy && !this.prepared) void this.queue("check", this.policy.autoInstall).catch(() => {});
+      if (!this.busy && (!this.prepared || superseded())) void (async () => {
+        if (this.prepared) { this.prepared = undefined; await this.save({ pendingSelection: undefined }); }
+        await this.queue("check", this.policy.autoInstall);
+      })().catch(() => {});
       this.timer = setTimeout(tick, this.policy.checkEverySeconds * 1000); this.timer.unref();
     };
     // Do not make startup depend on network availability. Preparation runs beside

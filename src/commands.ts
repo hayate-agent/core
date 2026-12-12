@@ -38,6 +38,8 @@ export interface CommandContext {
   scheduler?: Scheduler;
   updater?: import("./update.js").OverlayUpdater;
   softwareUpdates?: (action: import("./software-updates.js").SoftwareUpdateAction) => Promise<import("./software-updates.js").SoftwareUpdateStatus>;
+  /** Maximum wait for an idle moment before an automatic update restart. set(undefined) restores the default. */
+  updateIdleWait?: { get(): { seconds: number; source: string }; set(seconds: number | undefined): Promise<void>; pending(): boolean };
   /** Mutable approval settings shared with the runtime. */
   approvals: { mode: "off" | "manual"; tools: string[] };
   /** Current skill catalog (refreshed by /reload-skills). */
@@ -496,7 +498,7 @@ export const COMMANDS: Command[] = [
   },
   { name: "heartbeat", aliases: ["hb"], help: "Recurring prompt when idle: every <interval> <prompt> | status | pause | resume | clear", run: recurringCommand("heartbeat") },
   {
-    name: "jobs", admin: true, help: "Background jobs: /jobs [run <task> | show <id> | answer <id> <question-id> <text> | steer <id> <text> | pause <id> | resume <id> | stop <id>]",
+    name: "jobs", admin: true, help: "Background jobs: /jobs [schedule <minutes> <task> | run <task> | show <id> | answer <id> <question-id> <text> | steer <id> <text> | start <id> | pause <id> | resume <id> | stop <id>]",
     async run(args, input, ctx) {
       if (input.source !== "channel" || !ctx.harness.isAcceptingChannelInput(input) || !isOperatorInput(input, ctx.admins))
         return "⛔ Authenticated operator channel required.";
@@ -504,12 +506,19 @@ export const COMMANDS: Command[] = [
       if (!store || !ctx.harness.opts.taskLifecycle?.explicitChatJobs) return "Background jobs unavailable.";
       const [action = ""] = args.trim().split(/\s+/, 1);
       const target = args.trim().slice(action.length).trim();
+      if (action === "schedule") {
+        const match = /^(\d+)[ \t]+([\s\S]+)$/.exec(target);
+        if (!match) return "Use /jobs schedule <minutes> <task> (0–43200 minutes).";
+        const job = await ctx.harness.admitConversationJob(input, match[2]!.trim(), Number(match[1]) * 60_000, "operator-schedule");
+        return `Job ${job.id} scheduled for ${new Date(job.startAt).toISOString()}.`;
+      }
       if (action === "run" && target) {
         await ctx.harness.enqueueBackgroundJob(input, target);
         return "Background job queued. Use /jobs to inspect its state.";
       }
       const ids = store.sessionTaskIds(input.sessionKey);
-      const jobs = store.tasks().filter(task => task.backgroundJob && ids.has(task.id));
+      const carriers = store.turnCarrierTaskIds(input.sessionKey);
+      const jobs = store.tasks().filter(task => task.backgroundJob && !carriers.has(task.id) && ids.has(task.id));
       const describe = (job: typeof jobs[number]) => `${job.id} · ${ctx.harness.orderRuntime(job.id) ?? job.technical.state} · ${job.original.slice(0, 140)}`;
       if (!action) return jobs.slice(-20).map(describe).join("\n") || "No background jobs in this chat.";
       const [jobId, questionId] = target.split(/\s+/, 2);
@@ -527,11 +536,16 @@ export const COMMANDS: Command[] = [
         return "Answer saved; the background worker can resume.";
       }
       if (action === "pause" && target === jobId) return ctx.harness.pauseBackgroundJob(job.id);
-      if ((action === "stop" || action === "resume") && target === jobId) {
-        const request = `job:${createHash("sha256").update(input.id ?? randomUUID()).digest("hex")}`;
-        return ctx.harness.operatorOrderControl(job.id, action === "resume" ? "start" : "stop", request, (input.sender ?? "operator").slice(0, 256));
+      if (["start", "stop", "resume"].includes(action) && target === jobId) {
+        if (job.operatorStatus !== "open") return "This job has ended.";
+        const source = input.id ?? randomUUID();
+        const request = `job:${createHash("sha256").update(source).digest("hex")}`;
+        const result = await ctx.harness.operatorOrderControl(job.id, action === "stop" ? "stop" : "start", request, (input.sender ?? "operator").slice(0, 256), action === "start");
+        if (action !== "stop") return result;
+        await ctx.harness.operatorTaskDecision(job.id, "close", source, "Ended by operator", input.sessionKey);
+        return `Job ended: ${job.id}`;
       }
-      return "Use /jobs run <task>, show <id>, answer <id> <question-id> <text>, steer <id> <text>, pause <id>, resume <id> or stop <id>.";
+      return "Use /jobs schedule <minutes> <task>, run <task>, show <id>, answer <id> <question-id> <text>, steer <id> <text>, start <id>, pause <id>, resume <id> or stop <id>.";
     },
   },
   { name: "loop", aliases: ["proactive"], help: "Re-run a prompt: [interval] <prompt> [--times N] | status | run | pause | resume | stop", run: recurringCommand("loop") },
@@ -824,9 +838,21 @@ export const COMMANDS: Command[] = [
   {
     name: "update",
     admin: true, superadmin: true,
-    help: "Check and install updates; check downloads only; install activates a prepared update; status | apply [skills|cron|all]",
+    help: "Check and install updates; check downloads only; install activates a prepared update; status | apply [skills|cron|all] | idle-wait [<seconds>|<n>m|reset]",
     run: async (args, _input, ctx) => {
       const [action = "update", target = "all", ...extra] = args.trim().split(/\s+/).filter(Boolean);
+      if (action === "idle-wait") {
+        if (!ctx.updateIdleWait) throw Error("Update restart owner unavailable");
+        if (extra.length) throw Error("usage: /update idle-wait [<seconds>|<n>m|reset]");
+        if (args.trim().split(/\s+/).length > 1) {
+          const raw = target.toLowerCase();
+          const match = /^(\d+)(s|m)?$/.exec(raw);
+          if (raw !== "reset" && !match) throw Error("usage: /update idle-wait [<seconds>|<n>m|reset] (0..3600 s)");
+          await ctx.updateIdleWait.set(raw === "reset" ? undefined : Number(match![1]) * (match![2] === "m" ? 60 : 1));
+        }
+        const { seconds, source } = ctx.updateIdleWait.get();
+        return `Update restart waits at most ${seconds} s for no running turn (${source})${ctx.updateIdleWait.pending() ? "; a prepared update is waiting now" : ""}.`;
+      }
       if (["update", "check", "install"].includes(action) || (action === "status" && ["software", "all"].includes(target))) {
         if (!["software", "all"].includes(target) || extra.length) throw Error("usage: /update status|check|install [software]");
         if (!ctx.softwareUpdates) throw Error("Native lifecycle owner unavailable");

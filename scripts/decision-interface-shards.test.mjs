@@ -37,7 +37,7 @@ test('Node shards partition the same file arguments and preserve failures', () =
 test('workflow runs both shards and aggregate rejects non-success', () => {
   assert.match(workflow, /fail-fast: false\s+matrix:\s+shard: \[1, 2\]/);
   // Nightly/on demand: every regular test file in two shards.
-  assert.match(workflow, /node --import tsx --test --test-concurrency=4 --test-shard=\$SHARD\/2 test\/\*\.test\.ts/);
+  assert.match(workflow, /node --import tsx --test --test-timeout=480000 --test-force-exit --test-concurrency=4 --test-shard=\$SHARD\/2 test\/\*\.test\.ts/);
   assert.match(workflow, /schedule:\s+- cron: '[^']+'\s+workflow_dispatch:/);
   // Pull requests: only causally selected tests against the merge base, split across both shards.
   assert.match(workflow, /on:\s+pull_request:\n/);

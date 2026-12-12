@@ -123,7 +123,9 @@ export class AdaptiveSkills {
   skillName(file: string): string | undefined { return this.catalog.skills.find(skill => skill.filePath === file)?.name; }
   async refreshSkillName(file: string): Promise<string | undefined> { await this.catalog.refresh(); return this.skillName(file); }
   /** Match relevant skills and expose a bounded excerpt with an explicit continuation path. */
-  async match(key: string, query: string, onLoad?: (name: string) => void): Promise<string> {
+  /** `referenceOnly` (local models): name, description and path instead of the skill body (up to 16k
+   * per skill); the model reads the relevant sections itself when it follows the skill. */
+  async match(key: string, query: string, onLoad?: (name: string) => void, referenceOnly = false): Promise<string> {
     const run = this.run(key);
     if (run.loads >= 3 || run.bytes >= AUTOLOAD_RUN_BYTES - 2048) return "";
     const noise = new Set(["the", "and", "for", "with", "this", "that", "read", "write", "bash", "edit", "find", "grep", "und", "der", "die", "das", "mit", "von", "bitte", "use", "when", "user", "asks", "about", "from", "into", "all", "any"]);
@@ -140,6 +142,12 @@ export class AdaptiveSkills {
     let result = "";
     if (!tokens.length) return "";
     for (const skill of this.catalog.skills.filter(s => matches(s.name, s.description)).slice(0, 2)) {
+      if (referenceOnly) {
+        const loaded = this.load(run, skill.filePath, { name: skill.name, description: skill.description.slice(0, 300), path: skill.filePath,
+          continuation: "Matching skill. Read the relevant sections of this SKILL.md with offset/limit before following it." });
+        if (loaded) onLoad?.(skill.name);
+        result += loaded; continue;
+      }
       const canonical = await realpath(skill.filePath);
       if (canonical !== skill.filePath) throw Error("Unsafe skill reference alias");
       const stat = await lstat(skill.filePath);

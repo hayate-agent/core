@@ -26,7 +26,11 @@ models.registerProvider('crash-fixture',{api:'openai-completions',baseUrl:'https
   const message={role:'assistant',api:model.api,provider:model.provider,model:model.id,timestamp:Date.now(),
    content:first?[{type:'toolCall',id:'call-1',name:'plugin_effect',arguments:{n:1}}]:[{type:'text',text:'continued'}],
    stopReason:first?'toolUse':'stop',usage:{input:1,output:1,cacheRead:0,cacheWrite:0,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}};
-  const s=createAssistantMessageEventStream();queueMicrotask(()=>{s.push({type:'done',reason:message.stopReason,message});s.end();});return s;}});
+  const s=createAssistantMessageEventStream();queueMicrotask(()=>{
+   if(phase==='crash' && mode==='abort' && !first) {
+    s.push({type:'error',reason:'aborted',error:{...message,stopReason:'aborted',content:[],errorMessage:'Request aborted'}});
+   } else s.push({type:'done',reason:message.stopReason,message});
+   s.end();});return s;}});
 const runtime=new PiRuntime({cwd:home,sessionsDir:home+'/sessions',model:'crash-fixture/m',tools:['plugin_effect'],skillPaths:[],
  personaSections:async()=>[],approvals:{mode:'off',tools:[]},
  pluginTools:()=>[{name:'plugin_effect',description:'Irreversible fixture effect',parameters:{type:'object',properties:{n:{type:'number'}}},
@@ -44,7 +48,13 @@ if(phase==='crash'){
  await session.prompt('do the effect',{
   beforeToolDispatch:c=>store.recordTurnToolDispatch('turn-1','main',c.callId,c.name,c.input),
   afterToolExecution:async c=>{await store.recordTurnToolResult('turn-1','main',c.callId,c.name,c.result,c.isError);
-   process.exit(0);}}); // crash: durable ledger result, toolResult message_end never persisted
+   if(mode!=='abort') process.exit(0);}}).catch(error=>{if(mode!=='abort') throw error;});
+ if(mode==='abort') {
+  const saved=SessionManager.open(binding.sessionFile).getBranch().filter(e=>e.type==='message');
+  assert.equal(saved.at(-1)?.message.stopReason,'aborted');
+  assert.equal(saved.at(-2)?.message.role,'toolResult');
+  process.exit(0);
+ }
  throw Error('unreachable');
 }
 const file=readFileSync(home+'/session-file','utf8');
@@ -112,6 +122,18 @@ test("real SDK crash between durable ledger result and toolResult message_end: r
   assert.deepEqual(result.states, ["settled"]);
   assert.deepEqual(result.roles.slice(-2), ["assistant", "toolResult"]);
   // The continued model request sees the exact durable result, not the SDK's synthetic orphan error.
+  assert.equal(result.recoveredVisible, true);
+  assert.equal(result.noSynthetic, true);
+  assert.equal(result.reply, "continued");
+  assert.equal(await effectCount(home), 1);
+});
+
+test("real SDK restart after an aborted inference keeps completed tool work and finishes in the same session", heavy({ timeout: 200000 }), async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "hy-result-abort-")); t.after(() => rm(home, { recursive: true, force: true }));
+  await run(home, "crash", "abort");
+  const result = await run(home, "recover", "abort");
+  assert.equal(result.decision, "attach");
+  assert.equal(result.append, 0);
   assert.equal(result.recoveredVisible, true);
   assert.equal(result.noSynthetic, true);
   assert.equal(result.reply, "continued");

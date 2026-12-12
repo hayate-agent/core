@@ -52,11 +52,11 @@ test("configured plugin executes SQL aggregates, FTS and event neighbors against
  const tool=await plugin(home,t);const invoke=async(input: any)=>JSON.parse(await tool.execute(input,{sessionKey:"conversation"}));
  const schema=await invoke({op:"schema"});assert.equal(schema.ok,true);assert.ok(schema.tables.tool_calls);
  const sql=await invoke({op:"sql",sql:"SELECT c.tool_name,count(*) AS failures FROM tool_calls c JOIN tool_results r USING(session_id,call_id) WHERE r.is_error=? GROUP BY c.tool_name",params:[1]});
- assert.equal(sql.ok,true);assert.deepEqual(sql.rows,[{tool_name:"bash",failures:2}]);assert.equal(sql.sourceRevisions.length,2);
+ assert.equal(sql.ok,true);assert.deepEqual(sql.rows,[{tool_name:"bash",failures:2}]);
  const found=await invoke({op:"search",search:'"permission denied"'});assert.equal(found.rows.length,2);
- const read=await invoke({op:"read",sessionId:found.rows[0].session_id,eventId:"r"});assert.equal(read.rows.length,3);
+ const read=await invoke({op:"read",sessionId:found.rows[0].session_id,eventId:"r"});assert.equal(read.rows.length,5);
  assert.doesNotMatch(JSON.stringify(found),/OTHER_PRIVATE/);
- const status=await invoke({op:"status"});assert.equal(status.persistentIndexBytes,0);
+ const status=await invoke({op:"status"});assert.ok(status.indexBytes>0);assert.equal(status.coverage.complete,true);
 });
 
 test("SQL sandbox blocks side effects, catalog, files, recursion and expensive queries",async t=>{
@@ -65,7 +65,7 @@ test("SQL sandbox blocks side effects, catalog, files, recursion and expensive q
   const result=JSON.parse(await tool.execute({op:"sql",sql},{sessionKey:"conversation"}));assert.equal(result.ok,false,sql);
  }
  const ok=JSON.parse(await tool.execute({op:"sql",sql:"WITH x AS (SELECT * FROM events) SELECT count(*) AS n FROM x"},{sessionKey:"conversation"}));
- assert.equal(ok.ok,true);assert.equal(ok.rows[0].n,3);
+ assert.equal(ok.ok,true);assert.equal(ok.rows[0].n,5,"all branches and thinking are indexed");
 });
 
 test("only authoritative local catalog enables cross-conversation workspace history",async t=>{
@@ -136,7 +136,8 @@ test("source and output bounds remain visible and pre-aborted calls do not run",
  const {home,put}=await fixture(t);await put("conversation",1,"x".repeat(4000));
  const tool=await plugin(home,t);
  const res=JSON.parse(await tool.execute({op:"sql",sql:"SELECT a.text FROM events a,events b,events c,events d,events e"},{sessionKey:"conversation"}));
- assert.equal(res.ok,true);assert.equal(res.truncated,true);assert.ok(Buffer.byteLength(JSON.stringify(res))<30000);assert.ok(res.coverage.reasons.includes("excerpt_only"));
+ assert.equal(res.ok,true);assert.equal(res.truncated,true);assert.ok(Buffer.byteLength(JSON.stringify(res))<30000);assert.equal(res.coverage.complete,true);
+ const full=JSON.parse(await tool.execute({op:"sql",sql:"SELECT max(chars) AS n FROM events"},{sessionKey:"conversation"}));assert.equal(full.rows[0].n,4000,"full text, no excerpt");
  const controller=new AbortController();controller.abort();
  const aborted=JSON.parse(await tool.execute({op:"status"},{sessionKey:"conversation",signal:controller.signal}));assert.equal(aborted.ok,false);
 });

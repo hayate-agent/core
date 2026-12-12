@@ -140,6 +140,13 @@ interval; `/update check` checks immediately.
 - `/update check` checks sources and reports availability without installing.
 - `/update install` prepares, validates and requests a bounded durable restart.
 - `/update apply skills|cron|all` retains its local-overlay behavior.
+
+From a terminal on the same machine, `hayate-agent update status|check|install [--home <dir>] [--json]`
+drives the same owner without a chat session. The running foreground owner serves it on the private
+socket `<home>/software-updates/control.sock` (mode 0600 in the owner-only directory; access to it is
+equivalent to access to the agent home). `install` only approves an already prepared release, exactly
+like `/update install`, and the restart still waits for idle. With the agent stopped, `status` prints
+the last retained `status.json`; `check` and `install` need the running agent.
 - `plugin_software_update` exposes `status`, `check`, `install`, and `restart` for
   operator-authorized agent maintenance; agents need not invent shell updaters.
 
@@ -165,7 +172,20 @@ vendored, hash-locked plugin/asset sources instead of trying to fetch private
 ancestry from GitHub. The independent latest Plugins checkout is retained as part
 of the installation. Neither lock is silently rewritten.
 
-Only after validation does the owner request restart. **Only after the old runtime
+Only after validation does the owner request restart. An automatically prepared or
+approved update does not abort running work: the runtime restarts once no turn is
+running, no input is waiting to start and that idle state has held for 5 s. If no
+such moment occurs within the maximum idle wait (default 5 min), it restarts with the
+usual bounded drain. Explicit `/restart` stays immediate.
+
+The maximum idle wait is configurable (0–3600 s, 0 = restart immediately). A runtime
+change also applies to an update that is already waiting:
+
+- installation: `updates: { idleWaitSeconds: 300 }` in `hayate-agent.yaml`
+- runtime override: `updates: { idleWaitSeconds: 120 }` in `settings.local.yaml`
+- chat: `/update idle-wait` shows it, `/update idle-wait 2m` or `/update idle-wait 120` sets it,
+  `/update idle-wait reset` restores the installation value (admin + superadmin)
+- WebUI: agent menu → *Update restart…* (plugins expose it through `api.agentSettings`) **Only after the old runtime
 exits** does it commit `selected.json` and start Core from that installation.
 The selection includes all three component paths/revisions for consumers. A
 separately supervised WebUI service or custom external plugin module must use the

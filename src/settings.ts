@@ -17,6 +17,7 @@ import { pruningPolicy, type PruningPolicy } from "./tool-result-pruning.js";
 import { contextPolicy, type ContextPolicy } from "./context-maintenance.js";
 import { validateModelRoles, type ModelRoles } from "./model-roles.js";
 import { validateModelSetting, type ModelSetting } from "./model-settings.js";
+import { validIdleRestartWaitSeconds } from "./idle-restart.js";
 
 /** Explicit runtime-writable allowlist; security policy and secrets are deliberately excluded. */
 export interface LocalSettings {
@@ -44,6 +45,8 @@ export interface LocalSettings {
   contextMaintenance?: Partial<ContextPolicy>;
   toolResultPruning?: Partial<PruningPolicy>;
   skills?: { paths?: string[]; context?: "auto" | "lazy" | "off" };
+  /** Maximum wait for an idle moment before an automatic update restart (seconds, 0..3600). */
+  updates?: { idleWaitSeconds?: number };
 }
 export type SettingPath = "model" | "thinking" | "review.model" | "review.thinking" | "hashtag.model";
 const keys: Record<SettingPath, ModelSetting> = { model: "model", thinking: "thinking", "review.model": "reviewModel", "review.thinking": "reviewThinking", "hashtag.model": "hashtagModel" };
@@ -97,6 +100,10 @@ function validate(value: unknown, defaults: Partial<ContextPolicy> = {}, pruning
         if (!Array.isArray(skillItem.paths) || skillItem.paths.some((p) => typeof p !== "string" || !p.trim())) throw Error("Invalid skills.paths");
       }
       if (skillItem.context !== undefined && !["auto", "lazy", "off"].includes(skillItem.context as string)) throw Error("Invalid skills.context");
+    } else if (key === "updates") {
+      if (!item || typeof item !== "object" || Array.isArray(item) || Object.keys(item).some(k => k !== "idleWaitSeconds")) throw Error("Unsupported updates setting");
+      const wait = (item as { idleWaitSeconds?: unknown }).idleWaitSeconds;
+      if (wait !== undefined && !validIdleRestartWaitSeconds(wait)) throw Error("updates.idleWaitSeconds must be an integer from 0 to 3600");
     } else if (key === "review") {
       if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("Invalid review settings overlay");
       for (const [field, v] of Object.entries(item)) {
@@ -119,7 +126,7 @@ export function validateReasoningEffortNoneModels(value: unknown): asserts value
 /** Category-specific layering: arrays replace; only documented maps merge. */
 function mergeSettings(base: LocalSettings, layer: LocalSettings): LocalSettings {
   const result = { ...base, ...layer };
-  for (const key of ["dispatcher", "memory", "review", "hashtag", "skills", "contextMaintenance", "toolResultPruning", "benchmark"] as const) {
+  for (const key of ["dispatcher", "memory", "review", "hashtag", "skills", "contextMaintenance", "toolResultPruning", "benchmark", "updates"] as const) {
     if (base[key] !== undefined || layer[key] !== undefined) (result as Record<string, unknown>)[key] = { ...base[key], ...layer[key] };
   }
   for (const key of ["gatewayPlugins", "policyPlugins", "extensionPlugins"] as const) {
@@ -143,7 +150,7 @@ function mergeSettings(base: LocalSettings, layer: LocalSettings): LocalSettings
 
 /** One owner per Harness home; atomic serialized updates, published only after durable save. */
 /** The installation defaults the runtime validates overlays against; shared so other owners cannot drift. */
-export function runtimeSettingsDefaults(config: { language?: LocalSettings["language"]; model?: string; thinking?: string; mcp?: LocalSettings["mcp"]; dispatcher?: LocalSettings["dispatcher"]; modelRoles?: LocalSettings["modelRoles"]; hashtag?: LocalSettings["hashtag"]; reasoningEffortNoneModels?: string[]; gateways?: LocalSettings["gateways"]; memory?: LocalSettings["memory"]; skills?: LocalSettings["skills"]; contextMaintenance?: Partial<ContextPolicy>; toolResultPruning?: Partial<PruningPolicy>; reviewOverrides?: { model?: string; thinking?: string } }): LocalSettings {
+export function runtimeSettingsDefaults(config: { updates?: LocalSettings["updates"]; language?: LocalSettings["language"]; model?: string; thinking?: string; mcp?: LocalSettings["mcp"]; dispatcher?: LocalSettings["dispatcher"]; modelRoles?: LocalSettings["modelRoles"]; hashtag?: LocalSettings["hashtag"]; reasoningEffortNoneModels?: string[]; gateways?: LocalSettings["gateways"]; memory?: LocalSettings["memory"]; skills?: LocalSettings["skills"]; contextMaintenance?: Partial<ContextPolicy>; toolResultPruning?: Partial<PruningPolicy>; reviewOverrides?: { model?: string; thinking?: string } }): LocalSettings {
   return {
     language: config.language,
     model: config.model, thinking: config.thinking,
@@ -158,6 +165,7 @@ export function runtimeSettingsDefaults(config: { language?: LocalSettings["lang
     contextMaintenance: contextPolicy(config.contextMaintenance),
     toolResultPruning: pruningPolicy(config.toolResultPruning),
     review: { model: config.reviewOverrides?.model, thinking: config.reviewOverrides?.thinking },
+    updates: config.updates,
   };
 }
 
@@ -202,7 +210,7 @@ export class SettingsService {
     const result: Record<string, any> = Object.assign(Object.create(null), live ? structuredClone(previous) : {});
     const check = (value: unknown) => validate(value, this.defaults.contextMaintenance, this.defaults.toolResultPruning, this.defaults.dispatcher, this.defaults.benchmark);
     const object = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
-    const livePath = (parts: string[]) => parts[0] === "language" || parts[0] === "modelRoles" || parts[0] === "reasoningEffortNoneModels" || ["model", "thinking", "review.model", "review.thinking", "hashtag.model", "dispatcher.rules"].includes(parts.join("."));
+    const livePath = (parts: string[]) => parts[0] === "language" || parts[0] === "modelRoles" || parts[0] === "updates" || parts[0] === "reasoningEffortNoneModels" || ["model", "thinking", "review.model", "review.thinking", "hashtag.model", "dispatcher.rules"].includes(parts.join("."));
     if (live) {
       try { check(raw); } catch { this.diagnose("Ignored invalid local settings overlay; retaining previous settings."); return; }
     }
@@ -340,7 +348,7 @@ export class SettingsService {
     const before = mergeSettings(this.defaults, active);
     const after = mergeSettings(this.defaults, candidate);
     for (const key of new Set([...Object.keys(before), ...Object.keys(after)]) as Set<keyof LocalSettings>) {
-      if (["language", "modelRoles", "model", "thinking", "review", "reasoningEffortNoneModels"].includes(key)) continue;
+      if (["language", "modelRoles", "model", "thinking", "review", "reasoningEffortNoneModels", "updates"].includes(key)) continue;
       if (key === "hashtag") {
         if (before.hashtag?.provider !== after.hashtag?.provider) this.restartPending.push(key);
       } else if (key === "dispatcher") {
@@ -353,6 +361,9 @@ export class SettingsService {
     else active.language = structuredClone(candidate.language);
     if (candidate.modelRoles === undefined) delete active.modelRoles;
     else active.modelRoles = structuredClone(candidate.modelRoles);
+    // Update idle wait is read on every gate check, so it applies live (also to a waiting restart).
+    if (candidate.updates === undefined) delete active.updates;
+    else active.updates = structuredClone(candidate.updates);
     if (candidate.reasoningEffortNoneModels === undefined) delete active.reasoningEffortNoneModels;
     else active.reasoningEffortNoneModels = candidate.reasoningEffortNoneModels;
     if (active.dispatcher || candidate.dispatcher?.rules !== undefined) {
@@ -516,6 +527,18 @@ export class SettingsService {
       updated.mcp = { enabled };
       validate(updated, this.defaults.contextMaintenance, this.defaults.toolResultPruning, this.defaults.dispatcher, this.defaults.benchmark);
       await this.saveLocal(updated, ["mcp"]);
+    });
+    this.writing = next;
+    return next;
+  }
+  /** undefined restores the installation default. */
+  setUpdateIdleWaitSeconds(value: number | undefined): Promise<void> {
+    const next = this.writing.catch(() => {}).then(async () => {
+      if (value !== undefined && !validIdleRestartWaitSeconds(value)) throw Error("updates.idleWaitSeconds must be an integer from 0 to 3600");
+      const updated = await this.localForMutation();
+      if (value === undefined) delete updated.updates; else updated.updates = { idleWaitSeconds: value };
+      validate(updated, this.defaults.contextMaintenance, this.defaults.toolResultPruning, this.defaults.dispatcher, this.defaults.benchmark);
+      await this.saveLocal(updated, ["updates"]);
     });
     this.writing = next;
     return next;

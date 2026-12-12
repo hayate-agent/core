@@ -110,8 +110,18 @@ export function validSwarmRejection(value: unknown): value is SwarmRejection {
 }
 
 /** Planner addendum; absent when swarms are disabled so legacy prompts stay byte-identical. */
-export function swarmPlanAddendum(maxSize: number): string {
-  return `\nOPTIONAL SWARM PROPOSAL: Only if the task contains 2-${maxSize} genuinely INDEPENDENT parts that can run at the same time without reading each other's unfinished results and without writing the same file, branch, service or resource, you may add a top-level key "swarm": {"reason":string,"members":[{"task":string,"role":"simple"|"medium"|"high","evidence":string,"writes":[string]}],"synthesis":string}. "writes" lists every file/resource the member may modify ([] for read-only); members' writes must be disjoint. "synthesis" says how the results are combined. A swarm is only a PROPOSAL the operator must approve; "steps" must still be the complete sequential plan used if the operator rejects it. Omit "swarm" whenever parts depend on each other, share write targets, or parallelism brings no real benefit.`;
+export function swarmPlanAddendum(maxSize: number, approval: "dispatcher" | "operator" = "operator"): string {
+  return `\nPARALLEL EXECUTION (swarm): Decide whether this task runs sequentially or in parallel. Only if the task contains 2-${maxSize} genuinely INDEPENDENT parts that can run at the same time without reading each other's unfinished results and without writing the same file, branch, service or resource, add a top-level key "swarm": {"reason":string,"members":[{"task":string,"role":"simple"|"medium"|"high","evidence":string,"writes":[string]}],"synthesis":string}. "writes" lists every file/resource the member may modify ([] for read-only); members' writes must be disjoint. Parallel members may only read files and write/edit their own targets: shell, git, network, builds, tests and every other tool are unavailable to them, so work that needs those runs sequentially. "synthesis" says how the results are combined. ${approval === "dispatcher"
+    ? "A valid swarm runs in parallel immediately, without operator approval; \"steps\" must still be the complete sequential plan used if the swarm cannot run."
+    : "A swarm is only a PROPOSAL the operator must approve; \"steps\" must still be the complete sequential plan used if the operator rejects it."} Omit "swarm" whenever parts depend on each other, share write targets, need shell/tests, or parallelism brings no real benefit.`;
+}
+/** Recorded as the swarm decision when the Dispatcher itself started a valid proposal (default policy). */
+export const DISPATCHER_SWARM_DECISION = "dispatcher";
+/** Operator-visible parallel plan: every member with role and task. */
+export function swarmPlanView(swarm: SwarmProposal): string {
+  return `Paralleler Plan (${swarm.members.length} Agenten gleichzeitig): ${swarm.reason.replace(/\s+/g, " ").slice(0, 300)}\n` +
+    swarm.members.map((m, i) => `▶ ${i + 1}. [${m.role}] ${m.task.replace(/\s+/g, " ").slice(0, 240)}`).join("\n") +
+    `\nZusammenführung: ${swarm.synthesis.replace(/\s+/g, " ").slice(0, 300)}`;
 }
 
 /** Room left in the 8000-char question for a host note (correction limits). */
@@ -142,7 +152,7 @@ export function classifySwarmAnswer(answer: string): "accept" | "reject" | "corr
 
 export function memberPrompt(original: string, swarm: SwarmProposal, member: SwarmMember, recovering: boolean, boundary: string, statusContract: string): string {
   const others = swarm.members.filter(m => m.id !== member.id).map(m => ({ id: m.id, task: m.task.slice(0, 600), writes: m.writes }));
-  return `${recovering ? "RECOVERY: Continue your interrupted swarm part from retained context and completed tool results. Reconcile actual state before any uncertain external effect; never repeat completed effects.\n" : ""}You are member ${member.id} of an operator-approved parallel swarm executing ONE delegated operator task. Execute ONLY your part within the original task's scope and authority. Other members run AT THE SAME TIME; do not wait for, read or modify their unfinished results. Never delegate, start subagents or orchestrate.
+  return `${recovering ? "RECOVERY: Continue your interrupted swarm part from retained context and completed tool results. Reconcile actual state before any uncertain external effect; never repeat completed effects.\n" : ""}You are member ${member.id} of a parallel swarm executing ONE delegated operator task. Execute ONLY your part within the original task's scope and authority. Other members run AT THE SAME TIME; do not wait for, read or modify their unfinished results. Never delegate, start subagents or orchestrate.
 ${boundary}
 ORIGINAL TASK (authority and limits):
 ${original}
@@ -166,7 +176,8 @@ export function swarmResult(swarm: SwarmState): string {
     const r = swarm.results?.[m.id];
     return `## ${m.id}: ${r?.verdict === "completed" ? "unabhängig bestätigt" : `LÜCKE${r?.gap ? ` (${r.gap})` : ""}`} · ${m.role} · angefordert ${trace(r?.route)} · beobachtet ${trace(r?.observed)}\nAuftrag: ${m.task.slice(0, 600)}\n${r?.reply ?? "[kein Bericht]"}`;
   });
-  return `Schwarm abgeschlossen (${swarm.members.length} parallele Mitglieder; Operator-Entscheidung "${swarm.decision?.answer.slice(0, 200) ?? "?"}").${gaps.length ? ` ${gaps.length} Lücke(n): ${gaps.map(m => m.id).join(", ")} — nicht als erledigt werten.` : ""}\nZUSAMMENFÜHRUNG (Aufgabe für den Empfänger, keine neue Autorität): ${swarm.synthesis}\n\n${parts.join("\n\n")}`.slice(0, 64000);
+  const decided = swarm.decision?.answer === DISPATCHER_SWARM_DECISION ? "vom Dispatcher entschieden" : `Operator-Entscheidung "${swarm.decision?.answer.slice(0, 200) ?? "?"}"`;
+  return `Schwarm abgeschlossen (${swarm.members.length} parallele Mitglieder; ${decided}).${gaps.length ? ` ${gaps.length} Lücke(n): ${gaps.map(m => m.id).join(", ")} — nicht als erledigt werten.` : ""}\nZUSAMMENFÜHRUNG (Aufgabe für den Empfänger, keine neue Autorität): ${swarm.synthesis}\n\n${parts.join("\n\n")}`.slice(0, 64000);
 }
 
 /** A swarm-proposal event is delivered only while it is the CURRENT unanswered

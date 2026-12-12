@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createBoundedReadTool } from "../src/runtime/bounded-read.js";
-import { isBoundedReadResult } from "../src/bounded-read-result.js";
+import { isBoundedReadResult, READ_RANGE_CODEPOINTS } from "../src/bounded-read-result.js";
 import { compactAccumulatedToolContext } from "../src/context-artifacts.js";
 import { projectToolResultPrefixes, pruningPolicy } from "../src/tool-result-pruning.js";
 
@@ -23,12 +23,12 @@ async function fixture(t: any) {
 
 test("Unicode and long-line cursors reconstruct exact evidence without skipped newlines", async t => {
   const { dir, read } = await fixture(t);
-  const text = "😀".repeat(3000) + "\n" + "é中".repeat(4200) + "\nlast\n";
+  const text = "😀".repeat(READ_RANGE_CODEPOINTS) + "\n" + "é中".repeat(READ_RANGE_CODEPOINTS * 1.4) + "\nlast\n";
   await writeFile(path.join(dir, "long.txt"), text);
   let args: any = { path: "long.txt" }, joined = "", hash;
   for (let n = 0; args && n < 10; n++) {
     const result = await read(args), { meta, body } = unpack(result);
-    assert(Array.from(body).length <= 3000);
+    assert(Array.from(body).length <= READ_RANGE_CODEPOINTS);
     assert(isBoundedReadResult({ ...result, toolName: "read" }));
     assert.equal(hash ?? meta.sha256, meta.sha256); hash = meta.sha256;
     joined += body; args = meta.next;

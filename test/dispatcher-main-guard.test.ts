@@ -11,7 +11,7 @@ test("ready dispatcher does not install a Main-only shell or edit guard", async 
   const guidance = capabilityContext({ revision: 1, sessionKey: "console:main", selectedTools: undefined,
     registeredTools: ["plugin_dispatch", "bash", "edit", "write"], dispatcherEnabled: true,
     dispatcherReady: true, reviewInstructions: "" });
-  assert.match(guidance, /Main may use its available tools directly/);
+  assert.match(guidance, /Main may use its tools directly/);
   assert.match(guidance, /delegation is optional/);
   assert.doesNotMatch(guidance, /Submit with|requestId=|Blocked dispatcher resume/);
 });

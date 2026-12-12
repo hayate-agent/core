@@ -52,7 +52,7 @@ test("actual SDK separates shared policy, dispatch tool protocol, worker and too
       assert.match(text, /Exact operator scope remains binding/);
       if (key.startsWith("dispatch:") || key.startsWith("subagent:")) {
         assert.match(text, /Hayate task worker/);
-        assert.doesNotMatch(text, /# Agent foundation|Main may use its available tools directly/);
+        assert.doesNotMatch(text, /# Agent foundation|Main may use its tools directly/);
       } else assert.match(text, /# Agent foundation/);
       if (key.startsWith("dispatch:") || key.startsWith("subagent:")) {
         assert.equal(wrapped.session.getAllTools().some((tool: any) => tool.name === "plugin_dispatch"), false,

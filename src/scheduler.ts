@@ -79,7 +79,8 @@ export function resolveDelivery(job: CronJob, home?: Address): Address | undefin
 }
 
 /** One scheduled job as a work view shows it (display only). */
-export interface CronView { name: string; schedule: string; scope: "chat" | "agent"; enabled: boolean; running: boolean; next?: string; prompt?: string; script?: string }
+export interface CronOccurrenceView { id: string; at: number; state: "queued" | "running" | "waiting" | "blocked" | "completed" | "stopped" }
+export interface CronView { name: string; schedule: string; scope: "chat" | "agent"; enabled: boolean; running: boolean; next?: string; prompt?: string; script?: string; occurrences?: CronOccurrenceView[] }
 
 export interface SchedulerOptions {
   /** Resolve once when admitting each occurrence, not when delivering its report. */
@@ -229,13 +230,27 @@ export class Scheduler {
     this.jobs.forEach((job, i) => {
       const from = origin(job);
       if (from !== undefined && from !== sessionKey) return;
+      const occurrences = this.occurrences(job);
       out.push({ name: clip(job.name, 120), schedule: clip(job.schedule, 120), scope: from === undefined ? "agent" : "chat",
-        enabled: !!this.crons[i]?.isRunning(), running: (this.active.get(job.name)?.size ?? 0) > 0,
+        enabled: !!this.crons[i]?.isRunning(), running: (this.active.get(job.name)?.size ?? 0) > 0 || occurrences.some(run => run.state === "running"),
+        ...(occurrences.length ? { occurrences } : {}),
         // A paused job promises no run (the timer still computes one).
         ...(this.crons[i]?.isRunning() && this.crons[i]?.nextRun() ? { next: this.crons[i]!.nextRun()!.toISOString() } : {}),
         ...(job.prompt ? { prompt: clip(job.prompt, 300) } : {}), ...(job.script ? { script: clip(job.script, 120) } : {}) });
     });
     return out.slice(0, 50);
+  }
+
+  private occurrences(job: CronJob): CronOccurrenceView[] {
+    const source = this.harness.sessions?.get(`cron:${job.name}`);
+    if (!source || source.sourceOwner !== this.creator(job) || source.resetPending || this.originResetPending(job)) return [];
+    const definition = this.definition(job), legacyScope = this.scope(job, job.prompt ?? "");
+    const runs: CronOccurrenceView[] = [];
+    for (const task of source.tasks ?? (source.task ? [source.task] : [])) {
+      if ((task.cronDefinition ? task.cronDefinition !== definition : task.cronScope !== legacyScope) || !task.anchor || !Number.isFinite(task.anchor.receivedAt)) continue;
+      runs.push({ id: task.id, at: task.anchor.receivedAt, state: task.state !== "active" ? task.state : source.current?.taskId === task.id ? "running" : "queued" });
+    }
+    return runs.sort((a, b) => b.at - a.at).slice(0, 20);
   }
 
   /** Same-UID owner path: exact enabled prompt job, idempotent durable admission. */
@@ -249,7 +264,7 @@ export class Scheduler {
     const replyTo = to === "home" ? this.harness.home : to;
     const text = `${job.prompt}\n\n(Scheduled job "${job.name}". If there is nothing worth reporting, reply exactly ${NO_REPLY}.)`;
     const id = `owner-cron:${createHash("sha256").update(JSON.stringify([name, requestId])).digest("hex")}`;
-    await this.harness.accept({ id, cronScope: this.scope(job, job.prompt!), sessionKey: `cron:${name}`, text, source: "cron", language: languageTag(this.opts.language?.(job) ?? job.language ?? "en"), replyTo });
+    await this.harness.accept({ id, cronDefinition: this.definition(job), cronScope: this.scope(job, job.prompt!), sessionKey: `cron:${name}`, text, source: "cron", language: languageTag(this.opts.language?.(job) ?? job.language ?? "en"), replyTo });
   }
 
   setEnabled(name: string, enabled: boolean): boolean {
@@ -260,6 +275,10 @@ export class Scheduler {
     if (enabled) this.crons[i]?.resume();
     else this.crons[i]?.pause();
     return true;
+  }
+
+  private definition(job: CronJob): string {
+    return createHash("sha256").update(JSON.stringify(job)).digest("hex");
   }
 
   private scope(job: CronJob, prompt: string): string {
@@ -350,8 +369,8 @@ export class Scheduler {
     prompt += `\n\n(Scheduled job "${job.name}". If there is nothing worth reporting, reply exactly ${NO_REPLY}.)`;
     if (metadata) {
       metadata.original = prompt;
-      await this.harness.accept({ id: metadata.runId, cronScope, recurringSource, sessionKey: `cron:${job.name}`, text: prompt, source: "cron", language, replyTo: to, cronReport: metadata });
-    } else await this.harness.accept({ id: randomUUID(), cronScope, recurringSource, sessionKey: `cron:${job.name}`, text: prompt, source: "cron", language, replyTo: to });
+      await this.harness.accept({ id: metadata.runId, cronDefinition: this.definition(job), cronScope, recurringSource, sessionKey: `cron:${job.name}`, text: prompt, source: "cron", language, replyTo: to, cronReport: metadata });
+    } else await this.harness.accept({ id: randomUUID(), cronDefinition: this.definition(job), cronScope, recurringSource, sessionKey: `cron:${job.name}`, text: prompt, source: "cron", language, replyTo: to });
     } finally { if (recurringSource) this.preparingSources.delete(recurringSource); }
   }
 }

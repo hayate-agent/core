@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "repository": "https://git.vanillacore.net/harness/plugins",
+  "revision": "e4a6016568cf5f737b0e36bd1b13cfec3c7f1965",
+  "assets": {
+    "work-items/assignments.mjs": "0e3c85e69b43d4329eb881fa86e08675c172185ee0babfbc1c2d00d044391bd5",
+    "work-items/contract.mjs": "dcddaa54b52d95a56e9ae13bcca40dbc037dcabc5e734a8e0269be4aec6e9aa9",
+    "work-items/http.mjs": "e078350a762388ada7a57dfd6bf5a63cbf6950b17a6de9c023ded5753b6cbab7",
+    "work-items/index.mjs": "0ba4a9f20603846ff9da6b5c76352172ed076f4075d1e836859bbbf31f432e92",
+    "work-items/internal.mjs": "9daf808cf564ef6cad95e40f9e87ffae7bac5b67a24739c54f93b974430f6cb0",
+    "work-items/jira.mjs": "64cedc299d367f850d320dc6fd45ca5c5734e417f89c66a0a2ce7b0d5ac8c14c",
+    "work-items/planner.mjs": "c8b812748e40550d1f4bf844f2c675b2b8ed01e5a8fe7cc5ca09fc51eaea487d",
+    "work-items/todoist.mjs": "5fbe07ce5578b7149be40e2f4ca9489056d04d8f25962b65faad52fff06e16ab",
+    "shared/store.mjs": "b14927d795c9d8fb378e105e1c1a14c0c2050f3e17db68dab3ba74f8003d9192"
+  }
+}

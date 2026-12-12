@@ -184,6 +184,7 @@ export interface OrderView {
    * commands that apply (`/orders start|stop <id>`, sent by the operator through the chat; the view itself grants nothing). */
   runtime?: string; actions?: Array<"start" | "stop">;
   backgroundJob?: true;
+  jobState?: "scheduled" | "paused" | "queued" | "running" | "waiting" | "finished" | "stopped" | "held" | "ended";
   questions?: Array<{ id: string; text: string }>;
   /** Retained unresolved main-turn calls; display only, never arguments or results. */
   unresolvedActions?: Array<{ turnId: string; id: string; name: string; state: "pending" | "unknown" }>;
@@ -199,6 +200,14 @@ export interface ModelChoice { ref: string; reasoning: string[] }
 export interface HostModels { list(): Promise<ModelChoice[]>; defaults?(cwd?: string): { model?: string; thinking?: string } | Promise<{ model?: string; thinking?: string }>; selection?(): { model?: string; thinking?: string } }
 export interface PluginService { version: number; implementation: unknown }
 export interface PluginServices { get(name: string): PluginService | undefined }
+
+/** Version 1: the maximum wait for an idle moment before an automatic update restart. */
+export interface HostAgentSettings {
+  readonly version: 1;
+  get(): { updateIdleWaitSeconds: number; source: string; min: number; max: number; restartPending: boolean };
+  /** undefined restores the installation default. Rejects values outside min..max. */
+  setUpdateIdleWaitSeconds(seconds: number | undefined): Promise<void>;
+}
 
 export interface PluginAPI {
   readonly version: 1;
@@ -217,6 +226,9 @@ export interface PluginAPI {
   readonly orders?: HostOrders;
   /** The scheduled jobs of ONE conversation (plus agent-wide ones), read-only (for a work view). */
   readonly cron?: HostCron;
+  /** Operator agent settings exposed to trusted UI gateways (e.g. the WebUI). The gateway
+   * authorizes the operator; the host validates every value. */
+  readonly agentSettings?: HostAgentSettings;
   /** The usable models with their reasoning levels, read-only (for a model picker in the chat header). */
   readonly models?: HostModels;
   /** Read the slash catalog as the sender of a registered channel, without submitting input. */
@@ -281,7 +293,7 @@ export class PluginHost {
   private loading?: Promise<void>;
   private stopping?: Promise<void>;
 
-  load(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "mcpOAuth" | "orders" | "models" | "slashCommands" | "cron" | "config" | "externalMcpToolGuard">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
+  load(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "mcpOAuth" | "agentSettings" | "orders" | "models" | "slashCommands" | "cron" | "config" | "externalMcpToolGuard">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
     if (this.closed || this.closing) return Promise.reject(new Error("Plugin host is closed"));
     if (this.loading) return Promise.reject(new Error("Plugin activation already in progress"));
     const loading = this.activate(files, context, reserved, reservedChannels, bundled, optionalModules);
@@ -290,7 +302,7 @@ export class PluginHost {
     return loading;
   }
 
-  private async activate(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "mcpOAuth" | "orders" | "models" | "slashCommands" | "cron" | "config" | "externalMcpToolGuard">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
+  private async activate(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "mcpOAuth" | "agentSettings" | "orders" | "models" | "slashCommands" | "cron" | "config" | "externalMcpToolGuard">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
     if (this.closed) throw new Error("Plugin host is closed");
     const names = new Set([...reserved, ...this.commands.keys()]);
     const channelNames = new Set([...reservedChannels, ...this.channels.keys()]);

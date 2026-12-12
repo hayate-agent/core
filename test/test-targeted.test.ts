@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 // The selector is a Node ESM development script, not part of the shipped runtime.
-import { selectTests, changedFiles, lockedPluginChanges, npmScriptFiles } from '../scripts/test-targeted.mjs';
+import { selectTests, changedFiles, lockedPluginChanges, npmScriptFiles, typeOnlyModule } from '../scripts/test-targeted.mjs';
 
 // Fixture-only plugin names. The builtin lock generator scans Core test files for literal
 // builtin-plugins imports and requires each to exist upstream; a synthetic name written as a
@@ -31,15 +31,54 @@ const sources = {
   'test/unrelated.test.ts': 'export {};',
 };
 
-test('selects causal transitive, re-exported, type and literal dynamic importers, not unrelated tests', t => {
+test('selects causal transitive, re-exported and literal dynamic importers, not type references or unrelated tests', t => {
   const root = fixture(t, sources);
   const result = selectTests(root, ['src/leaf.ts']);
   assert.equal(result.mode, 'targeted');
-  assert.match(result.reason, /src\/leaf\.ts: 3 test/);
-  assert.deepEqual(result.tests, ['test/causal.test.ts', 'test/dynamic.test.ts', 'test/type.test.ts']);
+  assert.match(result.reason, /src\/leaf\.ts: 2 test/);
+  // `import("...").T` is a type position, erased at runtime; the typecheck covers it.
+  assert.deepEqual(result.tests, ['test/causal.test.ts', 'test/dynamic.test.ts']);
   // Removing the causal edge must remove the corresponding test from the selection.
   writeFileSync(path.join(root, 'src/barrel.ts'), 'export {};');
-  assert.deepEqual(selectTests(root, ['src/leaf.ts']).tests, ['test/dynamic.test.ts', 'test/type.test.ts']);
+  assert.deepEqual(selectTests(root, ['src/leaf.ts']).tests, ['test/dynamic.test.ts']);
+});
+
+test('type reference expressions are not runtime edges, real dynamic imports still are', t => {
+  // A barrel keeps the leaf's file name out of the tests, so only import edges can select them.
+  const root = fixture(t, {
+    'src/leaf.ts': 'export const value = 1; export type T = 1;',
+    'src/barrel.ts': 'export { value } from "./leaf.js"; export type { T } from "./leaf.js";',
+    'test/param.test.ts': 'function f(x: import("../src/barrel.js").T) {}',
+    'test/generic.test.ts': 'let x: Array<import( "../src/barrel.js" ) . T> = [];',
+    'test/dynamic.test.ts': 'const m = await import("../src/barrel.js"); m.value;',
+    'test/then.test.ts': 'import("../src/barrel.js").then(m => m.value);',
+    'test/catch.test.ts': 'import ("../src/barrel.js") . catch(() => {});',
+    'test/call.test.ts': 'import("../src/barrel.js").anything();',
+  });
+  assert.deepEqual(selectTests(root, ['src/leaf.ts']).tests, ['test/call.test.ts', 'test/catch.test.ts', 'test/dynamic.test.ts', 'test/then.test.ts']);
+});
+
+test('a type-only source module without importers is covered by the typecheck, not the full suite', t => {
+  const typeOnly = [
+    'export type A = { a: 1 };',
+    'export interface B { b: string; nested: { c: number } }',
+    'import type { X } from "./x.js";\nexport type { X };\nexport type Y = X | { y: 1 } & { z: 2 };',
+    '/** doc */\n// note\nexport declare type Z = string;\nexport {};',
+    'import { type P, type Q as R } from "./p.js";\nexport interface S extends P { r: R }',
+  ];
+  for (const source of typeOnly) assert.equal(typeOnlyModule(source), true, source);
+  const runtime = [
+    'export const a = 1;', 'export function f() {}', 'export class C {}', 'export enum E { A }', 'export default 1;',
+    'export type A = 1;\nexport const b = 2;', 'import { P } from "./p.js";\nexport type A = P;', 'import "./side-effect.js";',
+    'export * from "./x.js";', 'export { a } from "./x.js";', 'export type A = 1', 'console.log(1);', 'declare const x: number; x;',
+    'export namespace N { export const v = 1 }',
+  ];
+  for (const source of runtime) assert.equal(typeOnlyModule(source), false, source);
+  const root = fixture(t, { ...sources, 'src/contract.ts': 'export interface Contract { id: string }', 'src/uncovered.ts': 'export const live = 1;' });
+  const contract = selectTests(root, ['src/contract.ts']);
+  assert.equal(contract.mode, 'targeted');
+  assert.match(contract.reason, /src\/contract\.ts: type-only, covered by typecheck/);
+  assert.equal(selectTests(root, ['src/uncovered.ts']).mode, 'full');
 });
 
 test('type-only imports and exports are not runtime edges (typecheck covers them)', t => {
@@ -65,12 +104,12 @@ test('handles cycles, changed tests, union and deterministic deduplication', t =
   const root = fixture(t, { ...sources, 'src/leaf.ts': 'import "./barrel.js";' });
   assert.deepEqual(selectTests(root, ['test/unrelated.test.ts']).tests, ['test/unrelated.test.ts']);
   assert.deepEqual(selectTests(root, ['src/barrel.ts', 'src/leaf.ts', 'src/leaf.ts']).tests,
-    ['test/causal.test.ts', 'test/dynamic.test.ts', 'test/type.test.ts']);
+    ['test/causal.test.ts', 'test/dynamic.test.ts']);
   assert.equal(selectTests(root, []).mode, 'none');
 });
 
 test('only genuinely unknowable changes force the full suite; uncovered source too', t => {
-  const root = fixture(t, { ...sources, 'src/uncovered.ts': 'export {};' });
+  const root = fixture(t, { ...sources, 'src/uncovered.ts': 'export const live = 1;' });
   for (const file of ['package-lock.json', 'tsconfig.json', 'package.json', 'src/deleted.ts', 'docs/deleted.md', 'test/fixtures/deleted.json', '.forgejo/workflows/deleted.yml', 'src/locales/deleted.json', 'src/uncovered.ts', 'bin/unknown.sh', 'plugins.lock.json']) {
     const result = selectTests(root, ['src/leaf.ts', file]);
     assert.equal(result.mode, 'full', file);
@@ -113,7 +152,7 @@ test('tests with runtime-computed module paths are selected by every source and 
   const lock = selectTests(root, ['plugins.lock.json'], { lockDiff: () => ['validator.ts'] });
   assert.ok(lock.tests.includes('test/artifact.test.ts'));
   // An untraceable test is not coverage: uncovered source still forces the full suite.
-  writeFileSync(path.join(root, 'src/uncovered.ts'), 'export {};');
+  writeFileSync(path.join(root, 'src/uncovered.ts'), 'export const live = 1;');
   assert.equal(selectTests(root, ['src/uncovered.ts']).mode, 'full');
   // Non-source changes do not need them.
   assert.ok(!selectTests(root, ['docs/unreferenced.md']).tests.includes('test/artifact.test.ts'));
@@ -159,7 +198,7 @@ test('directory-wide guards are selected by every change below the directory the
   assert.ok(selectTests(root, ['docs/guides/a.md']).tests.includes('test/docs-links.test.ts'));
   assert.ok(!selectTests(root, ['docs/other.md']).tests.includes('test/docs-links.test.ts'));
   // A walker is not coverage of its own: uncovered source still forces the full suite.
-  writeFileSync(path.join(root, 'src/uncovered.ts'), 'export {};');
+  writeFileSync(path.join(root, 'src/uncovered.ts'), 'export const live = 1;');
   assert.equal(selectTests(root, ['src/uncovered.ts']).mode, 'full');
 });
 
@@ -229,6 +268,7 @@ test('runner actually executes selected tests, propagates failures, and stops on
         assert.equal(process.env.GOMAXPROCS, '1');
         assert.ok(process.execArgv.includes('--v8-pool-size=1'));
         assert.ok(process.execArgv.includes('--test-concurrency=1'));
+        assert.ok(process.execArgv.some(arg => /^--test-timeout=\\d+$/.test(arg)), process.execArgv.join(' '));
       });`,
     'test/other.test.ts': 'import test from "node:test"; test("other selected test", () => {});',
     'test/fail.test.ts': 'import test from "node:test"; test("fail", () => { throw Error("causal failure"); });',
@@ -245,6 +285,16 @@ test('runner actually executes selected tests, propagates failures, and stops on
   assert.equal(passed.status, 0, passed.stdout + passed.stderr);
   assert.match(passed.stdout, /other selected test/);
   assert.match(passed.stdout, /# pass 2/);
+  // A hung test is cancelled by name at the per-test deadline instead of stalling the job.
+  writeFileSync(path.join(root, 'test/hang.test.ts'), 'import test from "node:test"; test("hangs forever", () => new Promise(() => setInterval(() => {}, 1000)));');
+  const started = Date.now();
+  const hung = spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import { main } from ${JSON.stringify(new URL('../scripts/test-targeted.mjs', import.meta.url).href)}; process.exitCode = main(${JSON.stringify(['test/hang.test.ts'])}, ${JSON.stringify(root)});`,
+  ], { env: { ...env, HAYATE_TEST_TIMEOUT_MS: '1500' }, encoding: 'utf8', timeout: 60_000 });
+  assert.equal(hung.status, 1, hung.stdout + hung.stderr);
+  assert.match(hung.stdout, /not ok \d+ - hangs forever/);
+  assert.match(hung.stdout, /timed out after 1500ms/);
+  assert.ok(Date.now() - started < 30_000, 'the deadline, not the outer timeout, ended the run');
   const failed = run('test/fail.test.ts');
   assert.equal(failed.status, 1, failed.stdout + failed.stderr);
   assert.match(failed.stdout + failed.stderr, /causal failure/);

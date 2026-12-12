@@ -116,7 +116,9 @@ for (const hold of ["manual-pause", "operator-stop", "approval", "exhausted", "s
       if (hold === "operator-stop") assert.equal(h.state("mem:room1").task?.state, "stopped");
     } finally {
       for (const gate of release) gate.resolve();
-      await h.stop(1000);
+      // Allow the released turn's durable writes to settle even if the drain
+      // budget expires; otherwise removing its store races those writes.
+      await h.stop(1000, 4000);
       await rm(dir, { recursive: true, force: true });
     }
   });

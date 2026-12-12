@@ -5,21 +5,42 @@ It is active in the production CLI even when Dispatcher is disabled. It is not a
 Dispatcher strategy or a new background scheduler. SDK embedders explicitly opt
 into `HarnessOptions.taskLifecycle` and supply the existing ExecutionStore.
 
-## Background jobs (opt-in)
+## Background jobs
 
-Set `taskLifecycle.explicitChatJobs: true` in the agent configuration to separate
-normal chat and API turns from managed work. Chat replies, feedback and status
-questions still use conversation history and durable turn settlement, but do not
-create new operator orders or start unattended continuations. Explicit scheduled
+Hayate separates normal chat and API turns from managed work without requiring
+agent configuration. The old `taskLifecycle.explicitChatJobs` setting is accepted
+for compatibility but cannot re-enable legacy chat orders. Chat replies, feedback and status
+questions still use conversation history and durable turn settlement and do not
+create legacy operator orders. Explicit scheduled
 work is unchanged. At startup, existing open chat orders are archived without
 replaying them, marking the underlying work complete, or creating jobs from ambiguous
 historical intent. Their sources, plans and receipts remain inspectable; they cannot
-be restarted in Jobs mode. `/orders` is not registered in Jobs mode; the chat's
+be restarted. `/orders` is no longer registered by the production CLI; the chat's
 background job list shows only explicit jobs.
 Topics/hashtags remain conversation references; crons remain separate triggers.
 
+### Main chat work routing and validation
+
+Main answers questions, status and small bounded work directly. Larger or multi-step
+work that should start now goes to Dispatcher workers through `plugin_dispatch`
+(`action=submit`, no task ID): the Dispatcher splits it into sub-tasks and selects a
+complexity-appropriate role model (`simple`/`medium`/`high`) per step, so the chat
+stays interactive. Deferred one-time work uses `plugin_background_job`, recurring work
+uses crons, and planned or assigned work uses work items.
+
+Every authenticated operator chat turn is independently validated against the
+operator's own request. A completed, waiting or blocked verdict creates nothing.
+Only when Main delegates or the validator names a concrete unfinished acceptance gap
+does the host enroll one durable carrier (`turn:<hash>`) for exactly that input and
+bind the turn to it. It is not a legacy chat order and grants no new authority. From
+then on, worker results, admitted continuations, the acceptance-gap fence (an
+unchanged gap is never admitted twice), the repetition budget (repeated reads,
+timestamps and receipts are not progress), silent-turn and refusal stops and
+evidence closure apply as for any task. Timed waits from a chat turn are rejected;
+they belong to a background job or cron.
+
 From an authenticated operator chat, the agent can use `plugin_background_job`
-for authorized work that belongs in the background. A request to check CI in
+for deferred authorized work that belongs in the background. A request to check CI in
 30 minutes uses a one-shot `delayMs` of `1800000`, not a cron. The host persists
 the due time and originating chat, and admits the first job turn only when due.
 The optional `/jobs run <task>` command starts an immediate job; the WebUI can

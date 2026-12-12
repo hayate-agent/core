@@ -23,3 +23,10 @@ export async function materializeSkillCatalog(home:string,skills:readonly SkillI
  * remain searchable; eagerly repeating orchestration/memory/messaging catalogs
  * in every local request defeats task-selected context. Permissions do not change. */
 export const essentialPluginTools=new Set(['plugin_context_maintenance','plugin_skill_search','plugin_skill_learn','plugin_session_query']);
+/** Delegation entry points stay eager for Main (non-child) sessions only. A
+ * deferred plugin_dispatch/plugin_review is effectively invisible: local Main
+ * models never search for a tool they do not know exists, so an enabled
+ * dispatcher and configured reviewer were silently never used. Child sessions
+ * keep these deferred (or excluded via childDeniedTools). */
+export const mainDelegationTools=new Set(['plugin_dispatch','plugin_review']);
+export const eagerPluginTool=(name:string,childSession:boolean)=>essentialPluginTools.has(name)||!childSession&&mainDelegationTools.has(name);

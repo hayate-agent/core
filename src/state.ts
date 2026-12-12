@@ -34,6 +34,7 @@ export interface PersistedSession {
   cronCheckpoint?: import("./cron-checkpoint.js").CronCheckpoint;
   loop?: Recurring;
   goal?: Goal;
+  chatPlan?: import("./task-lifecycle.js").TaskTodo[];
 }
 
 export interface PersistedState {

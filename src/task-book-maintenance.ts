@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readLedgerDocument } from "./ledger-storage.js";
 import { SessionLock } from "./session-lock.js";
 import { TaskBookStorage } from "./task-book-storage.js";
 import path from "node:path";
@@ -9,8 +9,7 @@ export async function reclaimTaskBookOffline(home: string): Promise<number> {
   const lock = await SessionLock.acquire(path.join(home, "local-sessions", "home.lock"));
   try {
     const ledger = path.join(home, "executions.json");
-    const root = JSON.parse(await readFile(ledger, "utf8"));
-    const ref = root.format === "hayate-partitioned-json" ? root.document?.taskBookRef : root.taskBookRef;
+    const ref = (await readLedgerDocument(ledger, { executions: 1, events: 1, turns: 1, waitAuthorityDenials: 1 }))?.taskBookRef as { version: 1; root: string } | undefined;
     if (!ref) return 0;
     const storage = new TaskBookStorage(ledger);
     await storage.hydrate(ref);

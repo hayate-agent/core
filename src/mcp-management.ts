@@ -164,6 +164,19 @@ export class McpManagement {
     rows.push(...flows.map(f => message(locale, "mcp.loginRow", { id: f.id, name: f.name, state: f.state })));
     return rows.join("\n");
   }
+  /** Lists every configured server without connecting, so unreachable, disabled and not yet authorized servers show up too. */
+  private async available(op: McpOperator): Promise<string> {
+    const locale = op.language ?? "en";
+    const entries = await this.entries(op.cwd);
+    const globallyOn = this.opts.enabled();
+    const isOn = (e: McpServerEntry) => globallyOn && e.config.enabled !== false;
+    const rows = [message(locale, "mcp.availableHeader", { count: entries.length, enabled: entries.filter(isOn).length })];
+    for (const e of entries) rows.push(message(locale, "mcp.availableRow", {
+      name: e.name, state: message(locale, isOn(e) ? "mcp.enabled" : "mcp.disabled"),
+      transport: "url" in e.config ? "http" : "stdio", exposure: e.config.exposure ?? "codemode", scope: e.scope ?? "configured" }));
+    if (!entries.length) rows.push(message(locale, "mcp.noServers"));
+    return rows.join("\n");
+  }
   private abortLogin(flow: Login): void {
     flow.controller.abort();
     void flow.connection?.close().catch(() => {});
@@ -308,6 +321,10 @@ export class McpManagement {
     const match = /^(\S+)(?:\s+(\S+))?(?:\s+([\s\S]*))?$/.exec(args.trim());
     const action = match?.[1] ?? "status", name = match?.[2], rest = match?.[3];
     if (action === "help") return message(op.language ?? "en", "mcp.help");
+    if (action === "available") {
+      if (name || rest) throw Error("Use /mcp available");
+      return this.available(op);
+    }
     if (action === "status" || action === "list" || action === "tools") {
       if (rest || (action === "tools" && !name)) throw Error("Use /mcp status [name] or /mcp tools <name>");
       return this.status(name, op, action === "tools");

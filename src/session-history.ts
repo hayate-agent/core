@@ -18,7 +18,20 @@ export interface HistorySnapshot {
   coverage: { complete: boolean; reasons: string[]; sessionOffset: number; nextSessionOffset?: number; indexedAt: string };
 }
 export interface HistoryRequest { sessionOffset?: number; sessionLimit?: number }
-export interface SessionHistorySource { snapshot(key: string, request?: HistoryRequest, signal?: AbortSignal): Promise<HistorySnapshot> }
+/** One authorized source file. Paths are absolute inside `root`; the index worker re-checks containment. */
+export interface HistoryFile { path: string; rel: string; dir: string; key: string; kind: "session" | "archive" | "artifact"; sessionHash?: string; hash?: string }
+/** Provider-backed conversations have no files; their entries are handed over inline. */
+export interface HistoryInline { dir: string; key: string; id: string; title: string; updated: string; revision: string; entries: unknown[] }
+/** Complete, unwindowed list of everything the caller may read. Indexing and
+ * querying happen in the plugin; Core only resolves identity, scope and paths. */
+export interface HistoryCatalog {
+  version: 1; scope: HistorySnapshot["scope"]; root: string; indexDir: string;
+  allowed: string[]; files: HistoryFile[]; inline: HistoryInline[]; reasons: string[];
+}
+export interface SessionHistorySource {
+  snapshot(key: string, request?: HistoryRequest, signal?: AbortSignal): Promise<HistorySnapshot>;
+  catalog?(key: string, signal?: AbortSignal): Promise<HistoryCatalog>;
+}
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 const safeKey = (key: string) => key.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 120) || "default";
 const MAX_FILE = 8 * 1024 * 1024, MAX_INPUT = 16 * 1024 * 1024, MAX_EVENTS = 5000;
@@ -79,11 +92,10 @@ export class LocalSessionHistory implements SessionHistorySource {
       return buffer.subarray(0, bytesRead).toString("utf8");
     } finally { await handle.close(); }
   }
-  async snapshot(key: string, request: HistoryRequest = {}, signal?: AbortSignal): Promise<HistorySnapshot> {
-    const offset = request.sessionOffset ?? 0, limit = request.sessionLimit ?? 10;
-    if (!key || key.length > 1000 || !Number.isInteger(offset) || offset < 0 || offset > 10000 || !Number.isInteger(limit) || limit < 1 || limit > 20) throw Error("Invalid history bounds");
+  /** Identity/scope/ACL resolution shared by snapshot() and catalog(). */
+  private async resolve(key: string, signal: AbortSignal | undefined, reasons: Set<string>): Promise<{ keys: string[]; scope: HistorySnapshot["scope"]; provider: SessionProvider | undefined }> {
+    if (!key || key.length > 1000) throw Error("Invalid history bounds");
     signal?.throwIfAborted();
-    const reasons = new Set<string>();
     let keys = [key], scope: HistorySnapshot["scope"] = "conversation";
     // Only host-generated local conversation slots have this exact form. Validate
     // against authoritative private catalog metadata, not transcript cwd claims.
@@ -128,6 +140,86 @@ export class LocalSessionHistory implements SessionHistorySource {
       // Do not quietly fall back to a potentially foreign conversation here.
       keys = []; scope = "agent-operator"; reasons.add("provider_operator_catalog_unavailable");
     }
+    return { keys, scope, provider };
+  }
+  async catalog(key: string, signal?: AbortSignal): Promise<HistoryCatalog> {
+    const reasons = new Set<string>();
+    const { keys, scope, provider } = await this.resolve(key, signal, reasons);
+    const root = await realpath(this.home);
+    const out: HistoryCatalog = { version: 1, scope, root, indexDir: path.join(root, "session-index"), allowed: [], files: [], inline: [], reasons: [] };
+    const list = async (parts: string[], match: (name: string) => boolean, directories = false): Promise<string[]> => {
+      const dir = path.join(root, ...parts), names: string[] = [];
+      try {
+        if (await realpath(dir) !== dir) { reasons.add("unsafe_source"); return []; }
+        for await (const entry of await opendir(dir)) {
+          if (!match(entry.name)) continue;
+          if (entry.isSymbolicLink() || !(directories ? entry.isDirectory() : entry.isFile())) { reasons.add("unsafe_source"); continue; }
+          names.push(entry.name);
+        }
+      } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") reasons.add("source_directory_unavailable"); }
+      return names.sort();
+    };
+    const claimed = new Map<string, string>();
+    for (const conversation of keys) {
+      signal?.throwIfAborted();
+      if (provider) {
+        try {
+          for (let offset = 0;; offset += 100) {
+            const rows = await provider.list(conversation, offset, 100);
+            for (const row of rows) if (row.key === conversation) {
+              const record = await provider.load(row.id);
+              if (record.key !== conversation || record.format !== "pi-session-v1") { reasons.add("provider_record_unsupported"); continue; }
+              const revision = hash(JSON.stringify(record.entries));
+              out.inline.push({ dir: safeKey(conversation), key: conversation, id: record.id, title: record.title, updated: record.updated, revision, entries: record.entries });
+            }
+            if (rows.length < 100) break;
+          }
+          out.allowed.push(safeKey(conversation));
+        } catch { reasons.add("provider_unavailable"); }
+        continue;
+      }
+      const directory = safeKey(conversation);
+      if (directory === "." || directory === "..") { reasons.add("unsafe_conversation_key"); continue; }
+      if (scope !== "agent-operator" && !(scope === "local-workspace" && /^local-[a-f0-9]{24}-[a-f0-9-]{36}$/.test(conversation))) {
+        try {
+          const owner = JSON.parse(await this.read(["sessions", directory, ".hayate-history-owner.json"], 4096));
+          if (owner.version !== 1 || owner.key !== conversation) throw Error("Wrong history owner");
+        } catch { reasons.add("native_owner_not_proven"); continue; }
+      }
+      try {
+        const identity = JSON.parse(await this.read(["sessions", directory, ".hayate-history-operator.json"], 4096));
+        if (!this.operator || !matchesHistoryOperator(identity, this.operator, directory)) throw Error("Operator changed");
+      } catch (error) {
+        if (scope === "agent-operator" || (error as NodeJS.ErrnoException).code !== "ENOENT") { reasons.add("operator_identity_unproven"); continue; }
+      }
+      if (claimed.has(directory) && claimed.get(directory) !== conversation) { reasons.add("ambiguous_native_conversation_key"); continue; }
+      claimed.set(directory, conversation);
+      out.allowed.push(directory);
+      for (const name of await list(["sessions", directory], n => /^[^/]+\.jsonl$/.test(n)))
+        out.files.push({ path: path.join(root, "sessions", directory, name), rel: `${directory}/${name}`, dir: directory, key: conversation, kind: "session" });
+      // Archives/artifacts are addressed by sha256 of the real conversation key. Operator
+      // scope only knows the directory, so also try the owner marker and the reversed encoding.
+      const keyCandidates = new Set([conversation]);
+      try { const owner = JSON.parse(await this.read(["sessions", directory, ".hayate-history-owner.json"], 4096)); if (typeof owner.key === "string") keyCandidates.add(owner.key); } catch { /* marker is optional */ }
+      const colon = /^([a-z]+)_([a-z]+)_(.+)$/.exec(conversation); if (colon) keyCandidates.add(`${colon[1]}:${colon[2]}:${colon[3]}`);
+      for (const candidate of keyCandidates) {
+        const digest = hash(candidate);
+        for (const name of await list(["session-archives", digest], n => /^[a-zA-Z0-9._-]+\.json$/.test(n)))
+          out.files.push({ path: path.join(root, "session-archives", digest, name), rel: `session-archives/${digest}/${name}`, dir: directory, key: conversation, kind: "archive" });
+        for (const sessionHash of await list(["sessions", "tool-results", digest], n => /^[a-f0-9]{64}$/.test(n), true))
+          for (const name of await list(["sessions", "tool-results", digest, sessionHash], n => /^[a-f0-9]{64}\.txt$/.test(n)))
+            out.files.push({ path: path.join(root, "sessions", "tool-results", digest, sessionHash, name), rel: `tool-results/${digest}/${sessionHash}/${name}`, dir: directory, key: conversation, kind: "artifact", sessionHash, hash: name.slice(0, -4) });
+      }
+    }
+    out.reasons = [...reasons];
+    return out;
+  }
+  async snapshot(key: string, request: HistoryRequest = {}, signal?: AbortSignal): Promise<HistorySnapshot> {
+    const offset = request.sessionOffset ?? 0, limit = request.sessionLimit ?? 10;
+    if (!key || key.length > 1000 || !Number.isInteger(offset) || offset < 0 || offset > 10000 || !Number.isInteger(limit) || limit < 1 || limit > 20) throw Error("Invalid history bounds");
+    signal?.throwIfAborted();
+    const reasons = new Set<string>();
+    const { keys, scope, provider } = await this.resolve(key, signal, reasons);
     const snapshot: HistorySnapshot = { version: 1, scope, sessions: [], events: [], tool_calls: [], tool_results: [],
       coverage: { complete: false, reasons: [], sessionOffset: offset, indexedAt: new Date().toISOString() } };
     let inputBytes = 0;

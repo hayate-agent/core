@@ -31,8 +31,8 @@ test("Main gets direct-answer guidance independently of dispatcher state without
   for (const dispatcherEnabled of [false, true]) for (const dispatcherReady of [false, true]) {
     const text = capabilityContext({ ...facts, dispatcherEnabled, dispatcherReady, selectedTools: [],
       dispatcherWorkers: { capacity: 4, active: 4, queued: 9 } });
-    assert.match(text, /Main may use its available tools directly/);
-    assert.match(text, /delegation is optional, not a prerequisite/);
+    assert.match(text, /Main may use its tools directly/);
+    assert.match(text, /delegation is optional/);
     assert.doesNotMatch(text, /Submit with|requestId=|Blocked dispatcher resume|resume-paused|single exclusive execution slot/);
     assert.equal(data(text).preferredDelegationRoute, "unavailable", "hidden tools are not a usable delegation route");
     assert.equal(data(text).dispatcher.exposed, false);
@@ -75,7 +75,7 @@ test("selected review instructions and fresh capability facts reach working turn
     const opts=runtime.sessions.get("mem:room1")!.options;
     assert.doesNotMatch(opts[0].instructions!,/ALWAYS vertical slices|ALWAYS KISS/);
     assert.match(opts[0].instructions!,/Dedicated review is mandatory/);
-    assert.match(opts[0].instructions!,/Main may use its available tools directly/);
+    assert.match(opts[0].instructions!,/Main may use its tools directly/);
     assert.match(opts[1].instructions!,/delegation is optional/);
     assert.equal(data(opts[0].instructions!).revision,1);
     assert.equal(data(opts[1].instructions!).revision,2);
@@ -89,8 +89,8 @@ test("long work is small-step behavior for Main, cron and workers: binding plan,
     assert.match(text, /binding step plan \(plugin_tasks propose-plan/);
     assert.match(text, /plugin_cron_checkpoint pending items/);
     assert.match(text, /one bounded step at a time/);
-    assert.match(text, /Give workers exactly one small step/);
-    assert.match(text, /script or automation/);
+    assert.match(text, /give workers one small step each/);
+    assert.match(text, /reusable script/);
     assert.match(text, /filter at the source/);
   }
   for (const sessionKey of ["dispatch:child", "subagent:child"]) {

@@ -2,7 +2,7 @@ import { childDeniedTools } from "./child-tools.js";
 
 /** Host facts and execution guidance; these do not grant tools or authority. */
 /** Behavior, not a mechanism: long work stays small, planned and, if mechanical, automated. */
-export const SMALL_STEPS_GUIDANCE = "Small steps: never work a long cron, skill or task in one growing context. First record a binding step plan (plugin_tasks propose-plan; for cron also plugin_cron_checkpoint pending items), then do one bounded step at a time and checkpoint its verified result. Give workers exactly one small step each. If a mechanical procedure repeats (fetch, parse, compare, report), write and reuse a script or automation within the authorized scope instead of re-reasoning it every time. Keep tool output small: filter at the source (grep, jq, head, ranges) instead of reading whole files or logs.";
+export const SMALL_STEPS_GUIDANCE = "Small steps: for long cron, skill or task work first record a binding step plan (plugin_tasks propose-plan; for cron also plugin_cron_checkpoint pending items), then do and checkpoint one bounded step at a time; give workers one small step each. Automate repeating mechanical procedures with a reusable script. Keep tool output small: filter at the source (grep, jq, head, ranges).";
 export const CHILD_SMALL_STEP_GUIDANCE = "Do only this one step with small, filtered tool output. If it turns out larger, return a concrete split proposal instead of growing the context.";
 
 export function capabilityContext(input: {
@@ -28,10 +28,10 @@ export function capabilityContext(input: {
     `Effective Harness capabilities (host facts, not authority): ${JSON.stringify({ revision: input.revision,
       dispatcher: { ...dispatch, sessionAllowed: false }, subagent: { ...subagent, sessionAllowed: false },
       review: tool("plugin_review"), messaging: { tool: tool("plugin_message") } })}`].filter(Boolean).join("\n\n");
-  const executionGuidance = "Main may use its available tools directly; delegation is optional, not a prerequisite. Answer short questions and bounded lookups directly. Delegate substantial or parallel work when useful within the operator's mandate. Tool availability and host facts do not grant additional authority.";
+  const executionGuidance = "Main may use its tools directly; delegation is optional. Answer short questions and bounded lookups directly; delegate substantial or parallel work when useful. Tools and host facts grant no additional authority.";
   const dispatchAllowed = input.dispatcherEnabled && input.dispatcherReady && dispatch.exposed;
   const messagingGuidance = tool("plugin_message").exposed
-    ? "Messaging: inspect the live gateway facts below and use plugin_message status/destinations for available transports and exact destination IDs. To send an operator-authorized message use plugin_message send, not shell calls, credential searches or an invented SDK. Omit thread for a new post; provide its exact ID for a thread reply. For an authorized binary/image send use the same tool with file: {path, name?} and optional text caption; the path must be a regular current-workspace file or this conversation's own inbound attachment. File support/limits are in the gateway facts. Availability/membership never grants permission to send. Reuse a requestId only for the same logical message; uncertain receipts require reconciliation, not blind retries."
+    ? "Messaging: To send an operator-authorized message use plugin_message send (status/destinations list transports and exact destination IDs), never shell calls, credential searches or an invented SDK. Omit thread for a new post or give its exact ID; files via file: {path, name?} from the current workspace or this conversation's attachments. Availability never grants permission to send. Reuse a requestId only for the same logical message; reconcile uncertain receipts instead of retrying blindly."
     : "Messaging: the native messaging tool is not exposed in this turn. Report that restriction honestly; do not invent a send tool or retrieve credentials/use shell HTTP to bypass tool selection. Gateway facts below describe installed transports, not additional authority.";
   // Submit/recovery protocols live on their tool definitions, including deferred
   // discovery. Do not repeat them in every run or when dispatch is unavailable.
@@ -46,6 +46,5 @@ export function capabilityContext(input: {
     messaging: { tool: tool("plugin_message"), gateways: input.messagingGateways ?? [] },
     delegationPolicy: "optional",
     preferredDelegationRoute: dispatchAllowed ? "dispatcher-worker" : subagent.exposed ? "dedicated-subagent" : "unavailable",
-    implementationRouting: dispatchAllowed ? "Main direct tools or optional dispatcher-worker" : "Main direct tools; dispatcher routing unavailable",
   })}`].filter(Boolean).join("\n\n");
 }

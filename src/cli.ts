@@ -11,6 +11,7 @@ import { StartupNotice, startupNoticeTarget } from "./startup-notice.js";
 import { McpManagement } from "./mcp-management.js";
 import { workingTreeEvidence } from "./repetition-budget.js";
 import { ToolGuardError } from "./tool-guard-error.js";
+import { guardShellWait } from "./shell-wait.js";
 import { guardExternalMcpTool } from "./external-mcp-tool-guard.js";
 import { improvementPlugin } from "./builtin-plugins/improvement-plugin.js";
 import { pluginOverlayReload } from "./plugin-overlay-reload.js";
@@ -58,6 +59,7 @@ import { maintenanceControlPlugin } from "./builtin-plugins/maintenance-control-
 import { sessionObserverPlugin, attachObserver } from "./builtin-plugins/session-observer-plugin.js";
 import { gatewayPlugin } from "./builtin-plugins/gateway-plugin.js";
 import { PluginHost } from "./plugins.js";
+import { defaultPluginFiles } from "./default-plugin-files.js";
 import { orderViews } from "./order-views.js";
 import { Subagents } from "./subagents.js";
 import { ExecutionStore, executionTarget, ownsWorkerSession } from "./execution.js";
@@ -65,6 +67,7 @@ import { Dispatcher, stopDispatcherParent } from "./dispatcher.js";
 import { MaintenanceJournal } from "./update-maintenance.js";
 import { ShutdownDeadline } from "./shutdown-deadline.js";
 import { requestSoftwareUpdate, softwareLifecyclePlugin } from "./software-update-client.js";
+import { IdleRestartGate, IDLE_RESTART_MAX_WAIT_MS, IDLE_RESTART_MAX_WAIT_LIMIT_SECONDS } from "./idle-restart.js";
 import { containerRuntime } from "./software-updates.js";
 import { DispatcherRuntime } from "./dispatcher-runtime.js";
 import { dispatcherEventPresentation, workspaceCheckpointDelivery } from "./notification-routing.js";
@@ -165,6 +168,7 @@ Usage:
   hayate-agent doctor [--home <dir>]
   hayate-agent compact-task-book --home <dir>  Offline: agent and diagnostic readers must be stopped
   hayate-agent maintenance <socket> status | admit <id> <version> <request.json> | cancel <id> <version>
+  hayate-agent update status|check|install [--home <dir>] [--json]   Software updates of the running agent
   hayate-agent version
   hayate-agent sudo setup|show|rotate|disable [--home <dir>] [--account <name>]   Superadmin TOTP (local terminal only)
 
@@ -195,6 +199,15 @@ async function main(argv: string[]): Promise<void> {
     return;
   }
   if (cmd === "version" || cmd === "--version") return void console.log(VERSION);
+  if (cmd === "update") {
+    const homeAt = rest.indexOf("--home");
+    const home = homeAt >= 0 ? rest[homeAt + 1] : undefined;
+    if (homeAt >= 0 && (!home || home.startsWith("--"))) throw Error("Missing value for --home");
+    const { updateCommandLine } = await import("./update-control.js");
+    const result = await updateCommandLine(homeAt >= 0 ? [...rest.slice(0, homeAt), ...rest.slice(homeAt + 2)] : rest, defaultConfig(home ? { home: path.resolve(home) } : {}).home);
+    (result.code ? console.error : console.log)(result.output); process.exitCode = result.code;
+    return;
+  }
   if (cmd === "sudo") {
     const homeAt = rest.indexOf("--home");
     const home = homeAt >= 0 ? rest[homeAt + 1] : undefined;
@@ -229,6 +242,11 @@ async function main(argv: string[]): Promise<void> {
     console.log(result.lines.join("\n"));
     if (!result.ok) process.exitCode = 1;
     return;
+  }
+  // Service output goes to log files: timestamp every line, collapse identical repeats.
+  if (!interactive && process.env.HAYATE_LOG_FORMAT !== "raw") {
+    const { installServiceLogFormat } = await import("./log-format.js");
+    installServiceLogFormat();
   }
   if (!!values["--observe-directory"] !== !!values["--observe-session"]) throw Error("Observer requires both directory and exact session key");
   if (!!values["--maintenance-directory"] !== !!values["--maintenance-session"]) throw Error("Maintenance requires both directory and exact session key");
@@ -304,7 +322,14 @@ async function main(argv: string[]): Promise<void> {
     return false;
   };
   // One persistence foundation in both modes, also covering managed child turns.
+  const ledgerStorage = await (await import("./ledger-storage.js")).resolveLedgerStorage(config.storage, config.home);
+  if (ledgerStorage.engine) log(`[ledger] storage engine: ${ledgerStorage.engine}`);
   const executions = new ExecutionStore(path.join(config.home, "executions.json"), {
+    storage: ledgerStorage,
+    ...(config.storage?.activeLimitMiB !== undefined ? { activeLimitBytes: config.storage.activeLimitMiB * 1024 * 1024 } : {}),
+    // Pending host inputs (protectedExecutions) are restored later; arm the limit then.
+    deferActiveLimit: true,
+    log,
     enforceTaskAuthority: true,
     // Home lock is held (acquireHome above): this process is the only task-book writer/reader.
     reclaimTaskBookPages: true,
@@ -458,7 +483,7 @@ async function main(argv: string[]): Promise<void> {
     projectToolResults: (messages, policy) => (strategies.current ?? disabledContextStrategies).project(messages, policy),
     modelDefaults: () => ({ revision: settings.revision, model: effectiveModels().model, thinking: effectiveModels().thinking }),
     tools: (() => {
-      const workflow = workflowTools(config.tools, config.memory.enabled, false, config.taskLifecycle?.explicitChatJobs);
+      const workflow = workflowTools(config.tools, config.memory.enabled, false, config.taskLifecycle?.explicitChatJobs, config.workItems);
       const tools = workflow?.length ? [...new Set([...workflow, ...(reviewModule?.modelTools ?? [])])] : workflow;
       return dispatchPolicy.enabled && tools?.length ? [...new Set([...tools, "plugin_dispatch", "plugin_dispatch_decisions", "plugin_dispatch_plan_history", "plugin_dispatch_progress", "plugin_dispatch_recovery", "plugin_worker_tasks"])] : tools;
     })(),
@@ -492,6 +517,7 @@ async function main(argv: string[]): Promise<void> {
     },
     toolGuard: async (key, tool, input) => {
       guardExternalMcpTool(plugins.services, contextParent, key, tool);
+      guardShellWait(key, tool, input, config.waits?.maxShellSleepSeconds ?? 60);
       if (sudoSecretAccess(tool, input, sudoStore.protectedPaths)) throw new ToolGuardError("sudo_secret", "Sudo secret is not accessible to agent tools");
       if (tool === "plugin_review") await reloadRuntimeSettings();
       subagents.guardTool(key, tool);
@@ -530,7 +556,7 @@ async function main(argv: string[]): Promise<void> {
     changed: () => runtime.reload(),
   });
   if (parallelAdmission) bindParallelAdmission(runtime, parallelAdmission);
-  const reviewWorkers = new ReviewWorkers(runtime, new ExecutionStore(path.join(config.home, "review-executions.json")), dispatchPolicy.capacity);
+  const reviewWorkers = new ReviewWorkers(runtime, new ExecutionStore(path.join(config.home, "review-executions.json"), { storage: ledgerStorage }), dispatchPolicy.capacity);
   const reviewSubagents = new ReviewSubagents(runtime, path.join(config.home, "review-subagents"));
   const reviewEngine = reviewModule ? await createPolicyEngine(reviewModule, { home: config.home, cwd: config.cwd, cwdFor, config: reviewSettings,
     reviewExecution: {
@@ -582,7 +608,7 @@ async function main(argv: string[]): Promise<void> {
     sessionEnabled,
     progressEvidence: input => workingTreeEvidence(cwdFor(input.sessionKey)),
     executionStore: executions,
-    taskLifecycle: { enabled: true, explicitChatJobs: config.taskLifecycle?.explicitChatJobs, inactivityMs: config.taskLifecycle?.inactivityMs, retiredSessions: config.taskLifecycle?.retiredSessions },
+    taskLifecycle: { enabled: true, explicitChatJobs: config.taskLifecycle?.explicitChatJobs, inactivityMs: config.taskLifecycle?.inactivityMs, parkedJobMs: config.taskLifecycle?.parkedJobMs, retiredSessions: config.taskLifecycle?.retiredSessions },
     contextMaintenance: maintenance,
     // Agent overrides of operator rules: durable notices, acknowledged only after durable outbox enqueue.
     operatorNotices: deliver => operatorRules.flushNotices(notice => deliver({ id: `rule-${notice.id.slice(0, 32)}`, sessionKey: notice.sessionKey, to: notice.to,
@@ -627,7 +653,7 @@ async function main(argv: string[]): Promise<void> {
     capabilityContext: input => capabilityContext({
       revision: settings.revision, sessionKey: input.sessionKey,
       selectedTools: (() => {
-        const workflow = workflowTools(config.tools, config.memory.enabled, false, config.taskLifecycle?.explicitChatJobs);
+        const workflow = workflowTools(config.tools, config.memory.enabled, false, config.taskLifecycle?.explicitChatJobs, config.workItems);
         const tools = workflow?.length ? [...new Set([...workflow, ...(reviewModule?.modelTools ?? [])])] : workflow;
         return dispatchPolicy.enabled && tools?.length ? [...new Set([...tools, "plugin_dispatch", "plugin_dispatch_decisions", "plugin_dispatch_plan_history", "plugin_dispatch_progress", "plugin_dispatch_recovery", "plugin_worker_tasks"])] : tools;
       })(),
@@ -866,6 +892,7 @@ async function main(argv: string[]): Promise<void> {
   if (saved?.pending?.length) harness.restorePending(saved.pending);
   if (saved?.outbox?.length) harness.restoreOutbox(saved.outbox);
   ledgerRecoveryReady = true;
+  executions.armActiveLimit();
   harness.onStateChange = () => persist();
   // Persist held history before plugins, dispatcher or channels can execute.
   await persist();
@@ -897,7 +924,19 @@ async function main(argv: string[]): Promise<void> {
   const componentPlugins = await components.startupPlugins(config.plugins ?? []).catch(error => {
     log(`components unavailable: ${error instanceof Error ? error.message : error}`); return [] as string[];
   });
-  await plugins.load([...(config.plugins ?? []), ...componentPlugins], { agent: config.agent, home: config.home, cwd: config.cwd, executionContexts: executionContextCapability, foregroundWork: work => harness.withForegroundWork(work), externalMcpToolGuard: 1, mcpTools: mcp.dashboardHost(config.cwd), mcpOAuth: mcp.webHost(config.cwd), orders: orderViews(executions, id => harness.orderRuntime(id), id => harness.orderUnresolvedActions(id), config.taskLifecycle?.explicitChatJobs,
+  let updateRestart: IdleRestartGate | undefined;
+  // One owner for the update idle wait: slash command, WebUI (agentSettings) and settings.local.yaml.
+  const updateIdleWait = {
+    get: () => ({ seconds: settings.effective().updates?.idleWaitSeconds ?? IDLE_RESTART_MAX_WAIT_MS / 1000,
+      source: settings.snapshot().updates?.idleWaitSeconds !== undefined ? "runtime override" : config.updates?.idleWaitSeconds !== undefined ? "installation config" : "default" }),
+    set: (value: number | undefined) => settings.setUpdateIdleWaitSeconds(value),
+    pending: () => updateRestart?.pending ?? false,
+  };
+  await plugins.load([...(config.plugins ?? []), ...defaultPluginFiles([...(config.plugins ?? []), ...componentPlugins], config.workItems), ...componentPlugins], { agent: config.agent, home: config.home, cwd: config.cwd, executionContexts: executionContextCapability, foregroundWork: work => harness.withForegroundWork(work), externalMcpToolGuard: 1, mcpTools: mcp.dashboardHost(config.cwd), mcpOAuth: mcp.webHost(config.cwd), agentSettings: {
+    version: 1,
+    get: () => { const { seconds, source } = updateIdleWait.get(); return { updateIdleWaitSeconds: seconds, source, min: 0, max: IDLE_RESTART_MAX_WAIT_LIMIT_SECONDS, restartPending: updateIdleWait.pending() }; },
+    setUpdateIdleWaitSeconds: value => updateIdleWait.set(value),
+  }, orders: orderViews(executions, id => harness.orderRuntime(id), id => harness.orderUnresolvedActions(id), config.taskLifecycle?.explicitChatJobs,
     (key, id, generation) => harness.backgroundJobQuestions(key, id, generation).map(e => ({ id: e.question!.id, text: e.question!.text }))), cron: { list: key => scheduler.view(key) }, slashCommands: (channel, sender, key) => harness.channelSlashCommands(channel, sender, key), models: { list: async () => (await runtime.modelChoices?.()) ?? [], selection: () => operatorSelection.get(), defaults: async (cwd) => runtime.newChatDefaults?.(cwd) ?? effectiveModels() }, config: hostConfig(configOverlays) }, [...builtinCommandNames, "sessions", "resume", ...skills.map((s) => s.name)], ["console", "api", "dispatch", ...Object.keys(bundledGatewayModules()), ...harness.channels.keys()], [agentLifecycle.plugin(), ...(config.typeSafeDecisions ? [typeSafeDecisionPlugin, createTypeSafeAPIPlugin(config.typeSafeDecisions)] : []), languageService(() => settings.effective().language ?? {}), configOverlayPlugin(configOverlays), hashtag.plugin, cronCheckpointPlugin(harness), operatorRulesPlugin(harness, operatorRules, key => {
     const input = harness.sessions.get(key)?.current;
     return !!input && (input.source === "api" && input.operatorIngress === true || input.source === "channel" &&
@@ -1050,7 +1089,9 @@ async function main(argv: string[]): Promise<void> {
     }, error => log(`[dispatcher] ${String(error)}`), key => harness.dependencyCheckpoint(key), undefined, () => harness.updateFenced || harness.stopping,
     // Built-ins stay registered so tasks queued before a strategy switch are not stranded.
     [dispatchRuntime.strategy, dispatchRuntime.sequential], sessionEnabled, parallelAdmission, key => harness.dispatchOrigin(key),
-    task => harness.taskPriority(task.parent, task.dependency?.taskId));
+    task => harness.taskPriority(task.parent, task.dependency?.taskId),
+    // Main may delegate larger work out of a plain conversation turn; the host binds the turn.
+    parent => harness.admitDelegation(parent));
   }
   plugins.memoryOrchestration.select(config.memory.enabled ? config.memory.orchestration ?? "default" : "none");
   const memoryProvider = new MemoryProviderLifecycle(async () => {
@@ -1103,6 +1144,7 @@ async function main(argv: string[]): Promise<void> {
   const shutdown = async (code = 0, interrupt = false) => {
     if (stopping) return;
     stopping = true;
+    updateRestart?.cancel();
     agentLifecycle.state(code === 75 ? "restarting" : "stopping");
     harness.stopping = true; // fence synchronously, before any ordered cleanup awaits
     let persisted = false;
@@ -1194,15 +1236,22 @@ async function main(argv: string[]): Promise<void> {
     }
     void shutdown(75);
   };
+  updateRestart = new IdleRestartGate({ isIdle: () => harness.restartIdle(), log,
+    // Live: re-reads settings.local.yaml, so a manual edit or /update idle-wait applies to a waiting restart.
+    beforeCheck: reloadRuntimeSettings,
+    maxWaitMs: () => (settings.effective().updates?.idleWaitSeconds ?? IDLE_RESTART_MAX_WAIT_MS / 1000) * 1000,
+    restart: reason => { log(`[lifecycle] activating prepared update (${reason === "idle" ? "no turn running" : "idle wait exhausted"})`); return requestRestart(); } });
   const softwareEvent = (message: unknown) => {
     const event = message as { type?: unknown; event?: unknown; detail?: unknown };
     if (event?.type !== "hayate-software-event" || !["available", "prepared"].includes(event.event as string) || typeof event.detail !== "string") return;
     const target = harness.home ?? config.home_address;
-    const text = event.event === "prepared" ? `♻️ Software prepared; checkpointing and restarting: ${event.detail}` :
+    const text = event.event === "prepared" ? `♻️ Software prepared; restarting once no turn is running: ${event.detail}` :
       `Software update available: ${event.detail}. ${config.softwareUpdates?.autoInstall === false ? "Use /update install to install and restart." : "Automatic download and validation enabled."}`;
     log(`[lifecycle] ${text}`);
     if (target) harness.post({ source: "host", sessionKey: `${target.channel}:${target.target}`, text: "Software lifecycle notice", replyTo: target }, text);
-    if (event.event === "prepared") void requestRestart();
+    // Automatic activation waits until no turn runs (bounded), instead of aborting
+    // running work at the drain timeout. Explicit /restart stays immediate.
+    if (event.event === "prepared") void updateRestart.request();
   };
   process.on("message", softwareEvent);
   installCommands({
@@ -1227,6 +1276,7 @@ async function main(argv: string[]): Promise<void> {
     approvals,
     language: { get: () => settings.effective().language ?? {}, update: change => settings.updateLanguage(change) },
     modelRoles: { get: () => settings.effective().modelRoles, set: value => settings.setModelRoles(value) },
+    updateIdleWait,
     modelSettings: {
       get: effectiveModels,
       source: (key) => {

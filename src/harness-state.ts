@@ -43,6 +43,8 @@ export interface DurableTask {
   backgroundStartAt?: number;
   backgroundInitialDelayMs?: number;
   backgroundSteering?: string;
+  /** Carrier of open work left by a plain conversation turn (delegation or validated next step). */
+  turnCarrier?: true;
   /** Host-only recovery enrollment. Missing on pre-boundary history; models cannot enroll it. */
   recoveryEnrollment?: "current" | "held-legacy";
   /** Original checkpoint retained when automatic execution is held. */
@@ -71,6 +73,7 @@ export interface DurableTask {
   runtimeSessionId?: string;
   /** Host-configured source identity inherited by occurrence continuations. */
   cronScope?: string;
+  cronDefinition?: string;
   /** Exact host recurring source/configuration owning this unfinished mandate. */
   recurringSource?: string;
   /** Compare-and-set basis prevents an old unfinished occurrence replacing newer work. */
@@ -209,6 +212,8 @@ export interface SessionState {
   cronCheckpoint?: CronCheckpoint;
   loop?: Recurring;
   goal?: Goal;
+  /** Jobs mode: the agent's working checklist for this chat (plugin_tasks propose-plan without a stored order). */
+  chatPlan?: import("./task-lifecycle.js").TaskTodo[];
   /** Last user/channel input (for /retry). */
   lastInput?: Inbound;
   /** Input of the turn currently running. */
