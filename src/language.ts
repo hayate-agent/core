@@ -14,10 +14,16 @@ export interface LanguagePolicy {
   jobs?: Record<string, string>;
 }
 export type LanguageScope = { kind: "conversation" | "system" | "background" | "mcp"; language?: string; sessionKey?: string; server?: string; job?: string };
+// Bound successful canonicalizations; arbitrary override tags must not grow process memory.
+const canonicalTags = new Map<string, string>();
 export function languageTag(value: unknown): string {
   if (typeof value !== "string" || value.length > 64 || !/^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/.test(value)) throw Error("Invalid BCP 47 language tag");
+  const cached = canonicalTags.get(value);
+  if (cached !== undefined) return cached;
   const [tag] = Intl.getCanonicalLocales(value);
   if (!tag || tag === "und") throw Error("Invalid BCP 47 language tag");
+  if (canonicalTags.size >= 32) canonicalTags.delete(canonicalTags.keys().next().value!);
+  canonicalTags.set(value, tag);
   return tag;
 }
 export function validateLanguagePolicy(value: unknown): asserts value is LanguagePolicy {
