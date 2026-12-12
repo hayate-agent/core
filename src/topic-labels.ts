@@ -43,7 +43,7 @@ export function boundedTopicInput(text: string, candidates: TopicCandidate[], re
     if (JSON.stringify(data).length > budget) data.recent.pop();
   }
   for (const candidate of candidates.slice(-16)) {
-    if (!candidate.id || candidate.id.length > 100 || !Array.isArray(candidate.tags) || candidate.tags.length > 24 || !candidate.tags.every(validTag) || data.candidates.some(item => item.id === candidate.id)) continue;
+    if (!candidate.id || candidate.id.length > 100 || !Array.isArray(candidate.tags) || candidate.tags.length > 24 || !Array.from(candidate.tags).every(validTag) || data.candidates.some(item => item.id === candidate.id)) continue;
     const item = { id: candidate.id, text: jsonPrefix(candidate.text, 322), tags: [...candidate.tags] };
     data.candidates.push(item);
     if (JSON.stringify(data).length > budget) data.candidates.pop();
