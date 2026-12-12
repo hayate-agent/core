@@ -7,6 +7,8 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { SessionLock } from "./session-lock.js";
+import { listenUpdateControl, closeUpdateControl } from "./update-control.js";
+import type { Server } from "node:net";
 import { NativeSoftwareUpdates, containerRuntime, softwareUpdatePolicy, webuiActivation, combineWebuiActivation, type WebuiActivation, type SoftwareUpdatePolicy } from "./software-updates.js";
 
 export interface ForegroundOptions { updates?: { home: string; policy: SoftwareUpdatePolicy; external?: boolean }; delegateOwner?: boolean }
@@ -71,7 +73,7 @@ const ownEntrypoint = path.join(path.dirname(fileURLToPath(import.meta.url)), im
 export async function runForeground(entrypoint: string, args: string[], nodeArgs: string[] = process.execArgv, options: ForegroundOptions = {}): Promise<number> {
   let stopping = false, stopCode = 143;
   let child: ReturnType<typeof spawn> | undefined, updates: NativeSoftwareUpdates | undefined, lock: SessionLock | undefined;
-  let resumeSession: string | undefined, preparedNotice: string | undefined;
+  let resumeSession: string | undefined, preparedNotice: string | undefined, control: Server | undefined;
   const receipts = new Map<string, ReturnType<typeof setTimeout> | undefined>();
   const send = (value: object) => { if (child?.connected) { try { child.send(value, () => {}); } catch {} } };
   const flush = () => {
@@ -93,6 +95,7 @@ export async function runForeground(entrypoint: string, args: string[], nodeArgs
     return owner;
   };
   const delegate = async (selected: string) => {
+    await closeUpdateControl(control, options.updates!.home); control = undefined;
     await updates?.close(); updates = undefined; await lock?.release(); lock = undefined;
     const next = await import(pathToFileURL(path.join(path.dirname(selected), "launcher.js")).href);
     if (typeof next.runForeground !== "function") throw Error("Selected lifecycle owner unavailable");
@@ -125,6 +128,14 @@ export async function runForeground(entrypoint: string, args: string[], nodeArgs
     });
     refreshing = next.catch(() => {}); return next;
   };
+  // Local CLI (`hayate-agent update`): same owner and request path as the in-agent /update command.
+  // Only the lock holder serves it; a container/external owner has nothing to control here.
+  if (lock && options.updates) {
+    try {
+      control = await listenUpdateControl(options.updates.home, action => refresh().then(() =>
+        updates?.request(action) ?? { phase: "external-owner" as const, detail: "Native update owner unavailable", updatedAt: Date.now() }));
+    } catch { control = undefined; } // Optional operator convenience; never block the agent start.
+  }
   const signal = (name: NodeJS.Signals) => { stopping = true; updates?.stop(); stopCode = name === "SIGINT" ? 130 : name === "SIGHUP" ? 129 : 143; child?.kill(name); };
   const interrupt = () => signal("SIGINT"), terminate = () => signal("SIGTERM"), hangup = () => signal("SIGHUP");
   const removeSignals = () => { process.off("SIGINT", interrupt); process.off("SIGTERM", terminate); process.off("SIGHUP", hangup); };
@@ -164,7 +175,7 @@ export async function runForeground(entrypoint: string, args: string[], nodeArgs
       }
     }
     return stopCode;
-  } finally { clearReceipts(); await updates?.close(); await lock?.release(); removeSignals(); }
+  } finally { clearReceipts(); await closeUpdateControl(control, options.updates?.home ?? ""); await updates?.close(); await lock?.release(); removeSignals(); }
 }
 if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) {
   foregroundOptions(process.argv.slice(2)).then(options => runForeground(runtimeEntrypoint(process.argv[1]), process.argv.slice(2), process.execArgv, options))

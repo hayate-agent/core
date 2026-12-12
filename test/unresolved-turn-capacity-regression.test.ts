@@ -5,8 +5,10 @@ import os from "node:os";
 import path from "node:path";
 import { ExecutionStore } from "../src/execution.js";
 import { PartitionedJson } from "../src/partitioned-json.js";
+import { heavy } from "./heavy.js";
 
-test("unresolved turns survive capacity boundary while new and unrecorded turns remain durable", async t => {
+// Bulk volume (10,000 retained turns, ~2 minutes on a CI runner): heavy class, nightly.
+test("unresolved turns survive capacity boundary while new and unrecorded turns remain durable", heavy({ timeout: 600_000 }), async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "unresolved-capacity-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = path.join(dir, "ledger.json");

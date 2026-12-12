@@ -1,3 +1,4 @@
+import { validIdleRestartWaitSeconds } from "./idle-restart.js";
 import { validateHashtagConfig, type HashtagConfig } from "./hashtag-config.js";
 import { RETIRED_SESSION_SCOPE } from "./task-lifecycle.js";
 import { validateLanguagePolicy } from "./language.js";
@@ -55,6 +56,8 @@ export interface HarnessConfig {
   tools?: string[];
   /** Trusted local ESM plugin paths, relative to Harness home or absolute. */
   plugins?: string[];
+  /** Enable the bundled Work Items plugin (default true). */
+  workItems?: boolean;
   /** Installation-owned: top-level keys of plugin configuration files (in home) that a superadmin may
    * release for agent overlays (/config-overlay). Absent: nothing is overlayable. Read at startup. */
   configOverlays?: import("./config-overlays.js").ConfigOverlayPolicy;
@@ -77,7 +80,7 @@ export interface HarnessConfig {
   /** Infrastructure-owned semantic continuation grants, keyed by exact conversation. */
   completionCheck?: { provider?: string | false; authorizations?: Record<string, import("./completion-check.js").CompletionAuthorization>; timeoutMs?: number };
   /** No invented default inactivity period; explicit operator policy only. */
-  taskLifecycle?: { explicitChatJobs?: boolean; inactivityMs?: number; retiredSessions?: string[] };
+  taskLifecycle?: { explicitChatJobs?: boolean; inactivityMs?: number; parkedJobMs?: number; retiredSessions?: string[] };
   /** Exponential backoff for transient upstream model errors; see src/model-retry.ts. */
   modelRetry?: Partial<import("./model-retry.js").ModelRetryPolicy>;
   /** Explicit installation review selections, before normalization adds defaults. */
@@ -90,6 +93,15 @@ export interface HarnessConfig {
   singleOperatorHistory?: SingleOperatorHistory;
   compaction?: { strategy: string };
   contextMaintenance?: Partial<import("./context-maintenance.js").ContextPolicy>;
+  /** idleWaitSeconds: maximum wait for an idle moment before an automatic update restart (0..3600, default 300). */
+  updates?: { idleWaitSeconds?: number };
+  /** maxShellSleepSeconds: longest literal sleep/poll a shell command may block a turn
+   * (0..3600, default 60; 0 disables the guard). Longer waits belong in background jobs. */
+  waits?: { maxShellSleepSeconds?: number };
+  /** Ledger storage engine: "partitioned-json" (default) or a connector module (path relative
+   * to home or file: URL exporting createLedgerBackend, e.g. Plugins' ledger-sqlite).
+   * Switching migrates at the first commit after restart. */
+  storage?: { engine?: string; activeLimitMiB?: number };
   toolResultPruning?: Partial<import("./tool-result-pruning.js").PruningPolicy>;
   gateways?: GatewayConfig;
   memory: MemoryConfig;
@@ -160,6 +172,7 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
       overrides.tools.some((name) => typeof name !== "string" || !/^[a-zA-Z0-9_][a-zA-Z0-9_.:-]*$/.test(name)))) {
     throw new Error("tools must be an array of literal tool names (or [] for no tools)");
   }
+  if (overrides.workItems !== undefined && typeof overrides.workItems !== "boolean") throw Error("workItems must be a boolean");
   if (overrides.plugins !== undefined && (!Array.isArray(overrides.plugins) || overrides.plugins.some((p) => typeof p !== "string" || !p.trim()))) {
     throw new Error("plugins must be an array of local module paths");
   }
@@ -175,6 +188,7 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
   if (overrides.taskLifecycle?.explicitChatJobs !== undefined && typeof overrides.taskLifecycle.explicitChatJobs !== "boolean")
     throw Error("taskLifecycle.explicitChatJobs must be a boolean");
   if (overrides.taskLifecycle?.inactivityMs !== undefined && (!Number.isSafeInteger(overrides.taskLifecycle.inactivityMs) || overrides.taskLifecycle.inactivityMs < 60000)) throw Error("taskLifecycle.inactivityMs must be an integer >= 60000");
+  if (overrides.taskLifecycle?.parkedJobMs !== undefined && (!Number.isSafeInteger(overrides.taskLifecycle.parkedJobMs) || overrides.taskLifecycle.parkedJobMs < 60000)) throw Error("taskLifecycle.parkedJobMs must be an integer >= 60000");
   if (overrides.taskLifecycle?.retiredSessions !== undefined && (!Array.isArray(overrides.taskLifecycle.retiredSessions) || overrides.taskLifecycle.retiredSessions.length > 64 ||
       overrides.taskLifecycle.retiredSessions.some(scope => typeof scope !== "string" || !RETIRED_SESSION_SCOPE.test(scope))))
     throw Error("taskLifecycle.retiredSessions must be up to 64 exact conversation scopes like 'api:paperclip' (channel:name)");
@@ -219,6 +233,20 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
   if (overrides.nightlyStrategy !== undefined && (typeof overrides.nightlyStrategy !== "string" || !overrides.nightlyStrategy.trim() || overrides.nightlyStrategy.length > 2000)) throw Error("Invalid nightlyStrategy");
   modelRetryPolicy(overrides.modelRetry);
   contextPolicy(overrides.contextMaintenance);
+  if (overrides.storage !== undefined && (!overrides.storage || typeof overrides.storage !== "object" || Array.isArray(overrides.storage) ||
+      Object.keys(overrides.storage).some(key => key !== "engine" && key !== "activeLimitMiB") ||
+      (overrides.storage.engine !== undefined && (typeof overrides.storage.engine !== "string" || !overrides.storage.engine.trim() || overrides.storage.engine.length > 2000))))
+    throw Error("storage.engine must be a non-empty engine name or connector module path");
+  if (overrides.storage?.activeLimitMiB !== undefined && (!Number.isSafeInteger(overrides.storage.activeLimitMiB) || overrides.storage.activeLimitMiB < 0 || overrides.storage.activeLimitMiB > 1024))
+    throw Error("storage.activeLimitMiB must be an integer 0..1024 (0 disables)");
+  if (overrides.waits !== undefined && (!overrides.waits || typeof overrides.waits !== "object" || Array.isArray(overrides.waits) ||
+      Object.keys(overrides.waits).some(key => key !== "maxShellSleepSeconds") ||
+      (overrides.waits.maxShellSleepSeconds !== undefined && (!Number.isSafeInteger(overrides.waits.maxShellSleepSeconds) || overrides.waits.maxShellSleepSeconds < 0 || overrides.waits.maxShellSleepSeconds > 3600))))
+    throw Error("waits.maxShellSleepSeconds must be an integer 0..3600 (0 disables)");
+  if (overrides.updates !== undefined && (!overrides.updates || typeof overrides.updates !== "object" || Array.isArray(overrides.updates) ||
+      Object.keys(overrides.updates).some(key => key !== "idleWaitSeconds") ||
+      (overrides.updates.idleWaitSeconds !== undefined && !validIdleRestartWaitSeconds(overrides.updates.idleWaitSeconds))))
+    throw Error("updates.idleWaitSeconds must be an integer from 0 to 3600");
   pruningPolicy(overrides.toolResultPruning);
   validateGatewayConfig(overrides.gateways);
   const activity = overrides.activity;
@@ -245,6 +273,7 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
     completionStrategy: overrides.completionStrategy,
     nightlyStrategy: overrides.nightlyStrategy,
     plugins: overrides.plugins ?? [],
+    workItems: overrides.workItems ?? true,
     configOverlays: overrides.configOverlays ?? {},
     reasoningEffortNoneModels: overrides.reasoningEffortNoneModels ?? [],
     reloadableToolPlugins: overrides.reloadableToolPlugins ?? [],
@@ -254,7 +283,8 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
     protectedContent: overrides.protectedContent,
     skillUpdateSource: overrides.skillUpdateSource,
     completionCheck: overrides.completionCheck,
-    taskLifecycle: overrides.taskLifecycle,
+    // A legacy explicitChatJobs: false must not restore the retired chat-order workflow.
+    taskLifecycle: { ...overrides.taskLifecycle, explicitChatJobs: true },
     modelRetry: overrides.modelRetry,
     typeSafeDecisions: overrides.typeSafeDecisions,
     modelRoles: overrides.modelRoles,
@@ -264,6 +294,9 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
     singleOperatorHistory: overrides.singleOperatorHistory,
     compaction: overrides.compaction ?? { strategy: "native" },
     contextMaintenance: contextPolicy(overrides.contextMaintenance),
+    updates: overrides.updates,
+    storage: overrides.storage,
+    waits: overrides.waits,
     toolResultPruning: pruningPolicy(overrides.toolResultPruning),
     gateways: overrides.gateways ?? { progress: "off", statusReactions: false },
     tools: overrides.tools === undefined ? undefined : [...new Set(overrides.tools)],

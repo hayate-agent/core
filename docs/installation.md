@@ -3,7 +3,7 @@
 Supported targets: Linux, macOS and Windows through WSL2 (a Linux distribution).
 Native Windows outside WSL is not a supported deployment target. Use Node.js 22+
 with npm, Git and a configured model provider. Minimum Node version is 22.19.0;
-Node 24.22.1 LTS is recommended and recorded in `.node-version`. No root execution is required.
+Node 24 LTS (any current 24.x) is recommended and recorded in `.node-version`; the minimum is Node 22.19.0. No root execution is required.
 
 ## Native installation
 
@@ -131,5 +131,5 @@ The TypeScript suite is runtime-independent where possible. Verified on macOS an
 Linux (WSL2): dependency installation, typecheck, all 176 tests and native CLI builds.
 The previous PI-wrapper TUI was started in a pseudoterminal on macOS and Linux (WSL2),
 and `/quit` exited successfully. The Linux container build and CLI version were
-also verified with Node 24.22.1. These tests do not replace live model/provider
+also verified with Node 24 LTS. These tests do not replace live model/provider
 or channel integration tests.

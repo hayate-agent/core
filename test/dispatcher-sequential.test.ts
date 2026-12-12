@@ -2299,8 +2299,8 @@ const swarmPlan = (members: Array<{ task: string; writes: string[] }>) => JSON.s
   steps: [{ task: "do all parts sequentially", role: "medium", reason: "fallback", evidence: "all parts done" }],
   swarm: { reason: "independent parts", synthesis: "merge reports", members: members.map(m => ({ task: m.task, role: "simple", evidence: `evidence ${m.task}`, writes: m.writes })) },
 });
-function enableSwarm(f: { bridge: DispatcherRuntime }, maxSize = 4) {
-  f.bridge.swarmPolicy = () => ({ enabled: true, maxSize });
+function enableSwarm(f: { bridge: DispatcherRuntime }, maxSize = 4, approval: "dispatcher" | "operator" = "operator") {
+  f.bridge.swarmPolicy = () => ({ enabled: true, maxSize, approval });
   f.bridge.swarmEligible = () => true;
   f.bridge.swarmWorkspace = () => swarmRoot;
 }
@@ -2309,7 +2309,7 @@ const swarmRoot = mkdtempSync(path.join(tmpdir(), "swarm-ws-"));
 test("swarm: disabled policy keeps the planner prompt byte-identical and never proposes", async t => {
   assert.equal(planPrompt("x"), planPrompt("x", "", undefined));
   assert.doesNotMatch(planPrompt("x"), /SWARM/);
-  assert.match(planPrompt("x", "", 3), /OPTIONAL SWARM PROPOSAL: Only if the task contains 2-3/);
+  assert.match(planPrompt("x", "", 3), /PARALLEL EXECUTION \(swarm\): Decide whether this task runs sequentially or in parallel. Only if the task contains 2-3/);
   const f = await setup(t, { plan: steps(["read", "simple"]) });
   const task = await f.run("read");
   assert.equal(task.status, "completed");
@@ -2496,12 +2496,19 @@ test("swarm: strict schema rejects shared write targets, oversize swarms and unk
 test("swarm config: bounded by the subagent ceiling and requires the sequential planner", async () => {
   const { dispatcherConfig } = await import("../src/dispatcher-config.js");
   const base = { enabled: true, concurrentRequests: true, strategy: "sequential" };
-  assert.deepEqual(dispatcherConfig({ ...base, swarm: { enabled: true } as never }).swarm, { enabled: true, maxSize: 4 });
+  // An explicitly configured legacy swarm keeps the operator approval it always required.
+  assert.deepEqual(dispatcherConfig({ ...base, swarm: { enabled: true } as never }).swarm, { enabled: true, maxSize: 4, approval: "operator" });
+  assert.deepEqual(dispatcherConfig({ ...base, swarm: { enabled: true, approval: "dispatcher" } }).swarm, { enabled: true, maxSize: 4, approval: "dispatcher" });
+  assert.deepEqual(dispatcherConfig({ ...base, swarm: { enabled: true, approval: "operator" } }).swarm, { enabled: true, maxSize: 4, approval: "operator" });
+  assert.throws(() => dispatcherConfig({ ...base, swarm: { enabled: true, approval: "model" } as never }), /approval/);
   assert.throws(() => dispatcherConfig({ ...base, swarm: { enabled: true, maxSize: 5 } }), /maxSize/);
   assert.throws(() => dispatcherConfig({ ...base, swarm: { enabled: true, maxSize: 1 } }), /maxSize/);
   assert.throws(() => dispatcherConfig({ ...base, swarm: { enabled: true, mode: "auto" } as never }), /swarm/);
   assert.throws(() => dispatcherConfig({ ...base, strategy: "direct", swarm: { enabled: true, maxSize: 2 } }), /sequential/);
-  assert.equal(dispatcherConfig({ ...base }).swarm, undefined);
+  // Default: the sequential Dispatcher itself decides sequential vs. parallel; explicit opt-out stays binding.
+  assert.deepEqual(dispatcherConfig({ ...base }).swarm, { enabled: true, maxSize: 4, approval: "dispatcher" });
+  assert.deepEqual(dispatcherConfig({ ...base, swarm: { enabled: false } }).swarm, { enabled: false, maxSize: 4, approval: "operator" });
+  assert.equal(dispatcherConfig({ ...base, strategy: "direct" }).swarm, undefined);
 });
 
 test("swarm: the operator sees every member task, evidence and write target verbatim; undisplayable proposals are never offered", async t => {
@@ -2773,4 +2780,59 @@ test("DoD: worker and validator share exact persisted scoped contract across cor
   const task = await env.run("Repair source, then publish; never activate");
   assert.equal(task.status, 'completed');
   assert.equal(seen[0], seen[1]); assert.notEqual(seen[1], seen[2]);
+});
+
+test("swarm: by default the Dispatcher itself starts a valid parallel plan without an operator question", async t => {
+  let entered = 0; let release!: () => void; const barrier = new Promise<void>(r => { release = r; });
+  const f = await setup(t, {
+    plan: swarmPlan([{ task: "part A", writes: ["a.txt"] }, { task: "part B", writes: ["b.txt"] }]),
+    worker: async prompt => {
+      if (++entered === 2) release();
+      await barrier; // both members run at the same time
+      return `${/YOUR PART \(m1\)/.test(prompt) ? "A done" : "B done"}\nSTEP-STATUS: complete`;
+    },
+    verdict: () => '{"state":"completed"}',
+  });
+  enableSwarm(f, 4, "dispatcher");
+  const task = await f.run("do A and B");
+  while (f.store.list()[0]!.status !== "completed") { await f.dispatcher.kick(); await new Promise(r => setTimeout(r, 5)); }
+  const done = f.store.list()[0]!;
+  assert.equal(task.question, undefined, "no operator approval was requested");
+  assert.equal(f.calls.worker.length, 2, "each member ran exactly once, in parallel");
+  assert.match(done.result!, /Schwarm abgeschlossen \(2 parallele Mitglieder; vom Dispatcher entschieden\)/);
+  assert.match(planPrompt("x", "", 4, "dispatcher"), /runs in parallel immediately, without operator approval/);
+  assert.match(planPrompt("x", "", 4, "operator"), /PROPOSAL the operator must approve/);
+});
+
+test("dispatch plan view: every step with its own task text, role and state; parallel members too", async () => {
+  const { dispatchPlanView } = await import("../src/dispatcher-sequential.js");
+  const seq: SequentialState = { v: 1, planner: { requested: { model: "p/disp" } }, outcomes: [{ role: "simple", requested: { model: "p/cheap" }, result: "ok" }],
+    plan: [{ task: "Read the core repo", role: "simple", reason: "r", evidence: "e" }, { task: "Fix\nthe bug", role: "medium", reason: "r", evidence: "e" },
+      { task: "Review", role: "high", reason: "r", evidence: "e" }], escalation: { index: 1, from: "medium", to: "high" } };
+  assert.deepEqual(dispatchPlanView({ input: "Mandate", checkpoint: JSON.stringify(seq) }), { title: "Mandate", mode: "sequential", steps: [
+    { id: 0, index: 0, role: "simple", title: "Read the core repo", state: "done" },
+    { id: 1, index: 1, role: "high", title: "Fix the bug", state: "running" },
+    { id: 2, index: 2, role: "high", title: "Review", state: "pending" }] });
+  const proposal = JSON.parse(swarmPlan([{ task: "part A", writes: [] }, { task: "part B", writes: [] }]));
+  const par: SequentialState = { ...seq, outcomes: [], escalation: undefined, plan: proposal.steps,
+    swarm: { v: 1, phase: "running", revision: 0, corrections: 0, consumed: [], decision: { answer: "dispatcher", questionId: "dispatcher:x", at: 1 },
+      ...proposal.swarm, members: proposal.swarm.members.map((m: object, i: number) => ({ ...m, id: `m${i + 1}` })), started: ["m1", "m2"],
+      results: { m1: { reply: "A", route: {}, tools: 0, verdict: "completed" } } } };
+  assert.deepEqual(dispatchPlanView({ input: "Mandate", checkpoint: JSON.stringify(par) })?.steps.map(s => [s.title, s.state]), [["part A", "done"], ["part B", "running"]]);
+  assert.equal(dispatchPlanView({ input: "x", checkpoint: "{bad" }), undefined);
+  assert.equal(dispatchPlanView({ input: "x", checkpoint: undefined }), undefined);
+});
+
+test("dispatch step identity: first attempt, validator correction rounds and parallel members", async () => {
+  const { dispatchStepOf } = await import("../src/dispatcher-runtime.js");
+  const plan = { title: "T", mode: "sequential" as const, steps: [{ id: 0, index: 0, role: "simple" as const, title: "A", state: "done" as const },
+    { id: 4, index: 1, role: "medium" as const, title: "B", state: "running" as const }] };
+  assert.deepEqual(dispatchStepOf("dispatch:x:t:step:4:medium", plan), { id: 4, role: "medium", index: 1, of: 2, title: "B" });
+  assert.deepEqual(dispatchStepOf("dispatch:x:t:step:4:medium:c3", plan), { id: 4, role: "medium", index: 1, of: 2, title: "B" });
+  assert.deepEqual(dispatchStepOf("dispatch:x:t:step:4:medium"), { id: 4, role: "medium" });
+  assert.equal(dispatchStepOf("dispatch:x:t:step:4:root"), undefined);
+  const parallel = { title: "T", mode: "parallel" as const, steps: [{ id: 0, index: 0, role: "simple" as const, title: "A", state: "running" as const },
+    { id: 1, index: 1, role: "high" as const, title: "B", state: "running" as const }] };
+  assert.deepEqual(dispatchStepOf("dispatch:x:t:swarm:m2:run", parallel), { id: 1, role: "high", index: 1, of: 2, title: "B", parallel: true });
+  assert.equal(dispatchStepOf("dispatch:x:t:swarm:m2:run"), undefined);
 });

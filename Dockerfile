@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1.6
-# Hayate Agent runtime image with a pinned Node 24 LTS base.
+# Hayate Agent runtime image on the current Node 24 LTS line (minimum Node 24; no digest pin).
 # Configuration is not baked in: HAYATE_AGENT_HOME (hayate-agent.yaml, SOUL.md, state) and
 # PI_CODING_AGENT_DIR (PI models.json/settings.json) come from volumes at run time.
-ARG NODE_IMAGE=node:24.22.1-bookworm-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205
+ARG NODE_IMAGE=node:24-bookworm-slim
 
 FROM ${NODE_IMAGE} AS build
 WORKDIR /src
@@ -11,6 +11,7 @@ COPY third_party/pi-queue ./third_party/pi-queue
 RUN npm ci --ignore-scripts \
     && npm rebuild @matrix-org/matrix-sdk-crypto-nodejs \
     && node --input-type=module -e 'await import("@matrix-org/matrix-sdk-crypto-nodejs")'
+COPY plugin-assets.lock.json ./
 COPY tsconfig.json plugins.lock.json ./
 COPY scripts ./scripts
 COPY src ./src

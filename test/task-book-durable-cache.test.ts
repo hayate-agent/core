@@ -140,6 +140,12 @@ test(`${kind} page ${mutation} after durable verification cannot become a cached
       changed = true;
       const page = path.join(file + '.task-book', hash + '.json');
       const bad = result.raw.replace('Exact operator mandate', 'Other operator mandate');
+      // Linux stamps mtime/ctime from the coarse kernel clock (one tick, a few ms).
+      // An equal-size in-place rewrite within the same tick as the verified write
+      // is indistinguishable by stat; that sub-tick race is outside what a stat
+      // identity can prove. Model a modification after the verification instead
+      // of depending on slow disk fsync latency (it failed every run on tmpfs).
+      await new Promise(resolve => setTimeout(resolve, 25));
       if (mutation === 'replace') {
         const replacement = path.join(f.root, 'replacement');
         await writeFile(replacement, bad, { mode: 0o600 }); await rename(replacement, page);

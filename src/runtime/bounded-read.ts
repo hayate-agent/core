@@ -23,7 +23,7 @@ export function createBoundedReadTool(cwd: string) {
   const base = createReadToolDefinition(cwd);
   return {
     ...base,
-    description: "Read file text or images. Text returns up to 3000 Unicode codepoints with source hash, exact range and next arguments. Locate missing evidence first; use offset/limit for relevant lines, charOffset (0-based codepoints within the starting line) for long lines. Continue only when needed, not to reload entire files. Images use native SDK handling.",
+    description: `Read file text or images. Text returns up to ${READ_RANGE_CODEPOINTS} Unicode codepoints with source hash, exact range and next arguments. Locate missing evidence first; use offset/limit for relevant lines, charOffset (0-based codepoints within the starting line) for long lines. Continue only when needed, not to reload entire files. Images use native SDK handling.`,
     parameters: { ...base.parameters, properties: { ...base.parameters.properties,
       charOffset: { type: "integer" as const, minimum: 0, description: "0-based Unicode codepoint offset within the starting line; use returned continuation arguments." },
     } },

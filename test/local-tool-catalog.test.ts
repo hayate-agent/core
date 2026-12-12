@@ -1,13 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, writeFile, realpath } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { PiRuntime } from '../src/runtime/pi.js';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 
 test('real SDK local tool schemas are deferred/discoverable, restrictions preserved; native compaction uses small budget',async t=>{
- const home=await mkdtemp(path.join(os.tmpdir(),'local-tool-catalog-'));t.after(()=>rm(home,{recursive:true,force:true}));
+ // Resolve symlinked temp roots (macOS /var -> /private/var): tool-result retention
+ // deliberately refuses artifact directories whose path is not their realpath.
+ const home=await realpath(await mkdtemp(path.join(os.tmpdir(),'local-tool-catalog-')));t.after(()=>rm(home,{recursive:true,force:true}));
  const models=await ModelRuntime.create();models.registerProvider('local-fixture',{api:'openai-completions',baseUrl:'https://offline.invalid',apiKey:'offline',models:['model','frontier'].map(id=>({id,name:'Fixture',api:'openai-completions',reasoning:false,input:['text'],contextWindow:262144,maxTokens:4096,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}))});
  const pluginTools=()=>Array.from({length:30},(_,i)=>({name:'plugin_large_'+i,description:'Large fixture '+i,parameters:{type:'object',properties:{input:{type:'string',description:'metadata'.repeat(1000)}}},execute:async()=> 'no effects'})).concat([{name:'plugin_session_query',description:'Always available history SQL',parameters:{type:'object',properties:{}},execute:async()=> 'history'}]);
  const steps:Array<{key:string;id:string;reply:string;tools:number;failed:boolean}>=[];

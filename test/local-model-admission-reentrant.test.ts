@@ -11,6 +11,10 @@ import { PiRuntime } from "../src/runtime/pi.js";
 // deadline without mistaking startup contention for a scheduling failure.
 test("actual SDK releases a completed model response before a tool's nested same-model request", { timeout: 60000 }, async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "admission-reentrant-")); t.after(() => rm(home, { recursive: true, force: true }));
+  // Hermetic: the operator's own PI extensions (e.g. memory hooks issuing model calls) must not change the call count.
+  const previous = { HOME: process.env.HOME, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR };
+  process.env.HOME = home; process.env.PI_CODING_AGENT_DIR = path.join(home, "agent");
+  t.after(() => { for (const [key, value] of Object.entries(previous)) value === undefined ? delete process.env[key] : process.env[key] = value; });
   const models = await ModelRuntime.create({ refreshOnCreate: false }); let calls = 0, tools = 0;
   models.registerProvider("admission-reentrant", { api: "openai-completions", baseUrl: "https://offline.invalid/v1", apiKey: "offline",
     models: [{ id: "shared", name: "fixture", reasoning: false, input: ["text"], contextWindow: 131072, maxTokens: 4096,

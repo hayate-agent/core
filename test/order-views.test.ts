@@ -61,3 +61,19 @@ test("a failing runtime probe hides only that order's state", () => {
   const views = orderViews(store([task("a"), task("b")], { k: ["a", "b"] }), id => { if (id === "a") throw Error("boom"); return "gestoppt"; }).list("k");
   assert.deepEqual(views.map(v => [v.id, v.runtime, v.actions]), [["a", undefined, undefined], ["b", "gestoppt", ["start"]]]);
 });
+
+test("a chat-turn carrier is the chat turn itself, never listed as a job or order", async () => {
+  const { ExecutionStore } = await import("../src/execution.js");
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const os = await import("node:os"); const path = await import("node:path");
+  const home = await mkdtemp(path.join(os.tmpdir(), "turn-carrier-view-"));
+  try {
+    const store = new ExecutionStore(path.join(home, "ledger.json")); await store.load();
+    const carrier = await store.enrollTask("chat", `turn:${"a".repeat(64)}`, "Analysiere die Repos", "turn:x", "operator", undefined, true);
+    const job = await store.enrollTask("chat", "job-1", "Report tonight", "job-1", "operator", undefined, true);
+    assert.deepEqual([...store.turnCarrierTaskIds("chat")], [carrier.id]);
+    assert.deepEqual(store.turnCarrierTaskIds("other").size, 0);
+    assert.deepEqual(orderViews(store, () => undefined, () => [], true).list("chat").map(view => view.id), [job.id]);
+    assert.deepEqual(orderViews(store).list("chat").map(view => view.id), [job.id]);
+  } finally { await rm(home, { recursive: true, force: true }); }
+});

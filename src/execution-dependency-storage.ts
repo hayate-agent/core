@@ -4,6 +4,7 @@ import{constants}from'node:fs';
 import path from'node:path';
 import{writeFileDurableExclusive,syncDirStrict as syncDir}from'./durable.js';
 import type{Execution}from'./execution.js';
+import{RowEncodingCache}from'./ledger-rows.js';
 const digest=(s:string)=>createHash('sha256').update(s).digest('hex');
 const hash=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
 type Ref={version:1;sha256:string};
@@ -17,10 +18,15 @@ export function freezeExecutionDependency(value:unknown,seen=new WeakSet<object>
 export class ExecutionDependencyStorage{
  private known=new Map<string,string>();
  private encoded=new WeakMap<object,Map<string,{raw:string;key:string;bytes:number}>>();
+ /** UTF-8 JSON size per stored row, reused while the row is structurally unchanged. */
+ private rowBytes=new RowEncodingCache<number>();
+ private sizeOf(rows:readonly Stored[]):number{let total=2+Math.max(0,rows.length-1);rows.forEach((row,index)=>{const slot=typeof row?.id==='string'?'id\u0000'+row.id:'at\u0000'+index;let bytes=this.rowBytes.lookup(slot,row);if(bytes===undefined){bytes=Buffer.byteLength(JSON.stringify(row)??'null');this.rowBytes.store(slot,row,bytes);}total+=bytes;});this.rowBytes.sweep();return total;}
  private identity(s:Awaited<ReturnType<typeof lstat>>){return JSON.stringify([s.dev,s.ino,s.size,s.mtimeMs,s.ctimeMs,s.mode,s.uid]);}
  constructor(private readonly ledger:string){}
  private get dir(){return this.ledger+'.dependencies';}
- private async directory(){await mkdir(this.dir,{recursive:true,mode:0o700});const s=await lstat(this.dir);if(!s.isDirectory()||s.isSymbolicLink()||typeof process.getuid==='function'&&s.uid!==process.getuid()||(s.mode&0o007)!==0)throw Error('Unsafe execution dependency directory');if((s.mode&0o777)!==0o700){await chmod(this.dir,0o700);await syncDir(this.dir);}await syncDir(path.dirname(this.dir));}
+ private directoryReady=false;
+ private async directory(){if(this.directoryReady){const s=await lstat(this.dir);if(s.isDirectory()&&!s.isSymbolicLink()&&(typeof process.getuid!=='function'||s.uid===process.getuid())&&(s.mode&0o777)===0o700)return;this.directoryReady=false;}await this.prepareDirectory();this.directoryReady=true;}
+ private async prepareDirectory(){await mkdir(this.dir,{recursive:true,mode:0o700});const s=await lstat(this.dir);if(!s.isDirectory()||s.isSymbolicLink()||typeof process.getuid==='function'&&s.uid!==process.getuid()||(s.mode&0o007)!==0)throw Error('Unsafe execution dependency directory');if((s.mode&0o777)!==0o700){await chmod(this.dir,0o700);await syncDir(this.dir);}await syncDir(path.dirname(this.dir));}
  private async bytes(file:string,durable=false):Promise<string>{
   const handle=await open(file,(durable?constants.O_RDWR:constants.O_RDONLY)|constants.O_NOFOLLOW|constants.O_NONBLOCK);
   try{const s=await handle.stat();if(!s.isFile()||s.size>32*1024*1024||typeof process.getuid==='function'&&s.uid!==process.getuid()||(s.mode&0o117)!==0)throw Error('Unsafe execution dependency file');const raw=await handle.readFile('utf8');if(durable){if((s.mode&0o777)!==0o600)await handle.chmod(0o600);await handle.sync();await syncDir(path.dirname(file));}return raw;}finally{await handle.close();}
@@ -45,8 +51,8 @@ export class ExecutionDependencyStorage{
    // Preserve JSON property order too: recovery fences hash exact task JSON.
    return Object.fromEntries(Object.entries(task).map(([name,value])=>name==='dependency'?[ 'dependencyRef',{version:1 as const,sha256:key} ]:[name,value])) as Stored;
   });
-  if([...pending.values()].reduce((n,raw)=>n+Buffer.byteLength(raw),Buffer.byteLength(JSON.stringify(rows)))>64*1024*1024)throw Error('Expanded execution dependency budget exceeded');
-  if(pending.size){await this.directory();const items=[...pending];let next=0;const results=await Promise.allSettled(Array.from({length:Math.min(4,items.length)},async()=>{
+  if([...pending.values()].reduce((n,raw)=>n+Buffer.byteLength(raw),this.sizeOf(rows))>64*1024*1024)throw Error('Expanded execution dependency budget exceeded');
+  if(pending.size){await this.directory();const items=[...pending];let next=0;const results=await Promise.allSettled(Array.from({length:Math.min(16,items.length)},async()=>{
    while(next<items.length){const[key,raw]=items[next++]!;const file=path.join(this.dir,key+'.json');
     try{const s=await lstat(file);if(s.isFile()&&!s.isSymbolicLink()&&this.known.get(key)===this.identity(s))continue;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
     try{await writeFileDurableExclusive(file,raw,undefined,syncDir);}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST'||await this.bytes(file,true)!==raw)throw error;}

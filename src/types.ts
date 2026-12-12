@@ -47,6 +47,8 @@ export interface Inbound {
   hostEvent?: { executionId: string; nativeSubagent?: true; question?: { id: string; eventId: string }; assessmentStalled?: { eventId: string } };
   /** Host scheduler fingerprint; model text cannot establish source scope. */
   cronScope?: string;
+  /** Stable configured definition, independent of the current prompt-file contents. */
+  cronDefinition?: string;
   /** Host recurring source/configuration identity; not inferred from equal prompt text.
    * Explicit operator/API occurrences deliberately omit it. */
   recurringSource?: string;
@@ -194,6 +196,10 @@ export type TurnEvent =
     };
 
 export interface PromptOptions extends TurnOptions {
+  /** Text the skill matcher may use instead of the prompt. Host-generated continuation prompts
+   * carry fixed authority boilerplate that falsely matches unrelated skills; only the task and
+   * suggested step describe the work. Empty string disables matching for this turn. */
+  skillQuery?: string;
   /** Host-owned per-turn presentation snapshot; not part of transport TurnOptions. */
   languagePolicy?: import("./language.js").LanguagePolicy;
   /** Resolved host presentation locale for this exact turn. */

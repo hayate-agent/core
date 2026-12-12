@@ -5,6 +5,12 @@ import path from "node:path";
 import { test } from "node:test";
 import { defaultConfig, loadConfig } from "../src/config.js";
 
+test("Jobs replace chat orders even with no setting or a legacy false setting", () => {
+  assert.equal(defaultConfig().taskLifecycle?.explicitChatJobs, true);
+  assert.deepEqual(defaultConfig({ taskLifecycle: { explicitChatJobs: false, inactivityMs: 60_000, retiredSessions: ["api:paperclip"] } }).taskLifecycle,
+    { explicitChatJobs: true, inactivityMs: 60_000, retiredSessions: ["api:paperclip"] });
+});
+
 test("MCP is explicitly opt-in and validates enablement", () => {
   assert.deepEqual(defaultConfig().mcp, { enabled: false });
   assert.deepEqual(defaultConfig({ mcp: { enabled: true } }).mcp, { enabled: true });

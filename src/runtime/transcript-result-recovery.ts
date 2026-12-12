@@ -40,10 +40,24 @@ function sameVisibleResult(transcript: Record<string, unknown>, call: RecoveryCa
     isDeepStrictEqual(json(transcript.content), json(recorded.content ?? [])) && isDeepStrictEqual(json(transcript.details), json(recorded.details));
 }
 
+export const RECOVERY_CONTINUATION_TYPE = "harness-recovery-continuation";
+export const isRecoveryContinuation = (entry: SessionEntry | undefined): boolean =>
+  entry?.type === "custom_message" && entry.customType === RECOVERY_CONTINUATION_TYPE;
+
+/** PI discards aborted assistant messages before provider replay and does not
+ * dispatch their partial tool calls. The planner still requires exact durable
+ * coverage of every actually dispatched call and a complete preceding batch. */
+export function isAbortedInference(entry: SessionEntry | undefined): boolean {
+  const msg = message(entry);
+  return msg?.role === "assistant" && msg.stopReason === "aborted" && Array.isArray(msg.content);
+}
+
 /** Plan the exact results to append, or undefined whenever binding cannot be proven.
  * Requirements (all fail closed):
  * - file-backed session; the branch ends in one assistant `toolUse` message followed
- *   only by toolResult messages (an ordered, content-identical prefix of the batch);
+ *   by toolResult messages (an ordered, content-identical prefix of the batch).
+ *   after a complete batch, trailing aborted inference and host continuation
+ *   checkpoints are ignored for planning, not removed from the transcript;
  * - every batch call is uniquely recorded (ID, name, exact input) and settled with a
  *   durable, non-terminating result (see missingRecordedResults);
  * - every other ledger entry of the turn is either a settled call whose identical
@@ -59,15 +73,27 @@ export function planTranscriptRecovery(manager: Pick<SessionManager, "getSession
   const branch = manager.getBranch();
   if (!branch.length || branch[branch.length - 1]!.id !== leafId) return undefined;
   let index = branch.length - 1;
+  // Repeated shutdowns may leave a host continuation checkpoint after the
+  // already-complete batch. Nothing below such a boundary may be reconstructed.
+  while (index >= 0) {
+    if (isRecoveryContinuation(branch[index])) {
+      index--;
+      if (message(branch[index])?.role === "system") index--;
+    } else if (isAbortedInference(branch[index])) index--;
+    else break;
+  }
+  const interruptedAfterBatch = index !== branch.length - 1;
   const trailing: Record<string, unknown>[] = [];
   while (index >= 0 && message(branch[index])?.role === "toolResult") trailing.unshift(message(branch[index--])!);
   const assistant = message(branch[index]);
   if (!assistant || assistant.role !== "assistant" || assistant.stopReason !== "toolUse") return undefined;
   const calls = toolCalls(assistant);
-  if (!calls.length || trailing.length > calls.length) return undefined;
+  if (!calls.length || trailing.length > calls.length ||
+    (interruptedAfterBatch && trailing.length !== calls.length)) return undefined;
   const callCount = new Map<string, number>();
   const resultCount = new Map<string, number>();
   for (const entry of branch) {
+    if (isAbortedInference(entry)) continue;
     const msg = message(entry);
     if (msg?.role === "assistant") for (const call of toolCalls(msg)) callCount.set(call.id, (callCount.get(call.id) ?? 0) + 1);
     if (msg?.role === "toolResult" && typeof msg.toolCallId === "string") resultCount.set(msg.toolCallId, (resultCount.get(msg.toolCallId) ?? 0) + 1);

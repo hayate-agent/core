@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 
-export const READ_RANGE_CODEPOINTS = 3000;
-const MAX_RANGE_RESULT_CHARS = 12000; // Includes a possibly long source path and Unicode pairs.
+/** ~150 lines of code per read. At 3000, 28% of reads hit the cap and a third of those were followed
+ * directly by another read of the same file: an extra model round trip each (Raiden, 2026-12). */
+export const READ_RANGE_CODEPOINTS = 6000;
+// Worst case two UTF-16 units per codepoint, plus the header with a possibly long source path.
+const MAX_RANGE_RESULT_CHARS = READ_RANGE_CODEPOINTS * 2 + 4096;
 export const readResultHash = (text: string) => createHash("sha256").update(text).digest("hex");
 
 /** Host metadata, never a marker parsed from untrusted file/prose. Persisted with

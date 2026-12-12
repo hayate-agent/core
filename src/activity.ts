@@ -3,6 +3,12 @@ import type { TurnEvent } from "./types.js";
 import { resourceUsageLabel } from "./resource-usage-label.js";
 import { executionMetadata, type ExecutionMetadata } from "./builtin-plugins/execution-metadata.js";
 
+/** Operator view of one Dispatcher plan; bounded plain data. */
+export interface DispatchPlanView {
+  title: string;
+  mode: "sequential" | "parallel";
+  steps: Array<{ id: number; index: number; role: "simple" | "medium" | "high"; title: string; state: "done" | "running" | "pending" | "gap" }>;
+}
 /** Host evidence only. No model text, arguments, results or authorization are accepted. */
 export interface ActivitySnapshot {
   id: string;
@@ -18,6 +24,11 @@ export interface ActivitySnapshot {
   tools: Array<{ callId: string; name: string }>;
   execution?: ExecutionMetadata;
   executionState?: "pending" | "observed" | "unavailable";
+  /** Host-derived Dispatcher sub-task identity (from the worker session key, never worker text). `title` is the
+   * Dispatcher plan's own task text for this step, `index`/`of` its position; `parallel` marks a swarm member. */
+  dispatchStep?: { id: number; role: "simple" | "medium" | "high"; index?: number; of?: number; title?: string; parallel?: true };
+  /** The Dispatcher's whole plan (display only, from its checkpoint): what every sub-task does, its role and state. */
+  dispatchPlan?: DispatchPlanView;
   elapsedMs: number;
   inactiveMs: number;
 }

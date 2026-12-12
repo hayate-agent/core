@@ -113,6 +113,31 @@ test("ownership, session binding and hook boundary are required; each ambiguity 
   assert.deepEqual(executions, ["a"]);
 });
 
+test("initial generation recovery needs the bound prompt and refuses a completed answer or any tool evidence", async t => {
+  const { dir, store } = await crashAfterDurableResults(t, ["a"]);
+  const turn = store.turn("turn", "main")!;
+  const manager = SessionManager.create(dir, dir);
+  const file = manager.getSessionFile()!;
+  const caller = { ...owner(file), allowGenerationResume: true };
+  const noCalls = { ...turn, toolEvidence: { coverage: "unknown" as const, calls: [] } };
+  const decide = () => decideTranscriptRecovery(noCalls, caller, manager);
+  manager.appendCustomEntry("harness-turn-binding-v1", { turnId: "turn", sessionKey: "main" });
+  assert.deepEqual(decide(), { action: "hold", reason: "no-tool-evidence" });
+  manager.appendMessage({ role: "user", content: "original request", timestamp: 0 });
+  const request = manager.getLeafId()!;
+  assert.deepEqual(decide(), { action: "resume-generation" });
+  assert.deepEqual(decideTranscriptRecovery(noCalls, owner(file), manager), { action: "hold", reason: "no-tool-evidence" });
+  for (const stopReason of ["stop", "toolUse"] as const) {
+    manager.branch(request);
+    manager.appendMessage({ ...toolUse([{ id: "a", arguments: {} }]) as object, stopReason } as never);
+    assert.deepEqual(decide(), { action: "hold", reason: "no-tool-evidence" });
+  }
+  manager.branch(request);
+  manager.appendMessage({ ...toolUse([{ id: "a", arguments: {} }]) as object, stopReason: "aborted" } as never);
+  assert.deepEqual(decide(), { action: "resume-generation" });
+  assert.deepEqual(decideTranscriptRecovery(turn, caller, manager), { action: "hold", reason: "batch-unproven" });
+});
+
 test("a later batch on the transcript or a reused call ID from another turn is held", async t => {
   const { file, store, session, executions } = await crashAfterDurableResults(t, ["a"]);
   // Boundary moved: a later assistant tool-use batch the ledger does not cover.

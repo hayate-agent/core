@@ -6,14 +6,16 @@ const clip = (value: unknown, length: number): string => String(value ?? "").rep
 
 /** What a plugin may see of the operator's orders: the orders bound to ONE conversation, as plain bounded data (no sources, receipts or
  * authority). Read-only; closing or reopening an order stays with the operator command. */
-export function orderViews(store: Pick<ExecutionStore, "tasks" | "sessionTaskIds">, runtime: (id: string) => string | undefined = () => undefined,
+export function orderViews(store: Pick<ExecutionStore, "tasks" | "sessionTaskIds"> & Partial<Pick<ExecutionStore, "turnCarrierTaskIds">>, runtime: (id: string) => string | undefined = () => undefined,
   unresolved: (id: string) => NonNullable<OrderView["unresolvedActions"]> = () => [], backgroundOnly = false,
   questions: (key: string, id: string, generation: number) => NonNullable<OrderView["questions"]> = () => []): HostOrders {
   return {
     ...(backgroundOnly ? { backgroundJobs: true as const } : {}),
     list(sessionKey: string): OrderView[] {
       const own = store.sessionTaskIds(sessionKey);
-      const orders = store.tasks().filter(task => own.has(task.id) && (!backgroundOnly || task.backgroundJob));
+      // A chat-turn carrier is the chat turn itself (its delegated work shows as Dispatcher runs), never a job or order.
+      const carriers = store.turnCarrierTaskIds?.(sessionKey) ?? new Set<string>();
+      const orders = store.tasks().filter(task => own.has(task.id) && !carriers.has(task.id) && (!backgroundOnly || task.backgroundJob));
       const open = orders.filter(task => task.operatorStatus === "open").slice(-MAX_ORDERS);
       const closed = orders.filter(task => task.operatorStatus !== "open");
       const remaining = MAX_ORDERS - open.length;
@@ -23,7 +25,7 @@ export function orderViews(store: Pick<ExecutionStore, "tasks" | "sessionTaskIds
         return ({
         id: clip(task.id, 80), status: task.operatorStatus, original: clip(task.original, MAX_TEXT), at: task.lastOperatorAt,
         // What the agent is doing with an open order right now, and which operator command (/orders start|stop) applies.
-        ...(task.backgroundJob ? { backgroundJob: true as const, ...(live ? { runtime: clip(live.replace(/\s+–\s+\/orders start$/, ""), 80) } : {}),
+        ...(task.backgroundJob ? { backgroundJob: true as const, jobState: task.operatorStatus !== "open" ? "ended" as const : jobState(live), ...(live ? { runtime: clip(live.replace(/\s+–\s+\/orders start$/, ""), 80) } : {}),
           questions: task.operatorStatus === "open" ? questions(sessionKey, task.id, task.generation).slice(0, 20).map(q => ({ id: q.id, text: clip(q.text, 800) })) : [] }
           : task.operatorStatus === "open" ? orderState(live) : {}),
         unresolvedActions: unresolved(task.id).slice(0, MAX_STEPS).map(action => ({ turnId: clip(action.turnId, 128), id: clip(action.id, 128), name: clip(action.name, 128), state: action.state })),
@@ -32,6 +34,19 @@ export function orderViews(store: Pick<ExecutionStore, "tasks" | "sessionTaskIds
       }); });
     },
   };
+}
+
+function jobState(runtime: string | undefined): NonNullable<OrderView["jobState"]> {
+  switch (runtime) {
+    case "geplant": return "scheduled";
+    case "pausiert": return "paused";
+    case "eingereiht": return "queued";
+    case "läuft": case "Worker aktiv": return "running";
+    case "wartet": return "waiting";
+    case "fertig": return "finished";
+    case "gestoppt": return "stopped";
+    default: return "held";
+  }
 }
 
 /** A failing runtime probe hides that order's state, never the list. */

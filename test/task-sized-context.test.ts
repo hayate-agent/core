@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { READ_RANGE_CODEPOINTS } from "../src/bounded-read-result.js";
 import { test } from "node:test";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import os from "node:os";
@@ -83,7 +84,7 @@ test("actual SDK requests: Main and children receive excerpts, children skip his
       const result: any = requests[start + 1].messages.find((m: any) => m.role === "toolResult");
       assert.equal(result.isError, false, "read succeeded; source error is not a fabricated tool failure");
       const excerpt = result.content.map((c: any) => c.text ?? "").join("\n");
-      assert(excerpt.length < 4000); assert.match(excerpt, /^\[Read range:/);
+      assert(excerpt.length < READ_RANGE_CODEPOINTS + 1000); assert.match(excerpt, /^\[Read range:/);
       assert.match(excerpt, /source header/);
       assert.doesNotMatch(excerpt, /ERROR: preserve exact failure/, "a range must not imply that unseen tail evidence was read");
       const metadata = JSON.parse(excerpt.slice("[Read range: ".length, excerpt.indexOf("\n") - 1));

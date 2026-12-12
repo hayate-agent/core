@@ -41,14 +41,14 @@
     "review-executor.ts": "17ed437772939a2d9df266180017e29eb1df243f91fbf763440eec418c5d12f4",
     "review-guard.ts": "f2d135b0fea32b1a092d3d377555eec0aa3165fe8304fa08c50c5aef5cca1e4d",
     "review-lifecycle.ts": "bbef028ee44efb5b1c3efc5bcaa30210a3866f399b410586539400f95532f119",
-    "review-plugin.ts": "f6c1773ffbd7044e7dd43916f98e3ad5495741eb8608d22ea9bc2d92b89c637d",
+    "review-plugin.ts": "4dbee706c6092d250abfd37354c10e014e564b273abbc979b14440fbae14d232",
     "review-policy.ts": "f98ece923d85bd55758bc201a00b1151d99962b800541900c16594365e65d2b7",
     "review-scope.ts": "b3339cbf59042ebbcfc6d131469086eefd008279718712cd67362d1993493ce5",
     "review-summary.ts": "097d9138cfb09ff69c49e282854a8c4e13462f40e8502e5d1bb68083db8649dd",
     "review.ts": "43f8f31a3cabeee3ea85a6599093e924124f8e5eadea8ab4c95a84a2c7ec4124",
     "session-observer-plugin.ts": "53de3d2a70d69f6a37ed8abfedd44ec234486a31ddfd36ee63757bb69d2d8a38",
-    "session-query-plugin.ts": "d60bc504450deba89cca8ae52db6670f49cec705fff59108d54b5d07273a336d",
-    "session-query-worker.py": "fcc3a89d0804373a771c6c0703d99e66fa6abb3d912a1d8743ab14df9cb1cd74",
+    "session-query-plugin.ts": "d474c54e4fe08bc9ffaad08e350cbf468b1c6f53d9ad2441e0105e76c3661bab",
+    "session-query-worker.py": "d14617f1baa08c9635bdb285c30997ed5caf71ec3461b78dee02aed863f3ef89",
     "subagent-plugin.ts": "5b7ae55c28e50c48ce0a3671c400245ee0fd725ce7c5ad6866a8e63f0b65cd5e",
     "tool-result-projector.ts": "330b5c3a536153222e879abda872c366c0fc09fa47db351395a5dae357edc890",
     "typesafe-api-plugin.ts": "62b7d06bdd696027099a9f77af713cafa071f91144d611c1ec4d06d95769d0df",
@@ -58,6 +58,6 @@
     "wasm-tools-plugin.ts": "438c6ac8899e283e4268f51ef451275bf16a37b584db84ee8302a26200cc70de"
   },
   "repository": "https://git.vanillacore.net/harness/plugins",
-  "revision": "6a1e8eb70031227bdea0493d2138b54f584294bf",
+  "revision": "8b81ec44457a9eae79e5f20c3063f23a200528e4",
   "schema": 1
 }

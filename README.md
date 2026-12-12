@@ -139,6 +139,13 @@ profile. An optional `hayate-agent.yaml` configures the agent, tools, scheduling
 and model roles. Provider credentials live separately in `~/.pi/agent` or the
 configured `PI_CODING_AGENT_DIR`. Back up both locations for persistent services.
 
+**Work Items** is loaded by default, with an internal task list per agent home.
+Ask the agent to list, create or update tasks. Todoist, Planner Basic and Jira Cloud
+use explicitly configured connections in `work-items.json` and the credentials
+plugin; default activation does not grant access to external accounts. Set
+`workItems: false` in `hayate-agent.yaml` to suppress the bundled default. An
+explicit Work Items entry in `plugins` continues to take precedence.
+
 Tool approvals are off by default; enable them for tools that require human
 confirmation. Plugins run as trusted process code, not inside a sandbox. Queue
 persistence does not make external side effects exactly-once: after an interrupted

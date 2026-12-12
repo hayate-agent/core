@@ -7,7 +7,7 @@ import type { TaskLifecycleVerdict } from "./task-lifecycle-review.js";
 
 export function backgroundJobGuidance(input: Pick<Inbound, "source" | "operatorSurface" | "explicitBackgroundJob">): string {
   if (input.source !== "channel" || input.operatorSurface !== true || input.explicitBackgroundJob) return "";
-  return "Background jobs are available via plugin_background_job. Use it for authorized work that belongs in the background, including follow-ups you identify for work already assigned. The operator does not need to ask for a job explicitly. Confirm scheduling only after a successful tool receipt.";
+  return "Background jobs are available via plugin_background_job for deferred one-time work: delayed follow-ups or work that should start later, including follow-ups you identify for work already assigned. The operator does not need to ask for a job explicitly. Work that should start now belongs in this turn or, when larger, to Dispatcher workers (plugin_dispatch). Confirm scheduling only after a successful tool receipt.";
 }
 
 /** Thin Core command/tool surface; it does not own state or schedule a judge loop. */
@@ -19,7 +19,7 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
     if (!store) throw Error("Task lifecycle store required");
     if (harness.opts.taskLifecycle?.explicitChatJobs) api.registerTool({
       name: "plugin_background_job",
-      description: "Create a durable one-time job for authorized work that belongs in the background. Use it for delayed follow-ups (e.g. check CI in 30 minutes: delayMs 1800000) or independent work (delayMs 0), even when the operator did not explicitly ask for a job. Use the same requestId for identical retries. Do not promise execution until you receive a receipt.",
+      description: "Create a durable one-time job for authorized work that belongs in the background. Use it for delayed follow-ups (e.g. check CI in 30 minutes: delayMs 1800000) and deferred work, even when the operator did not explicitly ask for a job. Larger work that should start now goes to Dispatcher workers (plugin_dispatch) instead. Use the same requestId for identical retries. Do not promise execution until you receive a receipt.",
       parameters: { type: "object", additionalProperties: false, required: ["task", "delayMs", "requestId"], properties: {
         task: { type: "string", minLength: 1, maxLength: 4000 },
         delayMs: { type: "integer", minimum: 0, maximum: 2592000000 },
@@ -57,16 +57,26 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
       },
     });
     api.registerTool({ name: "plugin_tasks",
-      description: "Core agent-wide operator orders, independent of sessions and Dispatcher. Use list/show to inspect; close/reopen/clarify for an actual current operator instruction (including clear natural-language completion), never a validator/worker suggestion. In an automatic continuation, close (never reopen/clarify) is allowed only with `evidence` of the verified completed outcome: an independent check must confirm it, the host then closes and notifies the operator, who can veto with /orders reopen <id>. Clarify reuses the existing original order rather than creating another 'Weiter' mandate. For complex work propose-plan when useful: durable todos (not pushed to the operator's chat; they inspect them via /orders show) with original sourceId, choosing only steps relevant to the request. Done/omitted todos need outcome evidence. Settled (done/omitted) todos are immutable: omit them from later proposals (they are kept automatically) or resend them unchanged; every unfinished todo must be included. Each todo needs a checkable end; never retitle an unfinished todo as a rolling cursor (settle it and add a new one). When an independent check confirms the order is complete, the host closes it itself with one notice. Changes are proposals, checked against operator scope and committed only at successful turn settlement. Simple questions need no plan. Never repeatedly validate closed tasks or reopen them on restart.",
+      description: "Core agent-wide operator orders, independent of sessions and Dispatcher. Use list/show to inspect; close/reopen/clarify for an actual current operator instruction (including clear natural-language completion), never a validator/worker suggestion. In an automatic continuation, close (never reopen/clarify) is allowed only with `evidence` of the verified completed outcome: an independent check must confirm it, the host then closes and notifies the operator, who can veto with /orders reopen <id>. Clarify reuses the existing original order rather than creating another 'Weiter' mandate. For complex work propose-plan when useful. In a normal chat turn (no stored order) propose-plan keeps the chat's own checklist: todos {id,title,status} (kind/sourceId optional), saved at once, shown with show. For a stored order: durable todos (not pushed to the operator's chat; they inspect them via /orders show) with original sourceId, choosing only steps relevant to the request. Done/omitted todos need outcome evidence. Settled (done/omitted) todos are immutable: omit them from later proposals (they are kept automatically) or resend them unchanged; every unfinished todo must be included. Each todo needs a checkable end; never retitle an unfinished todo as a rolling cursor (settle it and add a new one). When an independent check confirms the order is complete, the host closes it itself with one notice. Changes are proposals, checked against operator scope and committed only at successful turn settlement. Simple questions need no plan. Never repeatedly validate closed tasks or reopen them on restart.",
       parameters: { type: "object", properties: {
         action: { type: "string", enum: ["list", "show", "close", "reopen", "clarify", "propose-plan"] },
         id: { type: "string" }, evidence: { type: "string", maxLength: 8000, description: "close in an automatic continuation: concrete verified outcome evidence; an independent check must confirm completion" }, plan: { type: "array", maxItems: 48, items: { type: "object", properties: {
           id: { type: "string" }, title: { type: "string" }, kind: { type: "string", enum: ["memory-research", "skill-research", "source-research", "internet-research", "work", "verification", "skill-check", "skill-change", "delivery"] },
           status: { type: "string", enum: ["open", "running", "waiting", "done", "omitted"] }, sourceId: { type: "string" }, outcome: { type: "string" },
-        }, required: ["id", "title", "kind", "status", "sourceId"], additionalProperties: false } },
+        }, required: ["id", "title", "status"], additionalProperties: false } },
       }, required: ["action"], additionalProperties: false },
       async execute(args, ctx) {
         if (/^(dispatch|subagent):/.test(ctx.sessionKey)) throw Error("Task lifecycle is parent-owned");
+        // Jobs mode: a plain chat turn has no stored order. Its plan is the chat's own working checklist
+        // (saved immediately, carries no authority), so planning works in every normal conversation.
+        if (harness.chatPlanTurn?.(ctx.sessionKey) && ["propose-plan", "show", "list"].includes(String(args.action)) && (args.action !== "show" || args.id === undefined)) {
+          if (args.action === "propose-plan") {
+            const plan = await harness.proposeChatPlan(ctx.sessionKey, args.plan);
+            const open = plan.filter(t => t.status !== "done" && t.status !== "omitted").length;
+            return `Chat plan saved: ${plan.length} todos, ${open} unfinished. Update statuses with propose-plan as you work (done/omitted need an outcome).`;
+          }
+          if (args.action === "show") return JSON.stringify({ chatPlan: harness.chatPlan(ctx.sessionKey) ?? [] });
+        }
         const session = harness.sessions.get(ctx.sessionKey);
         const input = session?.current;
         const bound = new Set((session?.tasks ?? (session?.task ? [session.task] : [])).map(t => t.taskRef?.id));
@@ -74,6 +84,8 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
         // after its durable session task has settled and left the task queue.
         if (input?.taskRef && store.taskIsOpen(input.taskRef)) bound.add(input.taskRef.id);
         const visible = store.tasks().filter(t => inspectAll(ctx.sessionKey) || bound.has(t.id));
+        if (args.action === "list" && harness.chatPlanTurn?.(ctx.sessionKey)) return JSON.stringify({ chatPlan: harness.chatPlan(ctx.sessionKey) ?? [],
+          orders: visible.slice(-25).map(t => ({ id: t.id, generation: t.generation, revision: t.revision, operatorStatus: t.operatorStatus, original: t.original.slice(0, 1000) })) });
         if (args.action === "list") return JSON.stringify(visible.slice(-25).map(t => ({ id: t.id, generation: t.generation, revision: t.revision, operatorStatus: t.operatorStatus, original: t.original.slice(0, 1000) })));
         const task = visible.find(t => t.id === (args.id ?? input?.taskRef?.id));
         if (!task) throw Error("Exact stored task required");

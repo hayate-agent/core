@@ -159,6 +159,24 @@ export function validatePlan(task: CoreTask, plan: TaskTodo[]): void {
     if (problem) throw new TaskPlanError(`Invalid task plan: todo ${nonempty(t?.id, 100) ? quoteId(t.id) : `#${index + 1}`} ${problem}`);
   }
 }
+/** A chat's working checklist (Jobs mode: plain chat turns have no stored order). It is the agent's own
+ * progress record for the conversation, not authority: no supervisor, no sources. Settled todos stay
+ * immutable and are carried over when omitted; unfinished todos may be replaced as the conversation moves on. */
+export function mergeChatPlan(prior: TaskTodo[] | undefined, proposed: unknown): TaskTodo[] {
+  if (!Array.isArray(proposed)) throw new TaskPlanError("Invalid task plan: plan must be an array of todos");
+  const plan = proposed.map(t => t && typeof t === "object" ? { ...t, kind: (t as TaskTodo).kind ?? "work", sourceId: "chat" } as TaskTodo : t as TaskTodo);
+  const shell = { sources: [{ id: "chat" }], plan: prior } as unknown as CoreTask;
+  const merged = withSettledTodos(shell, plan);
+  for (const old of prior ?? []) {
+    const next = merged.find(t => t?.id === old.id);
+    if (settled(old) && next && (["title", "status", "outcome"] as const).some(f => next[f] !== old[f]))
+      throw new TaskPlanError(`Todo ${quoteId(old.id)} is already settled as ${old.status}; omit it or resend it unchanged (add a new todo instead)`);
+  }
+  // Oldest settled todos give way first when the checklist reaches the limit.
+  while (merged.length > 48) { const i = merged.findIndex(settled); if (i < 0) break; merged.splice(i, 1); }
+  validatePlan(shell, merged);
+  return merged;
+}
 export function taskFor(book: TaskBook, ref: TaskRef): CoreTask {
   const task = book.tasks.find(t => t.id === ref.id);
   if (!task || task.generation !== ref.generation) throw Error("Task generation is stale or missing");
@@ -287,6 +305,31 @@ export function expireInactiveTasks(book: TaskBook, now: number, inactivityMs: n
     receipt(task, `idle:${task.generation}:${task.lastOperatorAt}`, "inactivity", "host-inactivity-policy", now, taskDigest([inactivityMs, task.lastOperatorAt])); closed.push(task.id);
   }
   return closed;
+}
+/** A background job (never a scheduled occurrence) that the host itself parked as blocked/failed and that nobody has touched for a
+ * while is no longer "open work": no execution is planned for it and only an operator decision can move it. Keeping it open makes the
+ * Jobs panel list dead work forever (the sweep above only runs when `inactivityMs` is configured, and never for background jobs). */
+export const PARKED_JOB_MS = 6 * 3600_000;
+/** Technical states that never mean "work is in progress": blocked/failed, and jobs that never reported a state ("unknown"/"open").
+ * The host additionally requires that no live execution exists, so waiting, running and completed jobs are never candidates. */
+const PARKABLE_TECHNICAL_STATES: ReadonlySet<string> = new Set(["blocked", "failed", "unknown", "open"]);
+export function parkableJobIds(book: TaskBook, now: number, parkedMs: number): string[] {
+  if (!Number.isSafeInteger(parkedMs) || parkedMs < 60000) throw Error("Explicit parked-job interval required");
+  return book.tasks.filter(t => t.operatorStatus === "open" && t.backgroundJob === true && !t.scheduled &&
+    PARKABLE_TECHNICAL_STATES.has(t.technical.state) && now - t.lastOperatorAt >= parkedMs).map(t => t.id);
+}
+/** Moves the given (re-validated) parked jobs to "unresolved": not completed, evidence and receipts kept, `/orders reopen` restores. */
+export function parkJobs(book: TaskBook, ids: ReadonlySet<string>, now: number, parkedMs: number): string[] {
+  const parked: string[] = [];
+  for (const id of parkableJobIds(book, now, parkedMs)) {
+    if (!ids.has(id)) continue;
+    const task = book.tasks.find(t => t.id === id)!;
+    task.operatorStatus = "unresolved"; task.revision++;
+    receipt(task, `parked:${task.generation}:${task.lastOperatorAt}`, "inactivity", "host-parked-job-policy", now, taskDigest([id, "parked", task.lastOperatorAt]),
+      `Job ${task.technical.state} with no live execution and no operator activity for ${Math.round(parkedMs / 60000)} min; not completed, evidence preserved, /orders reopen restores it`);
+    parked.push(id);
+  }
+  return parked;
 }
 /** Exact operator-configured retired conversation scope: `channel:name` matches that key and its sub-keys. */
 export const RETIRED_SESSION_SCOPE = /^[a-z][a-z0-9_-]{0,63}:[^\s:][^\s]{0,190}$/;

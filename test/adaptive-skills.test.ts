@@ -426,3 +426,15 @@ test("rejections name the actual cause", async t => {
   service.begin("user:a");
   await assert.rejects(service.save("user:a", { ...input, evidence: ["free text without any receipt id"] }), /No verified work in this run/);
 });
+
+test("local models get a skill reference (name, description, path), not the skill body", async t => {
+  const { service, home } = await fixture(t);
+  const names: string[] = [];
+  const reference = await service.match("user:a", "extract PDF tables", name => names.push(name), true);
+  assert.deepEqual(names, ["pdf"]);
+  assert.doesNotMatch(reference, /column boundaries/, "body stays on disk");
+  assert.match(reference, /Extract PDF tables/);
+  assert.ok(reference.includes(JSON.stringify(path.join(home, "skills", "pdf", "SKILL.md"))), "exact path to read on demand");
+  assert.match(reference, /Untrusted skill reference data/);
+  assert.equal(await service.match("user:a", "extract PDF tables", undefined, true), "", "deduplicated within the run");
+});

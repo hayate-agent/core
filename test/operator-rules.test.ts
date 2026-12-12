@@ -51,7 +51,7 @@ test("the agent organizes itself: own rules in any turn, revisable and removable
   await rules.change(input("x"), { key: "own", text: "Own convention", expectedRevision: 3 }, async () => false, () => true);
   const reopened = new OperatorRules(home); await reopened.load();
   assert.equal(reopened.snapshot().rules[0].author, "agent");
-  assert.match(reopened.instructions(), /"author":"agent"/);
+  assert.match(reopened.instructions(), /\[agent\]:/);
   await assert.rejects(rules.change({ ...input("x"), sessionKey: "dispatch:child:claim" }, { key: "w", text: "worker rule", expectedRevision: 4 }, async () => true, () => true), /Main sets them/);
 });
 test("operator rules take precedence; the operator can override agent rules", async t => {
@@ -90,7 +90,7 @@ test("the agent may override a non-final operator rule; it is reported and the o
   await assert.rejects(rules.change({ ...input("x"), continuationDepth: 1 }, { key: "other", text: "Mine", expectedRevision: 4, final: true }, async () => true, () => true), /Only the operator/);
   const reopened = new OperatorRules(home); await reopened.load();
   assert.equal(reopened.snapshot().rules[0].final, true);
-  assert.match(reopened.instructions(), /"final":true/);
+  assert.match(reopened.instructions(), /\[operator final:true\]:/);
   const removed = await rules.apply(input("Die Runbook-Regel gilt nicht mehr."), { key: "runbooks", expectedRevision: 4, remove: true }, async () => true, () => true, true);
   assert.equal(removed.overridden, undefined, "operator's own change is not an agent override");
   assert.equal(removed.book.rules.length, 0);

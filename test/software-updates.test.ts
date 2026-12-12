@@ -279,6 +279,30 @@ test("check remains staged across owner restart even with automatic updates enab
   } finally { f.owner.stop(); await rm(f.home, { recursive: true, force: true }); }
 });
 
+test("a staged candidate does not stop scheduled automatic updates", async () => {
+  const f = await fixture();
+  try {
+    await f.owner.request("check");
+    const staged = await f.settled();
+    assert.equal(staged.pendingSelection?.installation, "staged");
+    f.advanceCore();
+    let tick: (() => void) | undefined;
+    const original = globalThis.setTimeout;
+    globalThis.setTimeout = ((fn: () => void, ms: number) => { if (ms === 3600_000) { tick = fn; return { unref() {} } as never; } return original(fn, ms); }) as typeof setTimeout;
+    const events: string[] = [];
+    const restored = new NativeSoftwareUpdates(f.home, softwareUpdatePolicy(), event => events.push(event), f.command, false);
+    try { await restored.open(); restored.start(); } finally { globalThis.setTimeout = original; }
+    assert.ok(tick, "a check is scheduled despite the staged candidate");
+    tick!();
+    for (let i = 0; i < 400 && restored.snapshot().pendingSelection?.installation !== "automatic"; i++) await new Promise(resolve => original(resolve, 10));
+    const next = restored.snapshot();
+    assert.equal(next.pendingSelection?.installation, "automatic");
+    assert.equal(next.pendingSelection?.plan.revisions.core, "d".repeat(40));
+    assert.ok(events.includes("prepared"));
+    restored.stop();
+  } finally { f.owner.stop(); await rm(f.home, { recursive: true, force: true }); }
+});
+
 test("a fresh check replaces staged revisions", async () => {
   const f = await fixture();
   try {

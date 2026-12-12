@@ -710,3 +710,50 @@ test("plan updates may omit settled todos and every rejection names the todo and
   rejects("duplicate", [...current(), current()[2]], /duplicate todo id "todo-2"/);
   assert.equal(task.revision, 4);
 });
+
+test("Jobs mode: propose-plan in a plain chat turn keeps the chat's own checklist (no stored order, no supervisor)", async t => {
+  const { store } = await storeFixture(t);
+  let tool: import("../src/plugins.js").PluginTool | undefined;
+  const runtime = new FakeRuntime(() => "OK");
+  const h = new Harness({ runtime, executionStore: store, taskLifecycle: { enabled: true, explicitChatJobs: true } });
+  await taskLifecyclePlugin(h, async () => { assert.fail("a chat checklist must not call the lifecycle supervisor"); }).activate({ registerCommand() {},
+    registerTool(value: import("../src/plugins.js").PluginTool) { if (value.name === "plugin_tasks") tool = value; } } as any);
+  h.addChannel(new MemoryChannel()); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const key = msg("").sessionKey;
+  const session = await h.sessionFor(key) as import("./fakes.js").FakeSession;
+  let hold = holdNextPrompt(session);
+  try {
+    await h.accept({ ...msg("Baue Phase 2 des News-Feeds", "owner"), id: "chat-1", operatorSurface: true });
+    await hold.waitForStart();
+    assert.equal(store.tasks().length, 0, "plain chat turn has no stored order");
+    const saved = await tool!.execute({ action: "propose-plan", plan: [
+      { id: "dedupe", title: "Dedupe ähnlicher Artikel", status: "running" },
+      { id: "verify", title: "Tests grün", kind: "verification", status: "open" }] }, { sessionKey: key });
+    assert.match(String(saved), /Chat plan saved: 2 todos, 2 unfinished/);
+    await assert.rejects(() => tool!.execute({ action: "propose-plan", plan: [{ id: "dedupe", title: "x", status: "done" }] }, { sessionKey: key }), /needs|outcome/);
+    await tool!.execute({ action: "propose-plan", plan: [{ id: "dedupe", title: "Dedupe ähnlicher Artikel", status: "done", outcome: "cli.mjs dedupe by URL+title" },
+      { id: "verify", title: "Tests grün", kind: "verification", status: "running" }] }, { sessionKey: key });
+    // Settled todos may be omitted (carried over) but never rewritten.
+    await tool!.execute({ action: "propose-plan", plan: [{ id: "verify", title: "Tests grün", kind: "verification", status: "running" }] }, { sessionKey: key });
+    await assert.rejects(() => tool!.execute({ action: "propose-plan", plan: [{ id: "dedupe", title: "Dedupe", status: "open" }] }, { sessionKey: key }), /already settled/);
+    const shown = JSON.parse(String(await tool!.execute({ action: "show" }, { sessionKey: key })));
+    assert.deepEqual(shown.chatPlan.map((todo: { id: string; status: string }) => [todo.id, todo.status]), [["dedupe", "done"], ["verify", "running"]]);
+    assert.equal(store.tasks().length, 0);
+  } finally { hold.release(); }
+  await h.drained();
+  // The next turn of the same chat sees the unfinished todos; a restart keeps the checklist.
+  hold = holdNextPrompt(session);
+  try {
+    await h.accept({ ...msg("Weiter", "owner"), id: "chat-2", operatorSurface: true });
+    await hold.waitForStart();
+    assert.match(session.options.at(-1)?.instructions ?? "", /Chat plan, unfinished todos.*"verify"/);
+    assert.doesNotMatch(session.options.at(-1)?.instructions ?? "", /"dedupe"/);
+  } finally { hold.release(); }
+  await h.drained();
+  const restored = new Harness({ runtime, executionStore: store, taskLifecycle: { enabled: true, explicitChatJobs: true } });
+  t.after(() => restored.stop(0));
+  restored.restoreSessions(h.snapshotSessions());
+  assert.deepEqual(restored.chatPlan(key)?.map(todo => todo.id), ["dedupe", "verify"]);
+  await h.resetSession(key);
+  assert.equal(h.chatPlan(key), undefined, "/new clears the chat checklist");
+});

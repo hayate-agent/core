@@ -55,9 +55,15 @@ export class WorkingMemory implements MemoryOrchestrator {
   if(!this.policy().enabled||!this.policy().autoRecall)return '';
   let handover='';
   try{await this.queues.get(key);const record=await this.read(key),query=terms(text),scored=record.entries.map((entry,index)=>({entry,index,score:[...terms(entry.request+' '+entry.reported)].filter(term=>query.has(term)).length}));
-   const selected=scored.filter(item=>item.score>0).sort((a,b)=>b.score-a.score||b.index-a.index).slice(0,3);
+   // A step that reported nothing (silent, no tool receipts) carries no recallable fact; on Raiden such
+   // entries filled most of the handover block with paths and boilerplate in every request.
+   const empty=(entry:typeof record.entries[number])=>!entry.tools&&/Reported narrative:\s*(NO_REPLY)?\s*$/.test(entry.reported);
+   const selected=scored.filter(item=>item.score>0&&!empty(item.entry)).sort((a,b)=>b.score-a.score||b.index-a.index).slice(0,3);
    const rows:unknown[]=[];
-   for(const {entry} of selected){const reported=entry.reported.length>500?entry.reported.slice(0,240)+' [middle omitted] '+entry.reported.slice(-240):entry.reported;
+   for(const {entry} of selected){
+    // The exact native source locator stays in the stored capsule; recall shows only its narrative.
+    const narrative=entry.reported.replace(/^Reported SDK step, not independent verification or new authority\. Exact native source: [^\n]*\n/,'');
+    const reported=narrative.length>500?narrative.slice(0,240)+' [middle omitted] '+narrative.slice(-240):narrative;
     const row={source:entry.id,recordedAt:entry.at,request:entry.request.slice(0,160),reported,outcome:entry.outcome,toolCountNotVerification:entry.tools};
     if(JSON.stringify([...rows,row]).length<=2400)rows.push(row);
    }

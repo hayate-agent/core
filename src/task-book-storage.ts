@@ -144,6 +144,21 @@ export class TaskBookStorage {
     this.staged.clear(); this.staged.set(root, new Set([root, ...tasks, ...bindings]));
     return { version: 1, root };
   }
+  /** Cheap re-publication check for an unchanged, already committed root: every page
+   * still has the exact verified identity this writer cached. False means: stage again
+   * (which repairs or refuses). Never trusts a hydration receipt. */
+  async verifyCommitted(ref: { version: 1; root: string }): Promise<boolean> {
+    const pages = this.committedPages;
+    if (!pages?.has(ref.root)) return false;
+    try {
+      await this.validateDirectory();
+      const checks = await Promise.all([...pages].map(async hash => {
+        const known = this.known.get(hash);
+        return known !== undefined && await this.identity(hash) === known;
+      }));
+      return checks.every(Boolean);
+    } catch { return false; }
+  }
   /** The ledger root now durably names `ref`. Pages only the previous committed root
    * used are unreachable from every committed generation and are removed. Call ONLY
    * after a successful (non-uncertain) ledger publication by the single home owner. */

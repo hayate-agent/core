@@ -72,6 +72,44 @@ test("an exact transcript prefix is kept and only the missing suffix is appended
   assert.equal(planTranscriptRecovery(other, await evidence2()), undefined);
 });
 
+test("restart after inference abort reuses the fully recorded tool batch", async t => {
+  const { manager, settle, evidence } = await fixture(t);
+  manager.appendMessage(assistant([{ id: "a", name: "write", arguments: {} }]));
+  await settle("a", "write", {}, "done");
+  manager.appendMessage(transcriptResult("a", "write", "done"));
+  manager.appendMessage({ role: "assistant", content: [], api: "openai-completions", provider: "test",
+    model: "m", usage, stopReason: "aborted", errorMessage: "Request aborted", timestamp: 3 } as never);
+  const restored = SessionManager.open(manager.getSessionFile()!);
+  const calls = await evidence();
+  const plan = planTranscriptRecovery(restored, calls);
+  assert.ok(plan);
+  assert.equal(plan.leafId, restored.getLeafId());
+  assert.deepEqual(plan.append, []);
+  assert.equal(planTranscriptRecovery(restored, [{ ...calls[0]!, state: "unknown" }]), undefined);
+});
+
+test("an abort marker cannot bypass incomplete tool evidence, but an undispatched partial tool call is not replayed",  async t => {
+  const { manager, settle, evidence } = await fixture(t);
+  const call = { id: "a", name: "write", arguments: {} };
+  manager.appendMessage(assistant([call]));
+  await settle("a", "write", {}, "done");
+  const batchLeaf = manager.getLeafId()!;
+  const aborted = { role: "assistant", content: [], api: "openai-completions", provider: "test", model: "m",
+    usage, stopReason: "aborted", timestamp: 3 };
+  manager.appendMessage(aborted as never);
+  const calls = await evidence();
+  assert.equal(planTranscriptRecovery(manager, calls), undefined);
+  manager.branch(batchLeaf);
+  manager.appendMessage(transcriptResult("a", "write", "done"));
+  manager.appendMessage({ ...aborted, content: [{ type: "toolCall", id: "b", name: "write", arguments: {} }] } as never);
+  assert.deepEqual(planTranscriptRecovery(manager, calls)?.append, []);
+  // The incomplete assistant message itself is discarded by Pi, but any actual
+  // dispatch recorded in the ledger still needs a bound, durable result.
+  assert.equal(planTranscriptRecovery(manager, [...calls, { id: "b", name: "write", input: {}, state: "pending" }]), undefined);
+  await settle("b", "write", {}, "unexpected effect");
+  assert.equal(planTranscriptRecovery(manager, await evidence()), undefined);
+});
+
 test("unknown effects stay held: pending, unknown or unrecorded calls block recovery", async t => {
   const { manager, store, settle, evidence } = await fixture(t);
   manager.appendMessage(assistant([{ id: "a", name: "write", arguments: {} }, { id: "b", name: "deploy", arguments: {} }]));

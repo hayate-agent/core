@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, readFile, rm, writeFile, symlink, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile, symlink, stat, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { compactContext, contextArtifactDirectory } from "../src/context-artifacts.js";
@@ -8,7 +8,8 @@ import { compactContext, contextArtifactDirectory } from "../src/context-artifac
 const originalPath = (text: string) => /Complete original at (.*?); sha256=/.exec(text)![1]!;
 
 test("long text becomes an honest excerpt with exact, private, session-bound retrievable details", async t => {
-  const home = await mkdtemp(path.join(os.tmpdir(), "context-artifacts-"));
+  // Real path: retention refuses symlinked artifact roots (macOS /var -> /private/var).
+  const home = await realpath(await mkdtemp(path.join(os.tmpdir(), "context-artifacts-")));
   t.after(() => rm(home, { recursive: true, force: true }));
   const dir = contextArtifactDirectory(home, "main", "run-1");
   const source = "BEGIN exact receipt\n" + "plain output 🙂\n".repeat(2000) + "ERROR actual failure\n" + "more output\n".repeat(2000) + "uncertain remote effect\nSTEP-STATUS: blocked: verify remote state";
@@ -27,7 +28,7 @@ test("long text becomes an honest excerpt with exact, private, session-bound ret
 });
 
 test("optional storage failure or redirected artifact directory never fails an operation or loses output", async t => {
-  const home = await mkdtemp(path.join(os.tmpdir(), "context-artifacts-failure-"));
+  const home = await realpath(await mkdtemp(path.join(os.tmpdir(), "context-artifacts-failure-")));
   t.after(() => rm(home, { recursive: true, force: true }));
   const text = "effect receipt ".repeat(1000);
   const blocked = path.join(home, "blocked"); await writeFile(blocked, "not a directory");

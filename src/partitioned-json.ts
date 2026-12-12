@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { lstat, open } from "node:fs/promises";
+import { lstat, open, readdir, unlink } from "node:fs/promises";
 import { constants } from "node:fs";
 import path from "node:path";
 import { mkdirDurable, writeFileDurable, writeFileDurableExclusive, syncDirStrict } from "./durable.js";
 import { readRegular } from "./session-state-storage.js";
+import { RowEncodingCache } from "./ledger-rows.js";
 
 interface Reference { hash: string; key?: string; id?: string; sessionKey?: string; parent?: string; status?: string }
 interface Index {
@@ -18,11 +19,15 @@ const encode = (value: unknown) => `${JSON.stringify(value)}\n`;
 /** One writer, under the host home lock and its owning store's transaction queue.
  * Immutable content-addressed payloads are fsynced BEFORE publishing one atomic
  * reference index. Orphans and prior generations are evidence, never authorities.
- * No directory scan, pruning, fallback to stale legacy data or effect replay.
- * Arrays retain exact order/presence. Loading and hashing are still eager.
+ * No fallback to stale legacy data or effect replay. Arrays retain exact order/presence.
+ * Rows structurally unchanged since their last encoding reuse their bytes' hash.
+ * With `reclaim` (exclusive home owner only), payloads that no committed index
+ * references are removed after each successful publication and at load.
  */
 export class PartitionedJson {
   private previous?: string;
+  /** Encoded size of the last saved snapshot (index + row payloads). */
+  encodedBytes = 0;
   private legacy?: string;
   private legacySuffix = "v1";
   private known = new Set<string>();
@@ -30,6 +35,10 @@ export class PartitionedJson {
   private fenced = false;
   private initialized = false;
   private readonly arrays: Readonly<Record<string, number>>;
+  private readonly encodings = new RowEncodingCache<{ raw: string; hash: string; bytes: number }>();
+  /** Payloads of the last committed index; only these may be pruned once superseded. */
+  private committedPayloads?: Set<string>;
+  reclaim = false;
   constructor(readonly file: string, arrays: Readonly<Record<string, number>>,
     private readonly write: typeof writeFileDurable = writeFileDurable) {
     this.arrays = { ...arrays };
@@ -124,8 +133,36 @@ export class PartitionedJson {
       this.legacySuffix = "partition-v1";
     }
     this.known = known;
+    this.committedPayloads = new Set(known);
     this.initialized = true;
+    if (this.reclaim) {
+      try { await this.sweep(known); }
+      catch (error) { console.warn(`[partitions] startup reclaim deferred: ${(error as Error).message}`); }
+    }
     return document;
+  }
+
+  /** Remove every payload the verified committed index does not reference: superseded
+   * generations and stages of crashed writers. Exclusive home owner only. */
+  private async sweep(keep: ReadonlySet<string>): Promise<number> {
+    const dir = `${this.file}.parts`;
+    let removed = 0;
+    for (const name of await readdir(dir)) {
+      const match = /^([a-f0-9]{64})\.json$/.exec(name);
+      const stale = match ? !keep.has(match[1]!) : /\.tmp$/.test(name);
+      if (!stale) continue;
+      try { await unlink(path.join(dir, name)); removed++; }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+      if (match) { this.durable.delete(match[1]!); this.known.delete(match[1]!); }
+    }
+    if (removed) await syncDirStrict(dir);
+    return removed;
+  }
+
+  /** Another engine owns the current file (a migration source): start a fresh generation
+   * without treating that file as legacy evidence of this format. */
+  adoptExternal(): void {
+    this.previous = undefined; this.legacy = undefined; this.known = new Set(); this.committedPayloads = undefined; this.initialized = true;
   }
 
   assertWritable(): void {
@@ -152,6 +189,7 @@ export class PartitionedJson {
     const header = { ...document };
     const collections: Record<string, Reference[]> = {};
     const payloads = new Map<string, string>();
+    let bytes = 0;
     for (const [name, chunk] of Object.entries(this.arrays)) {
       const values = header[name];
       delete header[name];
@@ -160,7 +198,15 @@ export class PartitionedJson {
       const refs: Reference[] = [];
       for (let i = 0; i < values.length; i += chunk) {
         const value = chunk === 1 ? values[i] : values.slice(i, i + chunk);
-        const raw = encode(value), hash = hashOf(raw);
+        const id = chunk === 1 && value && typeof value === "object" ? (value as { id?: unknown }).id : undefined;
+        const slot = typeof id === "string" ? `${name}\u0000id\u0000${id}` : `${name}\u0000at\u0000${i}`;
+        let encoded = this.encodings.lookup(slot, value);
+        if (!encoded) {
+          const raw = encode(value);
+          encoded = { raw, hash: hashOf(raw), bytes: Buffer.byteLength(raw) };
+          this.encodings.store(slot, value, encoded);
+        }
+        const { raw, hash } = encoded;
         const ref: Reference = { hash };
         if (chunk === 1 && value && typeof value === "object") {
           for (const key of ["key", "id", "sessionKey", "parent", "status"] as const) {
@@ -168,11 +214,14 @@ export class PartitionedJson {
           }
         }
         refs.push(ref);
+        if (!payloads.has(hash)) bytes += encoded.bytes;
         payloads.set(hash, raw);
       }
       collections[name] = refs;
     }
+    this.encodings.sweep();
     const index = encode({ format: "hayate-partitioned-json", version: 1, document: header, collections } satisfies Index);
+    this.encodedBytes = bytes + Buffer.byteLength(index);
     if (!this.initialized) await this.load();
     if (index === this.previous && !publishUnchanged) return;
     try { await lstat(path.dirname(this.file)); }
@@ -186,7 +235,19 @@ export class PartitionedJson {
       await mkdirDurable(`${this.file}.parts`);
       await this.validateDirectory();
     }
+    // Re-verify every already published payload of this generation, concurrently: a
+    // deleted or replaced row is repaired or refused before the index names it again.
+    const identities = new Map<string, Promise<string | undefined>>();
+    const hashes = [...payloads.keys()].filter(hash => this.known.has(hash));
+    for (let i = 0; i < hashes.length; i += 64) {
+      const batch = hashes.slice(i, i + 64);
+      const results = await Promise.all(batch.map(hash => this.identity(hash).then(id => id, (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return undefined; throw error;
+      })));
+      batch.forEach((hash, index) => identities.set(hash, Promise.resolve(results[index])));
+    }
     for (const [hash, raw] of payloads) {
+      if (this.known.has(hash) && this.durable.get(hash) !== undefined && await identities.get(hash) === this.durable.get(hash)) continue;
       if (this.known.has(hash)) {
         try {
           const identity = await this.identity(hash);
@@ -226,5 +287,34 @@ export class PartitionedJson {
     this.previous = index;
     this.legacy = undefined;
     this.known = new Set(Object.values(collections).flatMap(refs => refs.map(ref => ref.hash)));
+    const superseded = this.committedPayloads;
+    this.committedPayloads = new Set(this.known);
+    if (this.reclaim && superseded) {
+      // Committed: the previous generation's payloads that the new index no longer
+      // references are unreachable. Housekeeping failure never fails the commit;
+      // leftovers are swept at the next load.
+      try { await this.prune(superseded); }
+      catch (error) { console.warn(`[partitions] reclaim deferred: ${(error as Error).message}`); }
+    }
+  }
+
+  private async prune(superseded: ReadonlySet<string>): Promise<void> {
+    let removed = 0;
+    for (const hash of superseded) {
+      if (this.known.has(hash)) continue;
+      try { await unlink(this.blob(hash)); removed++; }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+      this.durable.delete(hash);
+    }
+    // No directory fsync: an unlink lost to a crash only leaves an unreferenced
+    // payload, which the next load sweeps. It never affects committed authority.
+    void removed;
+  }
+
+  /** Offline/owner maintenance: remove all unreferenced payloads now. */
+  async reclaimUnreferenced(): Promise<number> {
+    if (!this.initialized) await this.load();
+    if (this.previous === undefined) return 0;
+    return this.sweep(this.committedPayloads ?? new Set());
   }
 }

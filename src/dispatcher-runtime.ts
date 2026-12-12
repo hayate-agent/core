@@ -11,7 +11,23 @@ import type { Harness } from "./harness.js";
 import type { Address, Channel, SendMeta, Inbound } from "./types.js";
 import type { DispatcherStrategy, DispatchContext } from "./dispatcher.js";
 import type { ExecutionStore } from "./execution.js";
-import { sequentialStrategy } from "./dispatcher-sequential.js";
+import { sequentialStrategy, dispatchPlanView } from "./dispatcher-sequential.js";
+import type { DispatchPlanView, ActivitySnapshot } from "./activity.js";
+
+/** Dispatcher sub-task of a worker turn, from the host-assigned turn id only: `…:step:<id>:<role>` (also `:c<n>` validator
+ * correction rounds) or a parallel member `…:swarm:m<n>:run`. The plan adds the step's own task text and position. */
+export function dispatchStepOf(id: string | undefined, plan?: DispatchPlanView): ActivitySnapshot["dispatchStep"] {
+  const step = /^dispatch:.{1,400}:step:(\d{1,6}):(simple|medium|high)(?::c\d{1,4})?$/.exec(id ?? "");
+  if (step) {
+    const stepId = Number(step[1]), role = step[2] as "simple" | "medium" | "high";
+    const known = plan?.mode === "sequential" ? plan.steps.find(item => item.id === stepId) : undefined;
+    return { id: stepId, role, ...(known ? { index: known.index, of: plan!.steps.length + (plan!.steps[0]?.index ?? 0), title: known.title } : {}) };
+  }
+  const member = /^dispatch:.{1,400}:swarm:m(\d{1,2}):run$/.exec(id ?? "");
+  if (!member) return;
+  const index = Number(member[1]) - 1, known = plan?.mode === "parallel" ? plan.steps[index] : undefined;
+  return known ? { id: index, role: known.role, index, of: plan!.steps.length, title: known.title, parallel: true } : undefined;
+}
 import type { ValidatorRegistry } from "./validator.js";
 import { swarmToolDenial } from "./dispatcher-swarm.js";
 
@@ -46,6 +62,17 @@ export class DispatcherRuntime {
     const answerHint = event.type !== "question" || swarmQuestion ? "" : job
       ? `\n/jobs answer ${job.id} ${questionId} <Antwort>` : `\n/dispatch answer ${event.executionId} ${questionId} <Antwort>`;
     return `${taskContextLabel(event.executionId, task?.dependency?.anchor?.outputTags, !!task?.dependency?.anchor)} · Dispatcher — ${text}${answerHint}`;
+  }
+  /** Parsed plan per execution, re-read only when its checkpoint changes (activity events are frequent). */
+  private plans = new Map<string, { checkpoint?: string; view?: DispatchPlanView }>();
+  private planView(task: Readonly<Execution>): DispatchPlanView | undefined {
+    if (task.strategy !== "sequential") return;
+    const cached = this.plans.get(task.id);
+    if (cached && cached.checkpoint === task.checkpoint) return cached.view;
+    const view = dispatchPlanView(task);
+    this.plans.delete(task.id); this.plans.set(task.id, { checkpoint: task.checkpoint, view });
+    while (this.plans.size > 64) this.plans.delete(this.plans.keys().next().value!);
+    return view;
   }
   private taskForSession(key: string) {
     // Called for every agent event of every turn: copy only the owning row, not the ledger.
@@ -419,8 +446,14 @@ export class DispatcherRuntime {
           if (!terminal) this.activityRoutes.set(sessionKey, route);
         }
       }
-      // Only host activity and a synthetic envelope; never forward worker input/prose.
-      const routed = { ...event, snapshot: { ...event.snapshot, outputTags: structuredClone(route.outputTags), parent: route.parent } };
+      // Only host activity and a synthetic envelope; never forward worker input/prose. The step identity comes from the
+      // host turn id (first attempt, validator correction rounds and parallel swarm members alike), its summary from the
+      // Dispatcher's own plan checkpoint.
+      const owner = this.taskForSession(sessionKey);
+      const plan = owner?.id === route.parent ? this.planView(owner) : undefined;
+      const step = dispatchStepOf(input.id, plan);
+      const routed = { ...event, snapshot: { ...event.snapshot, outputTags: structuredClone(route.outputTags), parent: route.parent,
+        ...(step ? { dispatchStep: step } : {}), ...(plan ? { dispatchPlan: structuredClone(plan) } : {}) } };
       try {
         this.harness.channels.get(route.to.channel)?.taskActivity?.(route.to, routed, route.input);
       } catch { /* Best effort; telemetry cannot affect worker settlement. */ }

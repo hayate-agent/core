@@ -15,7 +15,7 @@ for (const entry of ["dist/cli.js", "dist/launcher.js"]) test(`${entry}: real st
     lifecycle: { restartTimeoutSeconds: 2 }, loop: { drainSeconds: 1 }, completionCheck: { provider: "slow-fixture", timeoutMs: 120000 },
     memory: { enabled: false }, dispatcher: { enabled: false }, mcp: { enabled: false }, plugins: ["slow-provider.mjs"] }));
   const store = new ExecutionStore(path.join(home, "executions.json")); await store.load();
-  const taskRef = await store.enrollTask("local:retained-business-task", "original-task", "Inspect the existing isolated fixture only, no repeated effects", "original-task", "operator");
+  const taskRef = await store.enrollTask("local:retained-business-task", "original-task", "Inspect the existing isolated fixture only, no repeated effects", "original-task", "operator", undefined, true);
   await writeFile(path.join(home, "state.json"), JSON.stringify({ version: 1, paused: false, busyMode: "queue", sessions: [{ key: "local:retained-business-task",
     tasks: [{ id: "original-task", taskRef, original: "Inspect the existing isolated fixture only, no repeated effects", state: "active", recoveryEnrollment: "current", depth: 3, lastReply: "Retained report requiring independent judgment" }] }] }));
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(API_SERVER_|MATRIX_|SLACK_|HAYATE_AGENT_|HERMES_)/.test(key)));

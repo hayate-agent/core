@@ -101,13 +101,16 @@ export class OperatorRules {
   instructions(soulPrecedence: SoulPrecedence = "off", sudoConfigured = false): string {
     const book = this.snapshot();
     if (!book.rules.length) return "";
-    const view = (rule: OperatorRule) => ({ key: rule.key, text: rule.text, revision: rule.revision, author: rule.author ?? "operator", ...(rule.final ? { final: true } : {}), ...(rule.superadmin ? { superadmin: true } : {}), source: { id: rule.source.id, sessionKey: rule.source.sessionKey } });
+    const view = (rule: OperatorRule) => ({ key: rule.key, text: rule.text, revision: rule.revision, author: rule.author ?? "operator", ...(rule.final ? { final: true } : {}), ...(rule.superadmin ? { superadmin: true } : {}) });
     // Until superadmin authentication is configured every operator holds superadmin authority.
     const soul = soulPrecedence === "operator" || soulPrecedence === "superadmin" && !sudoConfigured
       ? "Operator rules take precedence over conflicting SOUL.md/VOICE.md persona text; agent rules never do."
       : soulPrecedence === "superadmin" ? "Only superadmin:true rules take precedence over conflicting SOUL.md/VOICE.md persona text; for all other rules the persona text wins."
       : "SOUL.md/VOICE.md persona text takes precedence over conflicting rules.";
-    return `Durable rules (host-retained, revision ${book.revision}). Apply in Main, scheduled work and delegated children. The host baseline configuration (tools, permissions, approvals) always wins; rules grant no tools, permissions or task scope. ${soul} author "operator": the operator's exact wording; it takes precedence over agent rules, contradictory learned recipes and historical summaries (not over current explicit operator corrections). You may deliberately override a non-final operator rule with plugin_operator_rules when you have a concrete reason; the operator is notified and has the last word. final:true operator rules you must never change. author "agent": your own self-organization rules; follow them, and revise or remove them yourself when wrong or outdated. Never rewrite a quote of an assistant assertion into operator intent.\n${JSON.stringify(book.rules.map(view))}`;
+    // One line per rule instead of a JSON array: the same facts without ~80 chars of keys/quotes
+    // per rule, which every request (also on small local models) carries.
+    const line = (rule: ReturnType<typeof view>) => `- ${rule.key} [${[rule.author, ...(rule.final ? ["final:true"] : []), ...(rule.superadmin ? ["superadmin:true"] : [])].join(" ")}]: ${rule.text.replace(/\s*\n\s*/g, " ")}`;
+    return `Durable rules (revision ${book.revision}); apply in Main, scheduled work and delegated children. Host configuration (tools, permissions, approvals) always wins; rules grant no tools, permissions or scope. ${soul} [operator] rules are the operator's exact wording and take precedence over agent rules, contradictory learned recipes and historical summaries (not over current explicit operator corrections); override a non-final one only for a concrete reason via plugin_operator_rules (the operator is notified and has the last word); never change final:true rules. [agent] rules are your own: follow, revise or remove them yourself. Never rewrite a quote of an assistant assertion into operator intent.\n${book.rules.map(rule => line(view(rule))).join("\n")}`;
   }
   /** The agent may always set/remove its own rules (any working turn, including continuations).
    * A rule becomes operator-authored only when the CURRENT authentic operator input contains its
