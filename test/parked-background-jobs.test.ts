@@ -20,19 +20,19 @@ function bookWith(states: Array<{ state: "unknown" | "open" | "blocked" | "faile
   return { book, refs };
 }
 
-test("only idle blocked/failed background jobs are parkable; waiting, running, completed, scheduled and recent ones are not", () => {
+test("only idle background jobs are parkable; running, scheduled, non-job and recent ones are not", () => {
   const { book, refs } = bookWith([
     { state: "blocked" }, { state: "failed" }, { state: "waiting" }, { state: "running" }, { state: "completed" },
     { state: "blocked", schedule: true }, { state: "blocked", job: false },
   ]);
   const now = 1000 + 7 * HOUR;
-  assert.deepEqual(parkableJobIds(book, now, 6 * HOUR), [refs[0].id, refs[1].id]);
+  assert.deepEqual(parkableJobIds(book, now, 6 * HOUR), [refs[0].id, refs[1].id, refs[2].id, refs[4].id]);
   assert.deepEqual(parkableJobIds(book, 1000 + 5 * HOUR, 6 * HOUR), [], "not before the idle interval");
   assert.throws(() => parkableJobIds(book, now, 0), /Explicit/);
 });
 
 test("jobs that never reported a state (unknown/open) and sit idle are parkable too, otherwise they stay 'held' in the Jobs panel forever", () => {
-  const { book, refs } = bookWith([{ state: "unknown" }, { state: "open" }, { state: "waiting" }]);
+  const { book, refs } = bookWith([{ state: "unknown" }, { state: "open" }, { state: "running" }]);
   assert.deepEqual(parkableJobIds(book, 1000 + 7 * HOUR, 6 * HOUR), [refs[0].id, refs[1].id]);
 });
 
@@ -50,6 +50,15 @@ test("parking moves a job to unresolved with a receipt, keeps evidence and is re
   assert.match(last.reason!, /not completed/);
   validateTaskBook(book);
   assert.deepEqual(parkJobs(book, new Set([task.id]), now, 6 * HOUR), [], "idempotent");
+});
+
+test("a finished (completed) job is closed as done, a waiting one without execution is parked as unresolved", () => {
+  const { book } = bookWith([{ state: "completed" }, { state: "waiting" }]);
+  const now = 1000 + 7 * HOUR;
+  assert.deepEqual(parkJobs(book, new Set(book.tasks.map(t => t.id)), now, 6 * HOUR).length, 2);
+  assert.equal(book.tasks[0].operatorStatus, "done");
+  assert.equal(book.tasks[1].operatorStatus, "unresolved");
+  validateTaskBook(book);
 });
 
 test("parking only touches the requested ids", () => {
@@ -84,7 +93,7 @@ test("store: parkTasks is durable, re-validates and is a no-op that does not rew
   assert.equal((await stat(path.join(dir, "executions.json"))).mtimeMs, before);
 });
 
-test("host tick parks stranded blocked jobs (default interval) and leaves live, waiting and chat orders open", async t => {
+test("host tick parks stranded blocked/completed/waiting jobs (default interval) and leaves chat orders open", async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "parked-jobs-tick-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   let at = 1_000_000;
@@ -105,6 +114,6 @@ test("host tick parks stranded blocked jobs (default interval) and leaves live, 
   await h.tick(); await h.stop(0);
   assert.equal(store.taskIsOpen(stuck), false);
   assert.equal(store.coreTask(stuck.id)!.operatorStatus, "unresolved");
-  assert.equal(store.taskIsOpen(waiting), true, "waiting jobs keep their own monitoring");
+  assert.equal(store.taskIsOpen(waiting), false, "a waiting job with no live carrier and no wait condition is stranded too");
   assert.equal(store.taskIsOpen(chat), true);
 });

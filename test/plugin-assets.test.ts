@@ -24,9 +24,11 @@ test("current Core never pins, downloads, builds or packages the removed Plugins
   assert.equal(pkg.scripts["plugins:assets"], undefined);
   assert.match(pkg.scripts.prebuild, /clean-retired-webui/);
   const runtimeLock = JSON.parse(await readFile(new URL("../plugin-assets.lock.json", import.meta.url), "utf8"));
-  assert.ok(Object.hasOwn(runtimeLock.assets, "work-items/index.mjs"));
+  for (const asset of ["work-items/index.mjs", "work-items/central.mjs", "work-items/link-enrollment.mjs", "agent-link/transport.mjs", "shared/mcp-delivery-refusal.mjs"]) {
+    assert.ok(Object.hasOwn(runtimeLock.assets, asset), `${asset} is bundled for native Work Items enrollment`);
+  }
   for (const asset of Object.keys(runtimeLock.assets)) {
-    assert.match(asset, /^(?:work-items\/[a-z][a-z0-9-]*\.mjs|shared\/store\.mjs)$/);
+    assert.match(asset, /^(?:work-items\/[a-z][a-z0-9-]*\.mjs|agent-link\/transport\.mjs|shared\/(?:store|mcp-delivery-refusal)\.mjs)$/);
   }
   await assert.rejects(readFile(new URL("../dist/optional-plugins/webui/provenance.json", import.meta.url)), { code: "ENOENT" });
   const docker = await readFile(new URL("../Dockerfile", import.meta.url), "utf8");

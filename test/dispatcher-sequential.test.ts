@@ -2836,3 +2836,20 @@ test("dispatch step identity: first attempt, validator correction rounds and par
   assert.deepEqual(dispatchStepOf("dispatch:x:t:swarm:m2:run", parallel), { id: 1, role: "high", index: 1, of: 2, title: "B", parallel: true });
   assert.equal(dispatchStepOf("dispatch:x:t:swarm:m2:run"), undefined);
 });
+
+test("dispatch plan view: a finished worker turn settles its own step; archived steps are counted", async () => {
+  const { settleStep } = await import("../src/dispatcher-runtime.js");
+  const { dispatchPlanView } = await import("../src/dispatcher-sequential.js");
+  const plan = { title: "T", mode: "sequential" as const, steps: [{ id: 4, index: 2, role: "simple" as const, title: "A", state: "running" as const },
+    { id: 5, index: 3, role: "high" as const, title: "B", state: "pending" as const }] };
+  assert.deepEqual(settleStep(plan, { id: 4, role: "simple" }, "completed").steps.map(s => s.state), ["done", "pending"]);
+  assert.deepEqual(settleStep(plan, { id: 4, role: "simple" }, "failed").steps.map(s => s.state), ["gap", "pending"]);
+  assert.equal(settleStep(plan, { id: 4, role: "simple", parallel: true }, "completed"), plan, "a member never settles a sequential step");
+  const par = { ...plan, mode: "parallel" as const, steps: [{ ...plan.steps[0], id: 0 }, { ...plan.steps[1], id: 1, state: "running" as const }] };
+  assert.deepEqual(settleStep(par, { id: 1, role: "high", parallel: true }, "completed").steps.map(s => s.state), ["running", "done"]);
+  assert.deepEqual(plan.steps.map(s => s.state), ["running", "pending"], "the cached plan is not mutated");
+  const state = { v: 1, planner: { requested: {} }, outcomes: [], plan: [{ task: "next", role: "simple", reason: "r", evidence: "e" }],
+    planHistory: { head: "h", completed: 7, segments: 1, maxStepId: 6 } };
+  assert.equal(dispatchPlanView({ input: "x", checkpoint: JSON.stringify(state) })?.completedEarlier, 7);
+  assert.equal(dispatchPlanView({ input: "x", checkpoint: JSON.stringify({ ...state, planHistory: undefined }) })?.completedEarlier, undefined);
+});

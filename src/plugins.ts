@@ -10,7 +10,7 @@ import type { SessionProviderFactory } from "./sessions.js";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { PluginToolResult } from "./plugin-tool-result.js";
 export type { PluginToolResult, PluginToolTextPart, PluginToolImagePart } from "./plugin-tool-result.js";
-import type { Address, Channel, Inbound, SendMeta, TurnEvent } from "./types.js";
+import type { Address, Channel, Inbound, InputStatus, SendMeta, TurnEvent } from "./types.js";
 
 export interface PluginTool {
   /** Must start with plugin_ to avoid overriding runtime tools. */
@@ -62,6 +62,8 @@ export interface PluginChannel {
   progressEnabled?(): boolean;
   configureGateway?(settings: import("./gateway-settings.js").GatewaySettings): void;
   turnStatus?(to: Address, input: Inbound, status: "started" | "completed" | "failed" | "cancelled"): Promise<void>;
+  /** Stable adapter-side ID (same namespace as PluginMessage.id). */
+  inputStatus?(to: Address, inputId: string, status: InputStatus): Promise<void>;
   /** `control.cancel` stops one of THIS channel's own inputs (same session/id namespace as PluginMessage). */
   start(deliver: (message: PluginMessage) => Promise<void>, control?: PluginChannelControl): Promise<void>;
   send(to: Address, text: string, meta?: SendMeta): Promise<void>;
@@ -137,6 +139,10 @@ function wrapChannel(channel: PluginChannel): Channel {
     stop: (budget) => channel.stop(budget),
     ...(channel.configureGateway ? { configureGateway: (settings: import("./gateway-settings.js").GatewaySettings) => channel.configureGateway!(settings) } : {}),
     ...(channel.turnStatus ? { turnStatus: (to: Address, input: Inbound, status: "started" | "completed" | "failed" | "cancelled") => channel.turnStatus!(to, input, status) } : {}),
+    ...(channel.inputStatus ? { inputStatus: async (to: Address, inputId: string, status: InputStatus) => {
+      const prefix = `plugin:${name}:`;
+      if (inputId.startsWith(prefix)) await channel.inputStatus!(to, inputId.slice(prefix.length), status);
+    } } : {}),
     ...(channel.turnEvent ? { turnEvent: (to: Address, event: TurnEvent, input?: Inbound) => channel.turnEvent!(to, event, input) } : {}),
     ...(channel.taskActivity ? { taskActivity: (to: Address, event: import("./activity.js").ActivityEvent, input: Inbound) => channel.taskActivity!(to, event, input) } : {}),
     ...(channel.typing ? { typing: (to: Address, on: boolean) => channel.typing!(to, on) } : {}),
@@ -213,6 +219,7 @@ export interface PluginAPI {
   readonly version: 1;
   readonly channelAttachments?: 1;
   readonly channelDeliveryModes?: 1;
+  readonly channelInputStatus?: 1;
   /** Host enforces MCP identity tool limits at the actual tool boundary. */
   readonly externalMcpToolGuard?: 1;
   /** Trusted in-process capabilities; never infer authority from model input. */
@@ -320,7 +327,7 @@ export class PluginHost {
         let registering = true;
         try {
           await module.activate(Object.freeze({
-            version: 1 as const, channelAttachments: 1 as const, channelDeliveryModes: 1 as const, ...context,
+            version: 1 as const, channelAttachments: 1 as const, channelDeliveryModes: 1 as const, channelInputStatus: 1 as const, ...context,
             services: this.services,
             registerService: (name: string, version: number, implementation: object) => {
               if (!registering || !/^[a-z][a-z0-9_-]*$/.test(name) || !Number.isSafeInteger(version) || version < 1 ||
@@ -404,7 +411,7 @@ export class PluginHost {
               if (!registering) throw new Error("Plugin registration is closed");
               if (!channel || typeof channel.name !== "string" || !/^[a-z][a-z0-9_-]*$/.test(channel.name) ||
                   [channel.start, channel.send, channel.stop].some((fn) => typeof fn !== "function") ||
-                  [channel.turnEvent, channel.taskActivity, channel.typing, channel.conversationRetired].some((fn) => fn !== undefined && typeof fn !== "function")) throw new Error("Invalid plugin channel");
+                  [channel.turnEvent, channel.turnStatus, channel.inputStatus, channel.taskActivity, channel.typing, channel.conversationRetired].some((fn) => fn !== undefined && typeof fn !== "function")) throw new Error("Invalid plugin channel");
               if (channelNames.has(channel.name)) throw new Error(`Channel conflict: ${channel.name}`);
               channelNames.add(channel.name);
               this.channels.set(channel.name, wrapChannel(channel));

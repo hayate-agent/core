@@ -62,7 +62,10 @@ test("an independently completed foreground turn closes its order with exactly o
   const h = new Harness({ runtime: new FakeRuntime(() => "All To Do tickets are already in the new sprint; nothing left."), executionStore: store,
     taskLifecycle: { enabled: true }, completionCheck: async () => (calls++, { state: "completed" }) });
   const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const statuses: string[] = [];
+  Object.assign(channel, { inputStatus: async (_to: typeof ROOM, id: string, status: string) => { statuses.push(`${id}:${status}`); } });
   await h.submit({ ...msg("Carry over all To Do tickets"), id: "op" }); await h.drained();
+  assert.deepEqual(statuses, ['op:incomplete', 'op:completed'], 'only the durable evidence closure gives the original input a checkmark');
   assert.ok(calls >= 1);
   const order = store.tasks()[0];
   assert.equal(order.operatorStatus, "done");
@@ -94,7 +97,11 @@ test("a self-reported completion WITHOUT independent confirmation never closes t
   const h = new Harness({ runtime: new FakeRuntime(() => "Done."), executionStore: store, taskLifecycle: { enabled: true },
     completionCheck: async () => ({ state: "continue", next: "Verify the remaining tickets" }) });
   const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const statuses: string[] = [];
+  Object.assign(channel, { inputStatus: async (_to: typeof ROOM, id: string, status: string) => { statuses.push(`${id}:${status}`); } });
   await h.submit({ ...msg("Carry over all tickets"), id: "op" }); await h.drained();
+  assert.ok(statuses.includes('op:incomplete'));
+  assert.ok(!statuses.includes('op:completed'));
   const order = store.tasks()[0];
   assert.equal(order.operatorStatus, "open");
   assert.ok(!order.receipts.some(r => r.kind === "evidence-close"));
@@ -1458,9 +1465,12 @@ test("closure question follows the order's language and names the assessor's con
   assert.doesNotMatch(question.text, /looks done/);
 });
 
-test("an explicitly configured conversation language still wins over the order text", async t => {
+for (const [label, policy, expected] of [
+  ["an explicitly configured conversation language still wins over the order text", { default: "de", conversations: { "mem:room1": "en" } }, /^❓ This order looks done/],
+  ["the agent default is only a fallback: a German order is asked about in German", { default: "en" }, /^❓ /],
+] as const) test(label, async t => {
   const store = await storeFixture(t);
-  const h = new Harness({ runtime: new FakeRuntime(() => "unused"), executionStore: store, taskLifecycle: { enabled: true }, language: () => ({ default: "en" }) });
+  const h = new Harness({ runtime: new FakeRuntime(() => "unused"), executionStore: store, taskLifecycle: { enabled: true }, language: () => structuredClone(policy) as { default: string } });
   const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
   const original = "Bitte schließe den Sprint und übernimm die Tickets.";
   const ref = await store.enrollTask("mem:room1", "o", original, "o", "operator");
@@ -1468,7 +1478,9 @@ test("an explicitly configured conversation language still wins over the order t
     recoveryEnrollment: "current", anchor: { id: "o", task: original, receivedAt: 1, replyTo: ROOM } }] }]);
   const s = h.sessions.get("mem:room1")!;
   for (let i = 0; i < 3; i++) h["retainForReassessment"](h["tasks"](s)[0], s);
-  assert.match(s.outbox.find(entry => entry.id.startsWith("evidence-stalled:"))!.text, /^❓ This order looks done/);
+  const text = s.outbox.find(entry => entry.id.startsWith("evidence-stalled:"))!.text;
+  assert.match(text, expected);
+  if (!("conversations" in policy)) assert.doesNotMatch(text, /This order looks done/);
 });
 
 class RetiringChannel extends MemoryChannel {

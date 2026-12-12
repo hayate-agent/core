@@ -13,6 +13,7 @@ import type { Address, BusyMode, Inbound } from "./types.js";
 export interface PersistedSession {
   key: string;
   hashtags?: import("./hashtags.js").HashtagReference[];
+  operatorLanguage?: string;
   operatorBudgetGrants?: import("./natural-budget-reset.js").OperatorBudgetGrant[];
   task?: import("./harness.js").DurableTask;
   tasks?: import("./harness.js").DurableTask[];

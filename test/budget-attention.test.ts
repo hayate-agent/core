@@ -55,7 +55,7 @@ test('productive wait at repeated observations requests review without semantic 
   assert.equal(task.termination, undefined);
   assert.ok(['invalid_response','inconclusive'].includes(task.recoveryRetry?.diagnostic ?? ''));
   assert.equal(task.recoveryAdmission, undefined);
-  assert.equal(f.channel.sent.length, 0, 'a review requirement is not a request for operator continue');
+  assert.equal(f.channel.sent.filter(item => !item.text.startsWith('⏳ Still working, currently waiting')).length, 0, 'a review requirement is not a request for operator continue');
   const sessions = JSON.parse(JSON.stringify(f.h.snapshotSessions()));
   await f.h.stop(0);
   const r = new FakeRuntime(); const h = new Harness({ completionCheck: confirmNonproductive, runtime: r, now: () => 181000 });

@@ -1,16 +1,22 @@
 {
   "schema": 1,
   "repository": "https://git.vanillacore.net/harness/plugins",
-  "revision": "e4a6016568cf5f737b0e36bd1b13cfec3c7f1965",
+  "revision": "e4043e19abf45f846d4256280983a6a12371bc94",
   "assets": {
+    "agent-link/transport.mjs": "b72ad9a6dd82766f42fdbd4eff3a606aa5d39ceb824007155c7510c6786733ea",
+    "shared/mcp-delivery-refusal.mjs": "7351305abb0056f5d3ce5122284ad9f673feaf5f51ab640be810cb92c4660664",
+    "shared/store.mjs": "b14927d795c9d8fb378e105e1c1a14c0c2050f3e17db68dab3ba74f8003d9192",
     "work-items/assignments.mjs": "0e3c85e69b43d4329eb881fa86e08675c172185ee0babfbc1c2d00d044391bd5",
-    "work-items/contract.mjs": "dcddaa54b52d95a56e9ae13bcca40dbc037dcabc5e734a8e0269be4aec6e9aa9",
+    "work-items/central.mjs": "e6db0cb7d00bde4715c2f60d181897a6289799393b9d12800cbc1e312fcca603",
+    "work-items/contract.mjs": "fbbe801b3271ce7962ec6ae3e6267166d1faad6d895babb2d06aeb4fcb0d7ff3",
+    "work-items/due-command.mjs": "ec8e390190960b0fa8148d49792fe98955349b1f094de070df272a3d301e0d94",
+    "work-items/due.mjs": "18d31f3eae952fabd061938a6c48d38624f3d04dc5e173a819b6815bd98e222c",
     "work-items/http.mjs": "e078350a762388ada7a57dfd6bf5a63cbf6950b17a6de9c023ded5753b6cbab7",
-    "work-items/index.mjs": "0ba4a9f20603846ff9da6b5c76352172ed076f4075d1e836859bbbf31f432e92",
-    "work-items/internal.mjs": "9daf808cf564ef6cad95e40f9e87ffae7bac5b67a24739c54f93b974430f6cb0",
-    "work-items/jira.mjs": "64cedc299d367f850d320dc6fd45ca5c5734e417f89c66a0a2ce7b0d5ac8c14c",
-    "work-items/planner.mjs": "c8b812748e40550d1f4bf844f2c675b2b8ed01e5a8fe7cc5ca09fc51eaea487d",
-    "work-items/todoist.mjs": "5fbe07ce5578b7149be40e2f4ca9489056d04d8f25962b65faad52fff06e16ab",
-    "shared/store.mjs": "b14927d795c9d8fb378e105e1c1a14c0c2050f3e17db68dab3ba74f8003d9192"
+    "work-items/index.mjs": "1615b43eef466a33e61f5f2d0bae52b50a85837d1a57843af1ef7f1d48b8816b",
+    "work-items/internal.mjs": "8851f289b2d8f4ff78fe700b8e928ae523d4aadb3b87251914d19dc9b2c8a5f1",
+    "work-items/jira.mjs": "fcff44899c7f8e4df0355d61692b77db1645b8b263469872090c07b6b9e3239c",
+    "work-items/link-enrollment.mjs": "a2867c70d1afed9f90f50ee137c34377a5a8887bddc326391b988bf248308b0e",
+    "work-items/planner.mjs": "e5280f82556ccd709ec3a679d926090923c3ede3d341f301fdffa914c47cbb5f",
+    "work-items/todoist.mjs": "00bfd708bb75d5d51b9d908d3754abcfe6314db8e80981aa8e1bc8640cd86708"
   }
 }

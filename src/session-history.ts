@@ -93,7 +93,7 @@ export class LocalSessionHistory implements SessionHistorySource {
     } finally { await handle.close(); }
   }
   /** Identity/scope/ACL resolution shared by snapshot() and catalog(). */
-  private async resolve(key: string, signal: AbortSignal | undefined, reasons: Set<string>): Promise<{ keys: string[]; scope: HistorySnapshot["scope"]; provider: SessionProvider | undefined }> {
+  private async resolve(key: string, signal: AbortSignal | undefined, reasons: Set<string>, completeCatalog = false): Promise<{ keys: string[]; scope: HistorySnapshot["scope"]; provider: SessionProvider | undefined }> {
     if (!key || key.length > 1000) throw Error("Invalid history bounds");
     signal?.throwIfAborted();
     let keys = [key], scope: HistorySnapshot["scope"] = "conversation";
@@ -125,7 +125,10 @@ export class LocalSessionHistory implements SessionHistorySource {
         const currentDirectory = historyDirectoryKey(key);
         const current = JSON.parse(await this.read(["sessions", currentDirectory, ".hayate-history-operator.json"], 4096));
         if (!matchesHistoryOperator(current, this.operator, currentDirectory)) throw Error("Current operator not proven");
-        const directories = await this.names(["sessions"], /^[a-zA-Z0-9._-]{1,120}$/, 1000, reasons, true);
+        // The persistent index must not inherit the snapshot's 1,000-name window.
+        // Keep the existing directory scan ceiling and explicitly report it if hit.
+        const directories = await this.names(["sessions"], /^[a-zA-Z0-9._-]{1,120}$/, completeCatalog ? 10000 : 1000, reasons, true);
+        if (completeCatalog && !directories.includes(currentDirectory)) directories.push(currentDirectory);
         for (const directory of directories) {
           signal?.throwIfAborted();
           try {
@@ -144,7 +147,7 @@ export class LocalSessionHistory implements SessionHistorySource {
   }
   async catalog(key: string, signal?: AbortSignal): Promise<HistoryCatalog> {
     const reasons = new Set<string>();
-    const { keys, scope, provider } = await this.resolve(key, signal, reasons);
+    const { keys, scope, provider } = await this.resolve(key, signal, reasons, true);
     const root = await realpath(this.home);
     const out: HistoryCatalog = { version: 1, scope, root, indexDir: path.join(root, "session-index"), allowed: [], files: [], inline: [], reasons: [] };
     const list = async (parts: string[], match: (name: string) => boolean, directories = false): Promise<string[]> => {

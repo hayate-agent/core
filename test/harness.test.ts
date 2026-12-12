@@ -1063,8 +1063,10 @@ test("API run: runtime failure is delivered with outcome failed", async () => {
   assert.match(ch.sent[0].text, /model down/);
 });
 
-test("cancel: queued run is answered as cancelled and never runs", async () => {
+test("cancel: queued run sends both the cancellation reply and input status without running", async () => {
   const { harness, runtime, ch } = setup();
+  const statuses: string[] = [];
+  Object.assign(ch, { inputStatus: async (_to: unknown, id: string, state: string) => { statuses.push(`${id}:${state}`); } });
   await harness.sessionFor("api:s1");
   const release = runtime.sessions.get("api:s1")!.hold();
   await harness.accept(apiRun("r1", "first"));
@@ -1074,7 +1076,24 @@ test("cancel: queued run is answered as cancelled and never runs", async () => {
   await harness.drained();
   assert.deepEqual(runtime.sessions.get("api:s1")!.prompts, ["first"]);
   assert.deepEqual(ch.sent.map((x) => [x.to.target, x.meta?.outcome]), [["r2", "cancelled"], ["r1", undefined]]);
+  assert.deepEqual(statuses.filter(status => status.startsWith("r2:")), ["r2:accepted", "r2:cancelled"]);
   assert.deepEqual(harness.pendingInputs(), []);
+});
+
+test("a failed input-status sink does not block the durable reply or the next turn", async () => {
+  const { harness, runtime, ch } = setup();
+  const statuses: string[] = [];
+  Object.assign(ch, { inputStatus: async (_to: unknown, id: string, state: string) => {
+    statuses.push(`${id}:${state}`);
+    throw Error("status sink offline");
+  } });
+  await harness.accept(apiRun("r1", "first"));
+  await harness.accept(apiRun("r2", "second"));
+  await harness.drained();
+  assert.deepEqual(runtime.sessions.get("api:s1")!.prompts, ["first", "second"]);
+  assert.deepEqual(ch.sent.map(reply => reply.to.target), ["r1", "r2"]);
+  assert.ok(statuses.includes("r1:completed"));
+  assert.ok(statuses.includes("r2:completed"));
 });
 
 test("cancel: running run is aborted and finishes as cancelled; unknown id is false", async () => {

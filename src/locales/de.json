@@ -133,5 +133,9 @@
   "sudo.usage": "Verwendung: /sudo <6-stelliger Code> | off | status",
   "sudo.invalid": "⛔ Code ungültig oder schon verwendet.",
   "sudo.locked": "⛔ Zu viele falsche Codes; /sudo ist bis {until} gesperrt.",
-  "sudo.required": "⛔ /{command} ist eine Kernfunktion: Superadmin-Modus nötig (/sudo <Code>)."
+  "sudo.required": "⛔ /{command} ist eine Kernfunktion: Superadmin-Modus nötig (/sudo <Code>).",
+  "task.waitingNotice": "⏳ Läuft weiter, wartet gerade: {reason}. Nächste Prüfung gegen {time}.",
+  "conversation.stopped": "⏹️ Gestoppt{dropped}. Wiederkehrende Quellen bleiben unverändert: aktive Loops, Heartbeats, stehende Ziele und Cron-Zeitpläne können neue Arbeit erzeugen. Bereits ausgeführte externe Aktionen werden nicht zurückgenommen.",
+  "conversation.stoppedDropped": ", {count} in der Warteschlange verworfen",
+  "context.compressed": "🗜️ Kontext komprimiert."
 }

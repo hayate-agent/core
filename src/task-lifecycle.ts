@@ -310,9 +310,10 @@ export function expireInactiveTasks(book: TaskBook, now: number, inactivityMs: n
  * while is no longer "open work": no execution is planned for it and only an operator decision can move it. Keeping it open makes the
  * Jobs panel list dead work forever (the sweep above only runs when `inactivityMs` is configured, and never for background jobs). */
 export const PARKED_JOB_MS = 6 * 3600_000;
-/** Technical states that never mean "work is in progress": blocked/failed, and jobs that never reported a state ("unknown"/"open").
- * The host additionally requires that no live execution exists, so waiting, running and completed jobs are never candidates. */
-const PARKABLE_TECHNICAL_STATES: ReadonlySet<string> = new Set(["blocked", "failed", "unknown", "open"]);
+/** Technical states that are candidates for the sweep: blocked/failed, jobs that never reported a state ("unknown"/"open"), "completed" jobs
+ * nobody closed and "waiting" jobs. The host additionally requires that no live execution and no wait condition exists (runtime idle), so
+ * running jobs and jobs that really wait for something ("wartet") are never parked. */
+const PARKABLE_TECHNICAL_STATES: ReadonlySet<string> = new Set(["blocked", "failed", "unknown", "open", "completed", "waiting"]);
 export function parkableJobIds(book: TaskBook, now: number, parkedMs: number): string[] {
   if (!Number.isSafeInteger(parkedMs) || parkedMs < 60000) throw Error("Explicit parked-job interval required");
   return book.tasks.filter(t => t.operatorStatus === "open" && t.backgroundJob === true && !t.scheduled &&
@@ -324,7 +325,9 @@ export function parkJobs(book: TaskBook, ids: ReadonlySet<string>, now: number, 
   for (const id of parkableJobIds(book, now, parkedMs)) {
     if (!ids.has(id)) continue;
     const task = book.tasks.find(t => t.id === id)!;
-    task.operatorStatus = "unresolved"; task.revision++;
+    // A job whose work is finished is simply done; everything else was never resolved. Both keep evidence and stay reopenable.
+    const finished = task.technical.state === "completed";
+    task.operatorStatus = finished ? "done" : "unresolved"; task.revision++;
     receipt(task, `parked:${task.generation}:${task.lastOperatorAt}`, "inactivity", "host-parked-job-policy", now, taskDigest([id, "parked", task.lastOperatorAt]),
       `Job ${task.technical.state} with no live execution and no operator activity for ${Math.round(parkedMs / 60000)} min; not completed, evidence preserved, /orders reopen restores it`);
     parked.push(id);

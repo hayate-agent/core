@@ -127,6 +127,12 @@ import { naturalBudgetReset } from "./natural-budget-reset.js";
 const BUSY_MODES: BusyMode[] = ["queue", "steer", "interrupt"];
 
 /** Command replies go through the durable outbox: delivery retries never re-run the command. */
+/** Command replies to the operator follow the conversation's notice language (explicit setting,
+ * the language the operator writes in, then the agent default). */
+function noticeLocale(ctx: CommandContext, input: Inbound): string {
+  return ctx.harness.conversationLocale(input.sessionKey, input.language);
+}
+
 function reply(ctx: CommandContext, input: Inbound, text: string): void {
   // The answer to an operator command: marked, so a surface can set it apart from the agent's own output.
   ctx.harness.post(input, text, { notice: true });
@@ -338,7 +344,7 @@ export const COMMANDS: Command[] = [
     help: "Stop this conversation's old work, children and local recurring sources; start fresh",
     run: async (_a, input, ctx) => {
       await ctx.harness.resetSession(input.sessionKey);
-      return message(resolveLanguage(ctx.language?.get(), { kind: "system" }), "conversation.reset");
+      return message(noticeLocale(ctx, input), "conversation.reset");
     },
   },
   {
@@ -373,7 +379,7 @@ export const COMMANDS: Command[] = [
       if (s.running) return "busy; try again when idle";
       // Keep this inside channel acceptance: shutdown can abort it and replay the command if needed.
       await (await ctx.harness.sessionFor(input.sessionKey)).compact(args.trim() || undefined);
-      return "🗜️ Context compressed.";
+      return message(noticeLocale(ctx, input), "context.compressed");
     },
   },
   {
@@ -381,7 +387,8 @@ export const COMMANDS: Command[] = [
     help: "Revoke this conversation's turn, queue, continuations and children; recurring sources stay enabled",
     run: async (_a, input, ctx) => {
       const dropped = await ctx.harness.stopConversation(input.sessionKey);
-      return `⏹️ Stopped${dropped ? `, ${dropped} queued dropped` : ""}. Recurring sources are unchanged: enabled loops, heartbeats, standing goals and cron schedules can create new work. External effects already performed are not rolled back.`;
+      const locale = noticeLocale(ctx, input);
+      return message(locale, "conversation.stopped", { dropped: dropped ? message(locale, "conversation.stoppedDropped", { count: dropped }) : "" });
     },
   },
   {
@@ -615,7 +622,7 @@ export const COMMANDS: Command[] = [
     admin: true,
     help: "Superadmin mode for 15 minutes in this conversation: /sudo <6-digit TOTP code> | off | status",
     run: async (args, input, ctx) => {
-      const locale = resolveLanguage(ctx.language?.get(), { kind: "conversation", sessionKey: input.sessionKey, language: input.language });
+      const locale = noticeLocale(ctx, input);
       const arg = args.trim(), actor = sudoActor(input);
       if (!ctx.sudo || !await ctx.sudo.configured()) return message(locale, "sudo.unconfigured");
       // Only authentic operator channel input can elevate; the model cannot author such input.

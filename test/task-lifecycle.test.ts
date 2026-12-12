@@ -468,7 +468,7 @@ test("the agent schedules a follow-up without model approval, and only the due t
   await taskLifecyclePlugin(h, async () => { assert.fail("Job creation must not call the lifecycle reviewer"); }).activate({ registerCommand() {}, registerTool(value: import("../src/plugins.js").PluginTool) { if (value.name === "plugin_background_job") tool = value; } } as any);
   assert.ok(tool);
   const args = { task: "Check the CI run", delayMs: 1_800_000, requestId: "ci" };
-  await assert.rejects(() => tool!.execute(args, { sessionKey: msg("").sessionKey }), /authenticated conversation/);
+  await assert.rejects(() => tool!.execute(args, { sessionKey: msg("").sessionKey }), /live authorized turn/);
   h.addChannel(new MemoryChannel()); h.onStateChange = async () => {}; t.after(() => h.stop(0));
   const key = msg("").sessionKey;
   const session = await h.sessionFor(key) as import("./fakes.js").FakeSession;
@@ -512,6 +512,100 @@ test("the agent schedules a follow-up without model approval, and only the due t
   await restored.tick(); await restored.drained();
   assert.deepEqual(seen, ["Behebe die CI-Regression #ci", "Check the CI run"]);
   assert.equal(store.tasks().length, 1);
+});
+
+test("a turn of an open order (cron occurrence or continuation) can defer a bounded follow-up job", async t => {
+  const { store } = await storeFixture(t);
+  let now = 10_000;
+  const seen: string[] = [];
+  let tool: import("../src/plugins.js").PluginTool | undefined;
+  const runtime = new FakeRuntime(text => { seen.push(text); return "OK"; });
+  const h = new Harness({ runtime, executionStore: store, now: () => now, taskLifecycle: { enabled: true, explicitChatJobs: true } });
+  await taskLifecyclePlugin(h, async () => true).activate({ registerCommand() {}, registerTool(value: import("../src/plugins.js").PluginTool) { if (value.name === "plugin_background_job") tool = value; } } as never);
+  h.addChannel(new MemoryChannel()); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const key = msg("").sessionKey;
+  const ref = await store.enrollTask(key, "order", "Ship the release and verify the rollout", "order", "operator");
+  await h.sessionFor(key);
+  h.restoreSessions([{ key, tasks: [{ id: "order", taskRef: ref, original: "Ship the release and verify the rollout", state: "active", depth: 1, recoveryEnrollment: "current" }] }]);
+  h.releaseRestored();
+  const live = (h as unknown as { sessions: Map<string, { current?: unknown }> }).sessions.get(key)!;
+  live.current = { id: "order:cont", sessionKey: key, source: "cron", text: "Continue the order", taskId: "order", taskRef: ref, continuationDepth: 1 };
+  assert.match(backgroundJobGuidance({ source: "cron", sessionKey: key, taskRef: ref }), /plugin_background_job/);
+  assert.equal(backgroundJobGuidance({ source: "cron", sessionKey: key }), "");
+  assert.equal(backgroundJobGuidance({ source: "cron", sessionKey: "dispatch:x", taskRef: ref }), "");
+  const first = JSON.parse(String(await tool!.execute({ task: "Verify the rollout", delayMs: 600_000, requestId: "verify" }, { sessionKey: key }))) as { id: string; startAt: number };
+  assert.equal(first.startAt, 610_000);
+  for (const n of [2, 3]) await tool!.execute({ task: `Follow-up ${n}`, delayMs: 600_000, requestId: `f${n}` }, { sessionKey: key });
+  await assert.rejects(() => tool!.execute({ task: "Follow-up 4", delayMs: 600_000, requestId: "f4" }, { sessionKey: key }), /follow-up limit/);
+  await assert.rejects(() => tool!.execute({ task: "Worker job", delayMs: 0, requestId: "w" }, { sessionKey: "dispatch:worker" }), /live authorized turn/);
+  live.current = undefined;
+  await h.drained();
+  await assert.rejects(() => tool!.execute({ task: "Idle", delayMs: 0, requestId: "idle" }, { sessionKey: key }), /live authorized turn/);
+  assert.equal(h.orderRuntime(first.id), "geplant");
+  now = 610_001;
+  await h.tick(); await h.drained();
+  assert.ok(seen.includes("Verify the rollout"), "the deferred follow-up runs when due");
+});
+
+test("a stopped or closed order cannot defer background jobs from its turns", async t => {
+  const { store } = await storeFixture(t);
+  let tool: import("../src/plugins.js").PluginTool | undefined;
+  const h = new Harness({ runtime: new FakeRuntime(), executionStore: store, taskLifecycle: { enabled: true, explicitChatJobs: true } });
+  await taskLifecyclePlugin(h, async () => true).activate({ registerCommand() {}, registerTool(value: import("../src/plugins.js").PluginTool) { if (value.name === "plugin_background_job") tool = value; } } as never);
+  h.addChannel(new MemoryChannel()); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const key = msg("").sessionKey;
+  const ref = await store.enrollTask(key, "order", "Closed order", "order", "operator");
+  await store.decideTask(ref, store.coreTask(ref.id)!.revision, "close-1", "close", "done");
+  const session = await h.sessionFor(key) as import("./fakes.js").FakeSession;
+  const { release, waitForStart } = holdNextPrompt(session);
+  try {
+    h.restoreSessions([{ key, tasks: [{ id: "order", taskRef: ref, original: "Closed order", state: "active", depth: 1, recoveryEnrollment: "current" }] }]);
+    (h as unknown as { sessions: Map<string, { current?: unknown }> }).sessions.get(key)!.current =
+      { id: "c", sessionKey: key, source: "cron", text: "x", taskId: "order", taskRef: ref, continuationDepth: 1 };
+    await assert.rejects(() => tool!.execute({ task: "Later", delayMs: 0, requestId: "later" }, { sessionKey: key }), /live authorized turn/);
+  } finally { release(); }
+  assert.equal(store.tasks().length, 1);
+  void waitForStart;
+});
+
+for (const end of ["closed", "stopped", "stopped while queued"] as const) test(`a follow-up job of an order that is ${end} before it is due never runs`, async t => {
+  const { store } = await storeFixture(t);
+  let tool: import("../src/plugins.js").PluginTool | undefined, now = 1_000_000;
+  const runtime = new FakeRuntime(text => `Reply: ${text}`);
+  const h = new Harness({ runtime, executionStore: store, now: () => now, taskLifecycle: { enabled: true, explicitChatJobs: true } });
+  await taskLifecyclePlugin(h, async () => true).activate({ registerCommand() {}, registerTool(value: import("../src/plugins.js").PluginTool) { if (value.name === "plugin_background_job") tool = value; } } as never);
+  h.addChannel(new MemoryChannel()); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const key = msg("").sessionKey;
+  const ref = await store.enrollTask(key, "order", "Open order", "order", "operator");
+  const session = await h.sessionFor(key) as import("./fakes.js").FakeSession;
+  const { release } = holdNextPrompt(session);
+  try {
+    h.restoreSessions([{ key, tasks: [{ id: "order", taskRef: ref, original: "Open order", state: "active", depth: 1, recoveryEnrollment: "current" }] }]);
+    (h as unknown as { sessions: Map<string, { current?: unknown }> }).sessions.get(key)!.current =
+      { id: "c", sessionKey: key, source: "cron", text: "x", taskId: "order", taskRef: ref, continuationDepth: 1 };
+    await tool!.execute({ task: "Check run 5 later", delayMs: 60_000, requestId: "later" }, { sessionKey: key });
+  } finally { release(); }
+  (h as unknown as { sessions: Map<string, { current?: unknown }> }).sessions.get(key)!.current = undefined;
+  const job = h.state(key).tasks!.find(task => task.backgroundParent === "order")!;
+  assert.ok(job, "the follow-up was scheduled");
+  if (end === "stopped while queued") {
+    // The job's start input is already queued (consumed timer, e.g. a restored inbox) behind a running
+    // turn; the order stops before the job's own turn begins.
+    const held = holdNextPrompt(session);
+    void h.submit({ ...msg("Another question"), id: "busy" }); await held.waitForStart();
+    const live = h.state(key), queued = live.tasks!.find(task => task.id === job.id)!;
+    queued.backgroundStartAt = undefined; queued.state = "active";
+    live.queue.push({ id: `${job.id}:start`, sessionKey: key, source: "channel", explicitBackgroundJob: true, taskId: job.id,
+      taskRef: queued.taskRef, completionAnchor: queued.anchor, replyTo: queued.anchor?.replyTo, text: queued.original });
+    live.tasks!.find(task => task.id === "order")!.state = "stopped";
+    held.release(); await h.drained();
+  } else {
+    if (end === "closed") await store.decideTask(ref, store.coreTask(ref.id)!.revision, "close-1", "close", "done");
+    else h.state(key).tasks!.find(task => task.id === "order")!.state = "stopped";
+    now += 120_000; await h.tick(); await h.drained();
+  }
+  assert.equal([...runtime.sessions.values()].some(item => item.prompts.some(prompt => prompt.includes("Check run 5 later"))), false, "the revoked follow-up did not run");
+  assert.equal(h.state(key).tasks!.find(task => task.id === job.id)?.state, "stopped");
 });
 
 test("explicit jobs: ordinary turns and steering retain chat but create no managed order", async t => {

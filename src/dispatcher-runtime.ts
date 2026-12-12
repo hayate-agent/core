@@ -16,6 +16,12 @@ import type { DispatchPlanView, ActivitySnapshot } from "./activity.js";
 
 /** Dispatcher sub-task of a worker turn, from the host-assigned turn id only: `…:step:<id>:<role>` (also `:c<n>` validator
  * correction rounds) or a parallel member `…:swarm:m<n>:run`. The plan adds the step's own task text and position. */
+/** Display copy of `plan` with the step of a finished worker turn marked done (completed) or gap (failed/cancelled). */
+export function settleStep(plan: DispatchPlanView, step: NonNullable<ActivitySnapshot["dispatchStep"]>, phase: string): DispatchPlanView {
+  const parallel = plan.mode === "parallel";
+  if (parallel !== (step.parallel === true)) return plan;
+  return { ...plan, steps: plan.steps.map(item => item.id === step.id ? { ...item, state: phase === "completed" ? "done" as const : "gap" as const } : item) };
+}
 export function dispatchStepOf(id: string | undefined, plan?: DispatchPlanView): ActivitySnapshot["dispatchStep"] {
   const step = /^dispatch:.{1,400}:step:(\d{1,6}):(simple|medium|high)(?::c\d{1,4})?$/.exec(id ?? "");
   if (step) {
@@ -452,8 +458,11 @@ export class DispatcherRuntime {
       const owner = this.taskForSession(sessionKey);
       const plan = owner?.id === route.parent ? this.planView(owner) : undefined;
       const step = dispatchStepOf(input.id, plan);
+      // The checkpoint lags the worker's own end: the step this terminal event belongs to is shown settled right away,
+      // so the last event of a dispatch never leaves its plan "running".
+      const shown = plan && step && terminal ? settleStep(plan, step, event.snapshot.phase) : plan;
       const routed = { ...event, snapshot: { ...event.snapshot, outputTags: structuredClone(route.outputTags), parent: route.parent,
-        ...(step ? { dispatchStep: step } : {}), ...(plan ? { dispatchPlan: structuredClone(plan) } : {}) } };
+        ...(step ? { dispatchStep: step } : {}), ...(shown ? { dispatchPlan: structuredClone(shown) } : {}) } };
       try {
         this.harness.channels.get(route.to.channel)?.taskActivity?.(route.to, routed, route.input);
       } catch { /* Best effort; telemetry cannot affect worker settlement. */ }
