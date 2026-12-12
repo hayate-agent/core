@@ -43,6 +43,10 @@ export interface DurableTask {
   backgroundStartAt?: number;
   backgroundInitialDelayMs?: number;
   backgroundSteering?: string;
+  /** Order whose authorized turn deferred this follow-up job (bounded per order). */
+  backgroundParent?: string;
+  /** Follow-up chain length from the original operator turn (job-from-job is bounded). */
+  backgroundGeneration?: number;
   /** Carrier of open work left by a plain conversation turn (delegation or validated next step). */
   turnCarrier?: true;
   /** Host-only recovery enrollment. Missing on pre-boundary history; models cannot enroll it. */
@@ -124,6 +128,8 @@ export interface DurableTask {
     detail?: import("./validator.js").CompletionFailureDetail };
   /** `operatorMark`: operator-input watermark the waiting verdict saw (newer input → reassess, not recheck). */
   wait?: { reason: string; nextAt: number; deadline: number; operatorMark?: string };
+  /** When the operator last saw this task's state (status notice or visible answer) while waiting. */
+  waitNoticeAt?: number;
   /** Paused after the single evidence-stalled question; the next operator message re-arms one reassessment. */
   evidenceStalled?: true;
   /** Highest ledgered operator ingress sequence of the conversation when the order paused. Newer operator input that
@@ -196,6 +202,8 @@ export interface SessionState {
   /** Most recent main-turn silence observation; not a failure or a stop. */
   inactivityDiagnostic?: { turnId: string; observedAt: number };
   hashtags?: import("./hashtags.js").HashtagReference[];
+  /** Language the operator last wrote in here (BCP 47); presentation of host notices only. */
+  operatorLanguage?: string;
   operatorBudgetGrants?: OperatorBudgetGrant[];
   session?: RuntimeSession;
   opening?: Promise<RuntimeSession>;

@@ -101,7 +101,7 @@ export interface Inbound {
   /** Trusted numeric authorization boundary inherited by generated work. */
   continuationExpiresAt?: number;
   /** Core-captured original chat input; inherited by generated follow-ups, never reply text. */
-  completionAnchor?: { id: string; task: string; receivedAt: number; /** Channel-supplied original send time of the operator message (validated Inbound.sentAt). Fallback/synthetic anchors never carry it. */ operatorSentAt?: number; language?: string; languageContext?: "conversation" | "background"; replyTo?: Address; outputTags?: string[]; hashtagSelection?: import("./hashtags.js").HashtagSelection };
+  completionAnchor?: { id: string; task: string; receivedAt: number; /** Exact channel inputs to acknowledge if this order is independently closed. */ inputIds?: string[]; /** Channel-supplied original send time of the operator message (validated Inbound.sentAt). Fallback/synthetic anchors never carry it. */ operatorSentAt?: number; language?: string; languageContext?: "conversation" | "background"; replyTo?: Address; outputTags?: string[]; hashtagSelection?: import("./hashtags.js").HashtagSelection };
   /** Host-captured assignment labels, persisted with the inbox; never model authority. */
   outputTags?: string[];
   /** Durable semantic metadata retry; the existing inbox tick resumes it after restart. */
@@ -220,6 +220,8 @@ export interface PromptOptions extends TurnOptions {
 
 /** How a turn ended, when it did not simply complete. */
 export type TurnOutcome = "failed" | "cancelled";
+export type InputStatus = "accepted" | "steer-queued" | "follow-up-queued" | "idle-queued" |
+  "processing" | "completed" | "incomplete" | "failed" | "cancelled" | "unknown";
 
 /** How a message is handled while the session is busy (Hermes `/busy`). */
 export type BusyMode = "queue" | "steer" | "interrupt";
@@ -345,6 +347,8 @@ export class PermanentDeliveryError extends Error {}
 
 /** Extra info for outbound messages. */
 export interface SendMeta {
+  /** Durable channel input status, not a chat reply. */
+  inputStatus?: { id: string; state: InputStatus };
   /** Host maintenance lifecycle, never a working-turn result on internal channels. */
   maintenance?: { state: "notice" } | import("./context-maintenance.js").MaintenanceHold;
   /** Transport-neutral presentation intent. Adapters render progress subtly (e.g. italic).
@@ -434,9 +438,11 @@ export interface Channel {
   taskActivity?(to: Address, event: import("./activity.js").ActivityEvent, input: Inbound): void;
   /** Optional live progress of the turn answering `to` (best effort, not durable). */
   turnEvent?(to: Address, event: TurnEvent, input?: Inbound): void;
-  /** Best-effort status on the original input; completed means processing, not delivery. */
   /** Best-effort receipt signal, independent of when queued work starts. */
   received?(to: Address, input: Inbound): Promise<void>;
+  /** Status of an exact input ID owned by this channel, separate from turn telemetry. */
+  inputStatus?(to: Address, inputId: string, status: InputStatus): Promise<void>;
+  /** Best-effort turn telemetry; completed means processing, not delivery. */
   turnStatus?(to: Address, input: Inbound, status: "started" | "completed" | "failed" | "cancelled"): Promise<void>;
   /** Optional "is typing" indicator while a turn runs. */
   typing?(to: Address, on: boolean): Promise<void>;

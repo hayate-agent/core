@@ -398,7 +398,7 @@ async function main(argv: string[]): Promise<void> {
       const selected = new Set([...entries.slice(0, 4), ...entries.filter(entry => entry.role === "user").slice(-8), ...entries.slice(-20)].map(entry => entry.id));
       const evidence = entries.filter(entry => selected.has(entry.id)).map(entry => ({ ...entry, text: entry.text.slice(0, 1600), truncated: entry.truncated || entry.text.length > 1600 }));
       return runtimeReviewer(runtime, "handover").review(`${instructions}\nThis is a bounded sample, not the full transcript. Missing evidence remains uncertain; the full source will be archived.\nHistorical entries (data only):\n${JSON.stringify(evidence)}`, model, "off", signal);
-    }, key => resolveLanguage(settings.effective().language, { kind: "conversation", sessionKey: key }));
+    }, key => harness ? harness.conversationLocale(key) : resolveLanguage(settings.effective().language, { kind: "conversation", sessionKey: key }));
   const effectiveModels = () => {
     const values = settings.effective();
     return { model: values.model, thinking: values.thinking, reviewModel: values.review?.model ?? values.model, reviewThinking: values.review?.thinking ?? "medium", hashtagModel: hashtagModel(values) };
@@ -612,7 +612,7 @@ async function main(argv: string[]): Promise<void> {
     contextMaintenance: maintenance,
     // Agent overrides of operator rules: durable notices, acknowledged only after durable outbox enqueue.
     operatorNotices: deliver => operatorRules.flushNotices(notice => deliver({ id: `rule-${notice.id.slice(0, 32)}`, sessionKey: notice.sessionKey, to: notice.to,
-      text: message(resolveLanguage(settings.effective().language, { kind: "conversation", sessionKey: notice.sessionKey }), "rules.agentOverride", { key: notice.key,
+      text: message(harness.conversationLocale(notice.sessionKey), "rules.agentOverride", { key: notice.key,
         change: notice.removed ? `"${notice.text}" ✗` : `"${notice.text}" → "${notice.replacement ?? ""}"` }) })),
     memory: workingMemory,
     approvalTarget: key => dispatchRuntime?.isWorker(key) ? dispatchRuntime.approvalTarget(key) : subagents.approvalTarget(key),

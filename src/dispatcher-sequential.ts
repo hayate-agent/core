@@ -211,7 +211,7 @@ export function dispatchPlanView(task: Readonly<Pick<Execution, "checkpoint" | "
       state: result?.verdict === "completed" ? "done" as const : result?.verdict === "gap" ? "gap" as const : swarm.started?.includes(member.id) ? "running" as const : "pending" as const };
   }) };
   const done = state.planHistory?.completed ?? 0;
-  return { title, mode: "sequential", steps: state.plan.slice(0, MAX_STEPS + 8).map((step, i) => ({
+  return { title, mode: "sequential", ...(done > 0 ? { completedEarlier: done } : {}), steps: state.plan.slice(0, MAX_STEPS + 8).map((step, i) => ({
     id: state.stepIds?.[i] ?? i, index: done + i, role: state.escalation?.index === i ? state.escalation.to : step.role, title: text(step.task, 300),
     state: i < state.outcomes.length ? "done" as const : i === state.outcomes.length ? "running" as const : "pending" as const })) };
 }

@@ -992,7 +992,8 @@ export class ExecutionStore {
   }
   private stoppedSettlement(settlement: TurnSettlement): TurnSettlement {
     return { ...settlement, cronCheckpoint: undefined, scheduledSilence: undefined, continuation: undefined, outbox: settlement.outbox.map(entry => ({
-      ...entry, text: "⏹️ Abgebrochen. Bereits ausgeführte Seiteneffekte prüfen.", outcome: "cancelled",
+      ...entry, ...(entry.inputStatus ? { inputStatus: { ...entry.inputStatus, state: "cancelled" } }
+        : { text: "⏹️ Abgebrochen. Bereits ausgeführte Seiteneffekte prüfen.", outcome: "cancelled" }),
     })) };
   }
   stopTurn(id: string, sessionKey: string): Promise<void> {

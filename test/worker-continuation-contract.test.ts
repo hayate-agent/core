@@ -25,6 +25,8 @@ test("child contract: workers lose parent-owned orchestration tools, main keeps 
     assert.ok(childDeniedTools(key).includes("plugin_loop"));
     assert.ok(childDeniedTools(key).includes("plugin_subagent"));
     assert.ok(childDeniedTools(key).includes("plugin_dispatch"));
+    // Same dispatcher behind a different tool name: no delegation bypass for any child.
+    assert.ok(childDeniedTools(key).includes("plugin_worker_tasks"));
   }
   assert.ok(childDeniedTools("dispatch:a:b").includes("plugin_dispatch"));
   assert.ok(childDeniedTools("dispatch:a:b").includes("plugin_worker_tasks"));

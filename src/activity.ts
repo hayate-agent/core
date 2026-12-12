@@ -7,6 +7,8 @@ import { executionMetadata, type ExecutionMetadata } from "./builtin-plugins/exe
 export interface DispatchPlanView {
   title: string;
   mode: "sequential" | "parallel";
+  /** Steps completed earlier and archived in the immutable plan history (not listed in `steps`). */
+  completedEarlier?: number;
   steps: Array<{ id: number; index: number; role: "simple" | "medium" | "high"; title: string; state: "done" | "running" | "pending" | "gap" }>;
 }
 /** Host evidence only. No model text, arguments, results or authorization are accepted. */

@@ -58,6 +58,40 @@ test("earlier chat is found by text, by id, all branches, thinking, custom messa
   assert.equal((await q({ op: "sessions", sessionId: uuid(1) })).rows.length, 1);
 });
 
+test("operator catalog can find old tasks beyond the snapshot directory window without widening ownership", async t => {
+  const { home, key, dir } = await setup(t, "plugin:workspaces:current");
+  const identity = { agent: "fixture", operator: "operator" };
+  const root = path.join(home, "sessions");
+  const current = new LocalSessionHistory(home, undefined, identity);
+  async function mark(directory: string, owner = identity) {
+    const folder = path.join(root, directory);
+    await mkdir(folder, { recursive: true });
+    await writeFile(path.join(folder, ".hayate-history-operator.json"), line({ version: 1, ...owner, directory }));
+  }
+  await mark(dir);
+  await mark("a-old-task");
+  await mark("a-other-operator", { ...identity, operator: "other" });
+  await writeFile(path.join(root, "a-old-task", "a.jsonl"), header(5) + msg("u", null, "user", "OLD_TASK_REFERENCE"));
+  await writeFile(path.join(root, "a-other-operator", "a.jsonl"), header(6) + msg("u", null, "user", "OLD_TASK_REFERENCE"));
+  for (let i = 0; i < 1000; i += 25)
+    await Promise.all(Array.from({ length: 25 }, (_, offset) => mark(`z-filler-${i + offset}`)));
+  const catalog = await current.catalog(key);
+  assert.equal(catalog.scope, "agent-operator");
+  assert.ok(catalog.allowed.includes(dir));
+  assert.ok(catalog.files.some(file => file.dir === "a-old-task"));
+  assert.ok(!catalog.allowed.includes("a-other-operator"));
+  assert.deepEqual(catalog.reasons, ["other_operator_excluded"]);
+  const host = new PluginHost();
+  await host.load([], { home, agent: "fixture", cwd: home }, [], [], [await sessionQueryHost(current)]);
+  t.after(() => host.stop());
+  const query = host.tools.get("plugin_session_query")!;
+  const result = JSON.parse(await query.execute({ op: "search", search: "OLD_TASK_REFERENCE" }, { sessionKey: key }));
+  assert.equal(result.coverage.complete, true);
+  assert.equal(result.rows.length, 1);
+  const read = JSON.parse(await query.execute({ op: "read", sessionId: result.rows[0].session_id }, { sessionKey: key }));
+  assert.ok(read.rows.some((row: { text: string }) => row.text === "OLD_TASK_REFERENCE"));
+});
+
 test("parallel calls are queued, never rejected as busy", async t => {
   const { home, dir, call } = await setup(t);
   await writeFile(path.join(home, "sessions", dir, "a.jsonl"), header(1) + msg("u", null, "user", "VAL-S-APP-001 MessageProxy"));
