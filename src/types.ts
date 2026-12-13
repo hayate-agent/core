@@ -380,6 +380,8 @@ export interface SendMeta {
   notice?: true;
   /** Stable delivery id: retries of the same reply reuse it (channels derive idempotency keys). */
   deliveryId?: string;
+  /** Only stamped by the host for delivered job-worker questions. */
+  jobQuestion?: { jobId: string; questionId: string };
   /** Durable normal turn answer, not a lifecycle or tool message. Only Core sets this. */
   finalReply?: true;
   /** The turn behind this reply failed or was cancelled (text is the error/partial output). */

@@ -486,7 +486,10 @@ test("the agent schedules a follow-up without model approval, and only the due t
     id = job.id;
     assert.equal(job.startAt, 1_810_000);
     assert.equal(await tool.execute(args, { sessionKey: key }), receipt);
-    assert.equal(store.tasks().length, 1);
+    assert.equal(store.tasks().length, 2, 'one hidden parent carrier and one derived job');
+    const child = store.coreTask(id)!;
+    assert.equal(child.sources[0].kind,'derived');
+    assert.equal(store.coreTask(child.derivedFrom!.id)?.original, 'Behebe die CI-Regression #ci');
     assert.equal(h.orderRuntime(id), "geplant");
   } finally { release(); }
   await h.drained();
@@ -511,7 +514,61 @@ test("the agent schedules a follow-up without model approval, and only the due t
   await restored.tick(); await restored.drained();
   await restored.tick(); await restored.drained();
   assert.deepEqual(seen, ["Behebe die CI-Regression #ci", "Check the CI run"]);
-  assert.equal(store.tasks().length, 1);
+  assert.equal(store.tasks().length, 2);
+});
+
+test('active derived turn and its dispatcher worker lose tool authority when the parent closes', async t => {
+  const {store}=await storeFixture(t), key=msg('').sessionKey;
+  const parent=await store.enrollTask(key,'order','approved inspection','op','operator');
+  const child=await store.enrollTask(key,'job','poll','derived','derived',undefined,true,parent);
+  const h=new Harness({runtime:new FakeRuntime(),executionStore:store,taskLifecycle:{enabled:true,explicitChatJobs:true}});
+  h.addChannel(new MemoryChannel());h.onStateChange=async()=>{};t.after(()=>h.stop(0));
+  h.restoreSessions([{key,tasks:[{id:'order',taskRef:parent,original:'approved inspection',state:'active',depth:0,recoveryEnrollment:'current'},
+    {id:'job',taskRef:child,backgroundParent:'order',backgroundParentRef:parent,original:'poll',state:'active',depth:0,recoveryEnrollment:'current'}]}]);
+  const input={...msg('poll'),taskId:'job',taskRef:child};
+  h.state(key).current=input;
+  const worker=await store.submit(key,'worker','poll','direct',1,{taskId:'job',taskRef:child,original:'poll',depth:0});
+  const workerKey=`dispatch:${worker.id}:${(await store.claim(worker.id)).token}`;
+  const {Subagents}=await import('../src/subagents.js');
+  const children=new Subagents(h,async()=>{});
+  children.restore([{id:'probe',sessionKey:'subagent:probe',parent:key,parentTaskId:'job',taskRef:child,dependency:worker.dependency,state:'running',expiresAt:Date.now()+60000,handover:'poll'}] as never);
+  children.beforeTurn('subagent:probe');
+  children.restore([{...children.snapshot()[0],id:'legacy',sessionKey:'subagent:legacy',dependency:undefined}]);
+  assert.throws(()=>children.beforeTurn('subagent:legacy'),/Missing derived subagent ancestry/);
+  h.guardTaskAuthority(input);h.guardDerivedTool(key);h.guardDerivedTool(workerKey);
+  await store.decideTask(parent,store.coreTask(parent.id)!.revision,'stop','close','done');
+  assert.throws(()=>h.guardTaskAuthority(input),/parent authority revoked/);
+  assert.throws(()=>h.guardDerivedTool(key),/parent authority revoked/);
+  assert.throws(()=>h.guardDerivedTool(workerKey),/parent authority revoked/);
+  assert.throws(()=>children.beforeTurn('subagent:probe'),/parent authority revoked/);
+  h.state(key).current=undefined;
+});
+
+test('approved maintenance returns from a read-only poll after restart without replay', async t => {
+  const { store, file } = await storeFixture(t);
+  const key = msg('').sessionKey, original = 'Patch test hosts A and B, then restart both? JA!', probe = 'Poll only. No restarts here.';
+  let now = 10000, checks = 0, parentChecks = 0, restarts = 0;
+  const initial = new FakeRuntime(() => 'Poll scheduled.');
+  const h = new Harness({runtime:initial, executionStore:store, now:()=>now,taskLifecycle:{enabled:true,explicitChatJobs:true},completionCheck:async()=>({state:'completed'})});
+  h.addChannel(new MemoryChannel()); h.onStateChange=async()=>{}; t.after(()=>h.stop(0));
+  const held=holdNextPrompt(await h.sessionFor(key) as import('./fakes.js').FakeSession);
+  await h.accept({...msg(original,'owner'),id:'approved',operatorSurface:true});await held.waitForStart();
+  try { await h.scheduleConversationJob(key,probe,1000,'monitor'); } finally { held.release(); }
+  await h.drained();
+  const snapshot=structuredClone(h.snapshotSessions());
+  const ledger = new ExecutionStore(file,{now:()=>now}); await ledger.load();
+  const child=ledger.tasks().find(row=>row.original===probe)!;
+  assert.equal(child.sources[0].kind,'derived'); assert.equal(ledger.coreTask(child.derivedFrom!.id)?.operatorStatus,'open');
+  const runtime=new FakeRuntime(text=>{ if(text===probe){checks++;return 'Both patches installed; no reboot performed.';} restarts++;return 'Both test hosts verified.'; });
+  const next=new Harness({runtime,executionStore:ledger,now:()=>now,taskLifecycle:{enabled:true,explicitChatJobs:true},completionCheck:async(input,report)=>{
+    if(input.text===original && report.includes('childReportsNotAuthority')) { parentChecks++; assert.match(report,/JA!/);assert.match(report,/Both patches installed/);return {state:'continue',next:'Verify both states and finish the authorized test reboots once.'}; }
+    return {state:'completed'};
+  }});
+  next.addChannel(new MemoryChannel());next.onStateChange=async()=>{};t.after(()=>next.stop(0));
+  next.restoreSessions(snapshot);await next.recoverTasks();next.releaseRestored();
+  for(let i=0;i<6;i++){now+=2000;await next.tick();await next.drained();}
+  assert.equal(checks,1);assert.equal(parentChecks,1,JSON.stringify(next.state(key).tasks?.map(t=>[t.state,t.awaitingFollowUp,t.followUpEvidence,t.recoveryRetry,t.closureOnly,t.recoveryAttentionId,t.supervisorDecision])));assert.equal(restarts,1);
+  assert.equal(ledger.coreTask(child.derivedFrom!.id)?.operatorStatus,'done');
 });
 
 test("a turn of an open order (cron occurrence or continuation) can defer a bounded follow-up job", async t => {

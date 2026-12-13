@@ -196,7 +196,10 @@ export interface OrderView {
   unresolvedActions?: Array<{ turnId: string; id: string; name: string; state: "pending" | "unknown" }>;
   steps: Array<{ id: string; title: string; status: "open" | "running" | "waiting" | "done" | "omitted" }>;
 }
-export interface HostOrders { list(sessionKey: string): OrderView[]; backgroundJobs?: true }
+export interface HostOrders { list(sessionKey: string): OrderView[]; backgroundJobs?: true;
+  /** Includes delegated chat turns intentionally absent from the job list. */
+  workerQuestions?(sessionKey: string): Array<{ jobId: string; questionId: string }>;
+}
 /** The scheduled jobs (cron) that wake the agent up, as seen from ONE conversation: its own jobs and the agent-wide ones. Read-only; pausing,
  * resuming and running stay with the operator command (`/cron`). */
 export interface HostCron { list(sessionKey: string): import("./scheduler.js").CronView[] }

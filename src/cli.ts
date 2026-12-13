@@ -132,6 +132,7 @@ import { SettingsService, runtimeSettingsDefaults, type SettingPath } from "./se
 import { handoverWorktreeReview } from "./review-worktree.js";
 import { ReviewWorkers } from "./review-execution.js";
 import { ReviewSubagents } from "./review-subagents.js";
+import { routeInspection } from './inspection-routing.js';
 import { capabilityContext } from "./capability-context.js";
 import { message, resolveLanguage } from "./language.js";
 import { languageService } from "./language-service.js";
@@ -540,6 +541,8 @@ async function main(argv: string[]): Promise<void> {
     // Swarm write confinement is re-checked after every awaited guard and approval.
     finalToolGuard: (key, tool, input) => {
       dispatchRuntime?.guardSwarmScope(key, tool, input);
+      if (subagents.isChild(key)) subagents.beforeTurn(key);
+      else harness.guardDerivedTool(key);
       guardExternalMcpTool(plugins.services, contextParent, key, tool);
     },
     personaSections: async (cwd = config.cwd, worker = false) => {
@@ -596,6 +599,14 @@ async function main(argv: string[]): Promise<void> {
   };
   const hashtag = createHashtagStartup(runtime, settings, plugins);
   harness = new Harness({
+    routeInspection: async (input, signal) => {
+      if (!dispatcher || dispatchPolicy.strategy !== 'sequential' || dispatchPolicy.swarm?.approval !== 'dispatcher' || !dispatchPolicy.swarm.enabled || approvals.mode === 'manual' || !isOperatorInput(input, admins)) return;
+      return routeInspection(input, signal, harness, dispatcher, runtime, settings.effective().modelRoles, async requestId => {
+        const args = { action:'submit', requestId, task:input.text };
+        await harness.guardWaitTool(input.sessionKey, 'plugin_dispatch', args);
+        await plugins.policies.beforeTool(cwdFor(input.sessionKey), 'plugin_dispatch', args);
+      });
+    },
     attachmentRoot: path.join(config.home, "attachments"),
     updateBlockers: () => [...updateOwnerBlockers(), ...(dispatcher?.updateBlockers() ?? [])],
     maintenance: {
@@ -937,8 +948,13 @@ async function main(argv: string[]): Promise<void> {
     version: 1,
     get: () => { const { seconds, source } = updateIdleWait.get(); return { updateIdleWaitSeconds: seconds, source, min: 0, max: IDLE_RESTART_MAX_WAIT_LIMIT_SECONDS, restartPending: updateIdleWait.pending() }; },
     setUpdateIdleWaitSeconds: value => updateIdleWait.set(value),
-  }, orders: orderViews(executions, id => harness.orderRuntime(id), id => harness.orderUnresolvedActions(id), config.taskLifecycle?.explicitChatJobs,
-    (key, id, generation) => harness.backgroundJobQuestions(key, id, generation).map(e => ({ id: e.question!.id, text: e.question!.text }))), cron: { list: key => scheduler.view(key) }, slashCommands: (channel, sender, key) => harness.channelSlashCommands(channel, sender, key), models: { list: async () => (await runtime.modelChoices?.()) ?? [], selection: () => operatorSelection.get(), defaults: async (cwd) => runtime.newChatDefaults?.(cwd) ?? effectiveModels() }, config: hostConfig(configOverlays) }, [...builtinCommandNames, "sessions", "resume", ...skills.map((s) => s.name)], ["console", "api", "dispatch", ...Object.keys(bundledGatewayModules()), ...harness.channels.keys()], [agentLifecycle.plugin(), ...(config.typeSafeDecisions ? [typeSafeDecisionPlugin, createTypeSafeAPIPlugin(config.typeSafeDecisions)] : []), languageService(() => settings.effective().language ?? {}), configOverlayPlugin(configOverlays), hashtag.plugin, cronCheckpointPlugin(harness), operatorRulesPlugin(harness, operatorRules, key => {
+  }, orders: { ...orderViews(executions, id => harness.orderRuntime(id), id => harness.orderUnresolvedActions(id), config.taskLifecycle?.explicitChatJobs,
+    (key, id, generation) => harness.backgroundJobQuestions(key, id, generation).map(e => ({ id: e.question!.id, text: e.question!.text }))),
+    workerQuestions: key => executions.list(key).flatMap(e => {
+      const ref = e.dependency?.taskRef;
+      return ref && e.question?.worker && e.status === 'paused' && e.question.answer === undefined && !e.parentStopped && !e.ownershipHold && executions.taskIsOpen(ref)
+        ? [{ jobId: ref.id, questionId: e.question.id }] : [];
+    }) }, cron: { list: key => scheduler.view(key) }, slashCommands: (channel, sender, key) => harness.channelSlashCommands(channel, sender, key), models: { list: async () => (await runtime.modelChoices?.()) ?? [], selection: () => operatorSelection.get(), defaults: async (cwd) => runtime.newChatDefaults?.(cwd) ?? effectiveModels() }, config: hostConfig(configOverlays) }, [...builtinCommandNames, "sessions", "resume", ...skills.map((s) => s.name)], ["console", "api", "dispatch", ...Object.keys(bundledGatewayModules()), ...harness.channels.keys()], [agentLifecycle.plugin(), ...(config.typeSafeDecisions ? [typeSafeDecisionPlugin, createTypeSafeAPIPlugin(config.typeSafeDecisions)] : []), languageService(() => settings.effective().language ?? {}), configOverlayPlugin(configOverlays), hashtag.plugin, cronCheckpointPlugin(harness), operatorRulesPlugin(harness, operatorRules, key => {
     const input = harness.sessions.get(key)?.current;
     return !!input && (input.source === "api" && input.operatorIngress === true || input.source === "channel" &&
       isOperatorInput(input, admins));
@@ -956,7 +972,17 @@ async function main(argv: string[]): Promise<void> {
     const input = harness.sessions.get(key)?.current;
     return !!input && (input.source === "api" || input.source === "channel" &&
       isOperatorInput(input, admins));
-  }, taskEvidenceCloseAuthorizer((prompt, check) => supervisorReviewer().review(prompt, undefined, "off", check))), taskPriorityPlugin(harness, async (key, taskId, priority, signal) => {
+  }, taskEvidenceCloseAuthorizer((prompt, check) => supervisorReviewer().review(prompt, undefined, "off", check)), async (key, requestId, task, signal) => {
+    const current = harness.sessions.get(key)?.current;
+    if (!current || !isOperatorInput(current, admins) || !dispatcher?.ready || approvals.mode === 'manual') throw Error('Dispatcher unavailable for this turn');
+    const args = { action: 'submit', requestId, task };
+    await harness.guardWaitTool(key, 'plugin_dispatch', args);
+    await plugins.policies.beforeTool(cwdFor(key), 'plugin_dispatch', args);
+    signal?.throwIfAborted();
+    if (harness.sessions.get(key)?.current !== current) throw Error('Operator turn changed');
+    harness.guardTaskAuthority(current);
+    return dispatcher.submitCurrent(key, requestId, task);
+  }), taskPriorityPlugin(harness, async (key, taskId, priority, signal) => {
     const session = harness.sessions.get(key), input = session?.current;
     const task = (session?.tasks ?? (session?.task ? [session.task] : [])).find(task => task.id === taskId);
     if (!task || input?.source !== "channel" || !isOperatorInput(input, admins)) return false;
@@ -1027,7 +1053,8 @@ async function main(argv: string[]): Promise<void> {
           if (!ref || question.eventId !== event.id || question.answer !== undefined || task.status !== "paused" ||
               task.parentStopped || task.ownershipHold || !executions.executionTaskAllowed(task) ||
               (task.dependency?.expiresAt !== undefined && task.dependency.expiresAt <= Date.now()) || !target) return;
-          await harness.deliver(target, dispatchRuntime!.eventText(event), { deliveryId: `dispatch-event:${event.id}` });
+          await harness.deliver(target, dispatchRuntime!.eventText(event), { deliveryId: `dispatch-event:${event.id}`,
+            jobQuestion: { jobId: ref.id, questionId: question.id } });
           return;
         }
         // A swarm proposal is an operator decision, not Main input: show it to the operator.

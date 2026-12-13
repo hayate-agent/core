@@ -76,6 +76,11 @@ export class DispatcherRuntime {
     const cached = this.plans.get(task.id);
     if (cached && cached.checkpoint === task.checkpoint) return cached.view;
     const view = dispatchPlanView(task);
+    if (view && task.graph) {
+      const g = task.graph;
+      const position = g.index === g.size ? 'join' : `${g.index + 1}/${g.size}`;
+      view.title = `Graph ${g.group.slice(0,8)} · ${position} · ${g.after.length ? 'after ' + g.after.map(id => id.slice(0,8)).join(', ') : 'independent'} · ${view.steps[0]?.title ?? view.title}`.slice(0,160);
+    }
     this.plans.delete(task.id); this.plans.set(task.id, { checkpoint: task.checkpoint, view });
     while (this.plans.size > 64) this.plans.delete(this.plans.keys().next().value!);
     return view;
@@ -148,6 +153,11 @@ export class DispatcherRuntime {
    * this is not a sandbox against concurrent processes that already hold shell authority
    * in the same workspace. */
   guardSwarmScope(key: string, tool: string, input?: unknown): void {
+    if (this.isWorker(key)) {
+      const task = this.taskForSession(key);
+      if (task?.graph && task.decisions?.some(d => d.state === 'pending'))
+        throw new ToolGuardError('ownership_lost', 'New graph decision pending: stop tool use and reconcile this step at the next decision boundary');
+    }
     const member = /:swarm:(m\d{1,2})$/.exec(key)?.[1];
     if (member && this.isWorker(key)) {
       // Authority may have been revoked, held or expired while an awaited guard or

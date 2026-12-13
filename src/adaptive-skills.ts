@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, open, readFile, readdir, realpath, rename, rmdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { writeFileDurable } from "./durable.js";
+import { procedurePriority } from './operational-continuity.js';
 import type { SkillCatalog } from "./skill-catalog.js";
 import type { PluginModule } from "./plugins.js";
 
@@ -23,6 +24,7 @@ export class SkillRun {
   readonly receipts = new Map<string, Receipt>();
   readonly oversized = new Set<string>();
   readonly diagnostics: string[] = [];
+  correction = false;
   writes = 0;
   loads = 0;
   bytes = 0;
@@ -33,7 +35,11 @@ export class AdaptiveSkills {
   private readonly runs = new Map<string, SkillRun>();
   /** `owner` maps delegated worker keys to their owning conversation so learned recipes outlive the worker. */
   constructor(private readonly home: string, private readonly cwd: string, private readonly catalog: SkillCatalog, private readonly owner: (key: string) => string = key => key) {}
-  begin(key: string): void { this.runs.set(key, new SkillRun()); }
+  begin(key: string, operatorText = ''): void {
+    const run = new SkillRun();
+    run.correction = /\b(?:bereits erklärt|schon (?:gesagt|erklärt)|zum wiederholten mal|merke dir|künftig|ab jetzt|stattdessen|already told you|remember this|from now on)\b/iu.test(operatorText.slice(0, 4096));
+    this.runs.set(key, run);
+  }
   end(key: string): void { this.runs.delete(key); }
   private run(key: string): SkillRun {
     const run = this.runs.get(key);
@@ -116,7 +122,8 @@ export class AdaptiveSkills {
     const lines = [...run.diagnostics];
     // Learning prompt: receipts alone never led to a save (no caller ever reached plugin_skill_learn).
     // After substantial verified native work and before any save, project one bounded reminder.
-    if (run.writes === 0 && run.receipts.size >= LEARN_PROMPT_RECEIPTS) lines.push(LEARN_PROMPT);
+    if (run.writes === 0 && run.correction && run.receipts.size) lines.push('Operator correction: if the work verified a reusable procedure, use plugin_skill_search now, update its existing revision via plugin_skill_learn or create once with specific [triggers:term,term]. Save no secrets, one-off approvals or unverified claims. A durable operator preference belongs in operator rules, not a duplicate recipe.');
+    else if (run.writes === 0 && run.receipts.size >= LEARN_PROMPT_RECEIPTS) lines.push(LEARN_PROMPT);
     return lines.join("\n");
   }
   /** Resolve only known catalog paths; do not infer a name from arbitrary file names. */
@@ -140,8 +147,11 @@ export class AdaptiveSkills {
       return new Set(tokens.flatMap(t => t.split("-")).filter(t => t.length >= 3 && descWords.has(t) && !nameWords.has(t) && !noise.has(t))).size >= 2;
     };
     let result = "";
-    if (!tokens.length) return "";
-    for (const skill of this.catalog.skills.filter(s => matches(s.name, s.description)).slice(0, 2)) {
+    const select = <T extends { name: string; description: string }>(items: readonly T[]) => items
+      .map(skill => ({ skill, priority: procedurePriority(query, skill.name, skill.description) }))
+      .filter(({ skill, priority }) => priority || matches(skill.name, skill.description))
+      .sort((a, b) => b.priority - a.priority).slice(0, 2).map(item => item.skill);
+    for (const skill of select(this.catalog.skills)) {
       if (referenceOnly) {
         const loaded = this.load(run, skill.filePath, { name: skill.name, description: skill.description.slice(0, 300), path: skill.filePath,
           continuation: "Matching skill. Read the relevant sections of this SKILL.md with offset/limit before following it." });
@@ -164,7 +174,7 @@ export class AdaptiveSkills {
       if (loaded) onLoad?.(skill.name);
       result += loaded;
     }
-    for (const recipe of (await this.recipes(key)).filter(s => matches(s.name, s.description)).slice(0, 2)) {
+    for (const recipe of select(await this.recipes(key))) {
       const loaded = this.load(run, recipe.name, recipe);
       if (loaded) onLoad?.(recipe.name);
       result += loaded;

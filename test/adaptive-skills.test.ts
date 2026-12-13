@@ -25,6 +25,30 @@ async function fixture(t: any) {
   return { home, catalog, service, input };
 }
 
+test('operator corrections trigger consolidation after one verified call, not on failure or subsequent turns', async t => {
+  const { service } = await fixture(t);
+  service.begin('user:a','Das habe ich dir schon erklärt: verwende künftig das Verfahren.');
+  service.observe('user:a','failed','read',true);
+  assert.doesNotMatch(service.diagnostics('user:a'),/Operator correction/);
+  service.observe('user:a','verified','read',false);
+  assert.match(service.diagnostics('user:a'),/Operator correction.*plugin_skill_search.*plugin_skill_learn/);
+  service.begin('user:a','Status?');
+  service.observe('user:a','another','read',false);
+  assert.doesNotMatch(service.diagnostics('user:a'),/Operator correction/);
+});
+
+test('installed Bitwarden procedure loads on an implicit Grafana request in another conversation', async t => {
+  const { home, service, catalog } = await fixture(t);
+  const dir = path.join(home, 'skills', 'bitwarden');
+  await mkdir(dir);
+  await writeFile(path.join(dir,'SKILL.md'), '---\nname: bitwarden\ndescription: Retrieve authorized credentials\n---\nCheck the existing session.');
+  await catalog.refresh();
+  assert.match(await service.match('user:a','bw'), /Check the existing session/);
+  const restarted = new AdaptiveSkills(home, home, catalog);
+  restarted.begin('user:b');
+  assert.match(await restarted.match('user:b','Prüfe Grafana'), /Check the existing session/);
+});
+
 test("baseline discovery matches metadata but does not load bodies; opt-in preaction loads relevant bounded references and deduplicates", async t => {
   const { catalog, service } = await fixture(t);
   assert.equal("content" in catalog.skills[0], false);

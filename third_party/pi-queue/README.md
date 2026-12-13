@@ -1,26 +1,17 @@
-# Local Pi queue packages
+# Embedded Pi 1.10.0 – selective queue patch
 
-These two npm tarballs are fixed install inputs for the selective queue API. They
-are not published packages. `package-lock.json` records their integrity; both
-normal npm installs and Docker use these relative files and no loader.
+Both tarballs are local install inputs, not republished upstream packages. The lockfile pins their integrity. They retain opaque queue handles so cancelling a single queued input does not drop another input with identical text. The 1.10 image normalization at delivery is preserved.
 
-Provenance: Pi SDK v1.4.0, commit `4a080252f06caf63a525d7873c5d94d3c23887e0`,
-plus `sdk-queue-source.patch` (the two changed SDK production source files).
-The patch is a snapshot, not an instruction to modify the SDK worktree. The
-archives were packed with npm 11.19.0 after compiling the two package sources
-with the SDK's installed TypeScript in an isolated copy of its `packages` tree.
-The copied tree included its existing `dist` assets; this is not a demonstrated
-clean-room rebuild from source. Source maps for the two changed files were
-checked against the corresponding source. Repacking the same prepared tree
-produced identical archives.
+Rebuild in a temporary directory: `npm pack --ignore-scripts @earendil-works/pi-agent-core@1.10.0 @earendil-works/pi-coding-agent@1.10.0`. Extract each with `tar --strip-components=1` into `packages/agent` and `packages/coding-agent` respectively. For `agent` use `f=agent`, for `coding-agent` use `f=core/agent-session`. In each package restore `src/$f.ts` from `sourcesContent[0]` in `dist/$f.js.map` (create the directories). From the temporary root apply `patch -p1 < sdk-queue-source.patch`. In each package run TypeScript 7.0.2:
+
+```
+tsc --ignoreConfig --noCheck --target es2023 --module nodenext --declaration --sourceMap --inlineSources --declarationMap --rewriteRelativeImportExtensions --rootDir src --outDir dist src/$f.ts
+npm pack --ignore-scripts
+```
+
+This transpiles only the two patched modules; other files come from the published npm packages. Verify installation with `npm ci`, `npm run typecheck`, `npm test` and the vendored queue identity tests. Docker copies this directory before installing.
 
 SHA-256:
-
-- agent: `6d46e93f62829b1c72270063d504bb1b2593987e1697c71770131ec08bd9c269`
-- coding-agent: `f77d95381aac21e8c87dd7dd7981280d16562b5b6f686afdfcdd17d013b321c1`
-- source patch: `4294b3643e50648c707eb433e830796cefe6d309f30acae88f9749e52615e5f6`
-
-To reproduce installation, retain these files with the repository and run
-`npm ci`; Docker copies this directory before `npm ci --ignore-scripts`. For a
-future SDK refresh rebuild and verify both packages together, replace both
-archives, and regenerate and verify the corresponding lockfile integrity.
+- agent: `ff031505f40590b0170b2e93e543b1a6c1bd44e1211fdb8a50c384363b57c922`
+- coding-agent: `4a8219fd5623e1c2d323fe17b11a04c0c3cd33123faaedab8604d2c359607e6f`
+- patch: `caf438e886f9d53de1712e6c9a32841ff028c0512df244306b58fa9e345c81ed`

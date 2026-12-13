@@ -47,7 +47,7 @@ function retainFixture(t: import("node:test").TestContext, fixture: { home: stri
 }
 /** Real Harness, store and dispatcher; fake model runtime emitting observed selection and tool events. */
 async function setup(t: import("node:test").TestContext, script: Script, opts: { roles?: ModelRoles; unavailable?: string[]; home?: string; file?: string;
-  backgroundJobs?: boolean; direct?: boolean; manualProgress?: boolean; retainedTranscript?: string; validators?: ValidatorRegistry; runtimeProvenance?: () => import("../src/dispatcher-sequential.js").WorkerRuntimeProvenance; http?: (request: PlannerHttpRequest) => Promise<PlannerHttpOutcome> } = {}) {
+  capacity?: number; backgroundJobs?: boolean; direct?: boolean; manualProgress?: boolean; retainedTranscript?: string; validators?: ValidatorRegistry; runtimeProvenance?: () => import("../src/dispatcher-sequential.js").WorkerRuntimeProvenance; http?: (request: PlannerHttpRequest) => Promise<PlannerHttpOutcome> } = {}) {
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
   const home = opts.home ?? await mkdtemp(path.join(os.tmpdir(), "seq-dispatch-"));
@@ -114,7 +114,7 @@ async function setup(t: import("node:test").TestContext, script: Script, opts: {
   const events: ExecutionEvent[] = [];
   const errors: unknown[] = [];
   let settle!: () => void; let settled = new Promise<void>(r => { settle = r; });
-  const dispatcher = new Dispatcher(store, opts.direct ? bridge.strategy : bridge.sequential, 1, async event => {
+  const dispatcher = new Dispatcher(store, opts.direct ? bridge.strategy : bridge.sequential, opts.capacity ?? 1, async event => {
     events.push(event);
     if (event.type === "result" || (event.type === "status" && ["blocked", "paused"].includes(event.status ?? ""))) settle();
   }, error => errors.push(String(error)));
@@ -154,7 +154,32 @@ async function setup(t: import("node:test").TestContext, script: Script, opts: {
 }
 const state = (checkpoint?: string) => JSON.parse(checkpoint!) as SequentialState;
 
-for (const mode of ["sequential", "direct", "concurrent parent decision"] as const) test(`a job worker asks a business question and continues after the operator answers (${mode})`, async t => {
+test('ordinary dispatch graph overlaps independent workers and joins only after evidence', { timeout: 15000 }, async t => {
+  const plan = JSON.parse(steps(['ssh alpha','simple'], ['ssh beta','simple'], ['compare results','medium']));
+  let release!: () => void;
+  const gate = new Promise<void>(r => { release = r; });
+  const started = new Set<string>();
+  const f = await setup(t, { plan: JSON.stringify({ ...plan, dependencies: [[],[],[0,1]] }), worker: async prompt => {
+    const name = prompt.split('STEP 1/1:\n')[1]?.split('\n')[0] ?? '';
+    if (name.startsWith('ssh ')) {
+      started.add(name); if (started.size === 2) release(); await gate;
+    }
+    return `report for ${name}\nSTEP-STATUS: complete`;
+  } }, { capacity: 2 });
+  f.bridge.swarmEligible = () => true;
+  f.bridge.swarmPolicy = () => ({ enabled: true, approval: 'dispatcher', maxSize: 4 });
+  await f.dispatcher.start();
+  const root = await f.dispatcher.submitScheduled('parent', 'graph', 'inspect both hosts', { taskId:'t', depth:0, original:'inspect both hosts' });
+  await t.waitFor(() => assert.equal(f.store.list().find(row => row.id === root.id)?.status, 'completed', JSON.stringify([f.errors, f.store.list().map(r => [r.status,r.diagnosticCode]), f.calls.worker.length])), { timeout: 10000 });
+  assert.equal(started.size,2);
+  assert.equal(f.calls.plan.length,1);
+  assert.equal(f.calls.worker.length,4);
+  assert.match(f.calls.worker[2].prompt, /report for ssh alpha/);
+  assert.match(f.calls.worker[2].prompt, /report for ssh beta/);
+  assert.deepEqual(f.errors, []);
+});
+
+for (const mode of ["sequential", "direct", "concurrent parent decision", "chat carrier"] as const) test(`a job worker asks a business question and continues after the operator answers (${mode})`, async t => {
   const direct = mode === "direct";
   const race = mode === "concurrent parent decision";
   let enter!: () => void;
@@ -178,9 +203,10 @@ for (const mode of ["sequential", "direct", "concurrent parent decision"] as con
       return `STEP-STATUS: question: ${question}`;
     },
   }, { backgroundJobs: true, direct });
-  const ref = await f.store.enrollTask("parent", "job", task, "start-job", "operator", undefined, true);
+  const taskId = mode === 'chat carrier' ? `turn:${'a'.repeat(64)}` : 'job';
+  const ref = await f.store.enrollTask("parent", taskId, task, "start-job", "operator", undefined, true);
   await f.dispatcher.start();
-  const execution = await f.dispatcher.submitScheduled("parent", "job-worker", task, { taskId: "job", taskRef: ref, original: task, depth: 0 },
+  const execution = await f.dispatcher.submitScheduled("parent", "job-worker", task, { taskId, taskRef: ref, original: task, depth: 0 },
     direct ? { model: "p/default", thinking: "high" } : undefined);
   if (race) {
     try {

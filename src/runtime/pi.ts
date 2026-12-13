@@ -1548,7 +1548,7 @@ export class PiRuntime implements AgentRuntime {
               if (adaptive) {
                 // Per-process run state for tool hooks; the continuation keeps the
                 // crashed run's persisted skill reference instead of matching again.
-                adaptive.begin(sessionKey);
+                adaptive.begin(sessionKey, !childSession && !slot.operatorTurn?.signal.aborted ? slot.operatorTurn?.text : undefined);
                 const startModel = session.model;
                 const localStart = childSession || !!startModel && localModel(this.opts.contextBudgets?.(), `${startModel.provider}/${startModel.id}`);
                 if (!slot.recoveryContinuation) reference = await adaptive.match(sessionKey, slot.skillQuery ?? ("prompt" in event ? event.prompt : ""), name => reportResource("skill", "loaded", name), localStart);

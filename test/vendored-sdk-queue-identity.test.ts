@@ -10,7 +10,7 @@ import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
 test('vendored SDK preserves queued message identity and removes only the selected handle', async t => {
   const dir = await mkdtemp(path.resolve('node_modules/.queue-identity-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  execFileSync('tar', ['-xzf', 'third_party/pi-queue/earendil-works-pi-agent-core-1.4.0.tgz', '-C', dir]);
+  execFileSync('tar', ['-xzf', 'third_party/pi-queue/earendil-works-pi-agent-core-1.10.0.tgz', '-C', dir]);
   const { Agent } = await import(pathToFileURL(path.join(dir, 'package/dist/agent.js')).href);
   for (const mode of ['steer', 'followUp']) {
     await t.test(mode, async () => {

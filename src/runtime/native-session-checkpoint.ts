@@ -1,7 +1,8 @@
 import { open } from "node:fs/promises";
+import { dirname } from 'node:path';
 import { constants } from "node:fs";
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
-import { writeFileDurableExclusive } from "../durable.js";
+import { mkdirDurable, writeFileDurableExclusive } from "../durable.js";
 
 /** PI deliberately defers its first JSONL write until a user/assistant message.
  * A handover is a custom_message and therefore can otherwise exist ONLY in RAM,
@@ -17,6 +18,9 @@ export async function checkpointNativeSession(manager: SessionManager): Promise<
   const unchanged = () => {
     if (manager.getSessionFile() !== file || manager.getLeafId() !== leaf || snapshot() !== text) throw Error("Native session changed during recovery checkpoint");
   };
+  // Pi 1.10 creates its directory lazily too; this may be the first write.
+  await mkdirDurable(dirname(file));
+  unchanged();
   try { await writeFileDurableExclusive(file, text, unchanged); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
   // Existing content must be exact, never overwrite a partial/conflicting file

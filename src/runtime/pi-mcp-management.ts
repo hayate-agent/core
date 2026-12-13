@@ -31,7 +31,7 @@ export interface McpManagementAdapter {
 }
 
 /**
- * Single compatibility boundary for the pinned PI 1.4.0 MCP implementation.
+ * Single compatibility boundary for the pinned PI 1.10.0 MCP implementation.
  * PI does not export these management primitives from its package root yet.
  * Reuse its OAuth/PKCE, refresh locks and credential format rather than inventing
  * a second authentication implementation. No shell, subprocess or model turn.
