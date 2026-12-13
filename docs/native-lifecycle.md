@@ -197,7 +197,16 @@ silently rewrite or restart unrelated services. For an **activated** agent WebUI
 `[systemctl, --user, try-restart, hayate-webui.service]`. After `selected.json`
 and `current` are committed, the owner runs it once without a shell. A disabled or
 unactivated WebUI is never restarted. A restart failure keeps the new Core
-selection and is reported in `/update status software`. Core's bundled plugins are active
+selection and is reported in `/update status software`.
+
+Processes started from a release (the standalone PI WebUI gateway and its
+detached PI brokers) publish `software-updates/leases/<component>-<pid>.json`
+naming that release. Pruning never removes a release held by a live lease
+(leases of dead PIDs are dropped), so a running gateway cannot lose its code.
+When a live `webui` lease names an older release than the new selection,
+`softwareUpdates.webuiRestart` is also run for that separately supervised
+gateway; it then starts from `current` and its old release becomes prunable once
+no live lease remains. Without such a lease, behaviour is unchanged. Core's bundled plugins are active
 with the replacement Core process.
 
 Preparation/status receipts survive owner restart. Interrupted preparation may be

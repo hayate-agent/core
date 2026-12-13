@@ -195,7 +195,21 @@ export type TurnEvent =
       costUsd: number;
     };
 
+/** A process-local capability for one original, authenticated channel input. It is not a
+ * transcript entry or an authorization until the exact proposed effect is checked. */
+export interface ActiveOperatorTurn {
+  readonly channel: string;
+  readonly inputId: string;
+  readonly text: string;
+  /** Aborted when the turn is cancelled or superseded by newer operator input. */
+  readonly signal: AbortSignal;
+  assertCurrent(): void;
+  readIntent(spec: Readonly<{ action: string; fields: Readonly<Record<string, string>> }>, signal?: AbortSignal): Promise<Readonly<Record<string, string>> | undefined>;
+}
+
 export interface PromptOptions extends TurnOptions {
+  /** Host-only; available to in-process tools for this prompt, not to the model or transport. */
+  operatorTurn?: ActiveOperatorTurn;
   /** Text the skill matcher may use instead of the prompt. Host-generated continuation prompts
    * carry fixed authority boilerplate that falsely matches unrelated skills; only the task and
    * suggested step describe the work. Empty string disables matching for this turn. */
@@ -289,7 +303,7 @@ export interface OpenSessionOptions {
   /** Ephemeral reviewer session: no persisted transcript or third-party resources. */
   ephemeral?: boolean;
   /** Host enum only, never task-supplied instructions. Requires ephemeral. */
-  assessmentPurpose?: "code-review" | "supervisor" | "dispatch-complexity" | "dispatch-plan" | "handover" | "hashtag";
+  assessmentPurpose?: "code-review" | "supervisor" | "dispatch-complexity" | "dispatch-plan" | "handover" | "hashtag" | "operator-intent";
   /** Start a fresh conversation instead of resuming the stored one. */
   fresh?: boolean;
   sessionId?: string;

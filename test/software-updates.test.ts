@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test, mock } from "node:test";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, mkdir, readdir, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -533,4 +535,50 @@ test("a restart prunes only after the pending prepared release is known, even wh
       assert.deepEqual(left.filter(name => name !== pending).sort(), [id(2), id(3)], "two newest spares only");
     } finally { restored.stop(); }
   } finally { await f.cleanup(); }
+});
+
+test("releases leased by a live process survive pruning; a dead holder's lease is dropped (regression: Minato MODULE_NOT_FOUND)", async () => {
+  const f = await fixture();
+  const holder = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  try {
+    const releases = path.join(f.home, "software-updates/releases"), leases = path.join(f.home, "software-updates/leases");
+    await mkdir(releases, { recursive: true }); await mkdir(leases, { recursive: true });
+    const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    for (let n = 1; n <= 6; n++) {
+      const dir = path.join(releases, id(n)); await mkdir(path.join(dir, "webui"), { recursive: true }); await writeFile(path.join(dir, "prepared.json"), "{}");
+      const old = new Date(Date.now() - (100 - n) * 3_600_000); await utimes(dir, old, old);
+    }
+    await writeFile(path.join(leases, `webui-${holder.pid}.json`), JSON.stringify({ schema: 1, component: "webui", pid: holder.pid, release: id(1) }));
+    const dead = spawn(process.execPath, ["-e", ""], { stdio: "ignore" }); await once(dead, "exit");
+    await writeFile(path.join(leases, `pi-broker-${dead.pid}.json`), JSON.stringify({ schema: 1, component: "pi-broker", pid: dead.pid, release: id(2) }));
+    await f.owner.request("update"); assert.equal((await f.settled()).phase, "prepared");
+    await f.owner.afterExit();
+    const active = f.owner.snapshot().selection!.release;
+    const left = (await readdir(releases)).filter(name => name !== active).sort();
+    assert.deepEqual(left, [id(1), id(5), id(6)], "the live gateway's release stays next to the two spares; the dead holder protects nothing");
+    assert.deepEqual(await readdir(leases), [`webui-${holder.pid}.json`], "a dead holder's lease is removed");
+  } finally { holder.kill(); await f.cleanup(); }
+});
+
+test("a standalone WebUI gateway on an older leased release is restarted by the configured command; without a lease nothing is touched", async () => {
+  const restart = ["launchctl", "kickstart", "-k", "gui/501/net.hayate.pi-webui"];
+  const holder = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  try {
+    for (const leased of [true, false]) {
+      const f = await fixture({ webuiEnabled: false, webuiRestart: [...restart] });
+      try {
+        if (leased) {
+          const leases = path.join(f.home, "software-updates/leases"); await mkdir(leases, { recursive: true });
+          await writeFile(path.join(leases, `webui-${holder.pid}.json`), JSON.stringify({ schema: 1, component: "webui", pid: holder.pid, release: "00000000-0000-4000-8000-000000000001" }));
+        }
+        await f.owner.request("update"); assert.equal((await f.settled()).phase, "prepared");
+        assert.equal(f.commands.filter(c => c.command === "launchctl").length, 0, "no restart before the old runtime exits");
+        await f.owner.afterExit();
+        const calls = f.commands.filter(c => c.command === "launchctl");
+        assert.equal(calls.length, leased ? 1 : 0);
+        if (leased) { assert.deepEqual(calls[0]!.args, restart.slice(1)); assert.match(f.owner.snapshot().detail, /activated WebUI restarted/); }
+        assert.equal(f.owner.snapshot().phase, "activated");
+      } finally { await f.cleanup(); }
+    }
+  } finally { holder.kill(); }
 });

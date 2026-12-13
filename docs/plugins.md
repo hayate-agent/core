@@ -336,6 +336,23 @@ PI tool-result content. Errors use the runtime's normal tool error handling; avo
 values in exceptions. JSON Schema must be valid for the runtime; malformed schemas
 can fail session creation. Registration is not authorization to bypass approval.
 
+For an explicitly scoped external effect, a trusted tool may require the optional
+`operatorTurn` execution context. It exists only for a live, original input of a
+registered authenticated operator channel with an input ID, not API runs, literal
+inputs, slash expansion, workers, restored prompts or historical messages. Use the
+channel and input ID to identify the relevant surface and bind a durable effect
+receipt. Recheck `operatorTurn.assertCurrent()` at the effect boundary and combine
+its signal with the tool's cancellation signal; newer admitted operator input
+revokes the earlier turn's capability, even if it queues.
+
+`operatorTurn.readIntent({ action, fields }, signal)` asks the configured supervisor
+for verbatim values from that exact message only; it receives no transcript, tool
+arguments or tools. Pass a fixed, plugin-owned specification, not model input.
+Treat an absent or rejected verdict as denial. The plugin still owns validation
+and comparison of every proposed field, permissions, dispatch fencing and durable
+idempotency. This interface is not a generic grant for all actions in the chat or
+an alternative to configured tool policy and approval hooks.
+
 ## TUI panels
 
 ```js
