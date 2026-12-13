@@ -499,6 +499,22 @@ export class NativeSoftwareUpdates {
     await this.restartWebui();
     await this.prune();
   }
+  /** Live processes started from a release publish `leases/<component>-<pid>.json` (the WebUI gateway and its detached PI
+   * brokers keep loading code from it). Only leases of running processes count; a dead holder's lease is removed. */
+  private async liveLeases(): Promise<Array<{ component: string; release: string }>> {
+    const directory = path.join(this.directory, "leases"), live: Array<{ component: string; release: string }> = [];
+    for (const name of await readdir(directory).catch(() => [] as string[])) {
+      if (!/^[a-z-]{1,32}-[0-9]{1,10}\.json$/.test(name)) continue;
+      const lease = await readFile(path.join(directory, name), "utf8").then(text => JSON.parse(text) as { pid?: unknown; release?: unknown; component?: unknown }, () => undefined);
+      if (!lease || typeof lease.release !== "string" || !/^[0-9a-f-]{36}$/.test(lease.release) || !Number.isSafeInteger(lease.pid) || (lease.pid as number) <= 1 ||
+          !name.startsWith(`${String(lease.component)}-${lease.pid}.`)) continue;
+      let alive = true;
+      try { process.kill(lease.pid as number, 0); } catch (error) { alive = (error as NodeJS.ErrnoException).code === "EPERM"; }
+      if (alive) live.push({ component: String(lease.component), release: lease.release });
+      else await unlink(path.join(directory, name)).catch(() => {});
+    }
+    return live;
+  }
   /** Every activation leaves a complete source installation behind (~300 MB); nothing removed them, so a machine that
    * updates hourly ran out of disk (example: 196 releases, 59 GB, disk 100 %, the update itself then failed with ENOSPC).
    * Kept: the active release, the prepared one, and the two most recently written others as a way back. Everything else
@@ -508,7 +524,10 @@ export class NativeSoftwareUpdates {
     if (this.external || this.stopped || this.busy) return;
     try {
       const root = path.join(this.directory, "releases");
-      const protectedReleases = new Set([this.selection?.release, this.prepared?.release, this.status.pendingSelection?.release].filter((x): x is string => !!x));
+      // A release a live process still runs is never removed underneath it (Minato: the standalone WebUI gateway's
+      // release was pruned, every new PI broker fork then failed with MODULE_NOT_FOUND and chats never started).
+      const leased = (await this.liveLeases()).map(lease => lease.release);
+      const protectedReleases = new Set([this.selection?.release, this.prepared?.release, this.status.pendingSelection?.release, ...leased].filter((x): x is string => !!x));
       const others: Array<{ name: string; time: number; prepared: boolean }> = [];
       for (const name of await readdir(root)) {
         if (!/^[0-9a-f-]{36}$/.test(name) || protectedReleases.has(name)) continue;
@@ -527,11 +546,18 @@ export class NativeSoftwareUpdates {
     } catch { /* cleanup is best effort; an update never fails because of it */ }
   }
   /** The activated agent WebUI follows the new selection via its operator-configured
-   * service manager. Disabled/unconfigured WebUI is never touched; a failure keeps
-   * the committed Core selection and is reported in status. */
+   * service manager. A separately supervised gateway that runs from an older managed
+   * release (it holds a live `webui` lease) is equally restarted through the configured
+   * command. Disabled/unconfigured WebUI without such a lease is never touched; a failure
+   * keeps the committed Core selection and is reported in status. */
   private async restartWebui(): Promise<void> {
     const argv = this.policy.webuiRestart;
-    if (!this.webuiEnabled || !argv || this.stopped) return;
+    if (!argv || this.stopped) return;
+    if (!this.webuiEnabled) {
+      const target = this.selection?.release;
+      const stale = (await this.liveLeases()).some(lease => lease.component === "webui" && lease.release !== target);
+      if (!stale || this.stopped) return;
+    }
     const session = Object.fromEntries(["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]
       .flatMap(name => process.env[name] ? [[name, process.env[name]!]] : []));
     try {

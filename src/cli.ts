@@ -420,10 +420,10 @@ async function main(argv: string[]): Promise<void> {
   const validatorSettings = () => ({ config: settings.effective().modelRoles,
     defaults: { model: effectiveModels().model, thinking: "low" },
     review: settings.effective().review?.model ? { model: settings.effective().review!.model, thinking: settings.effective().review?.thinking ?? "low" } : undefined });
-  const supervisorReviewer = () => ({ admit: <T>(work: () => Promise<T>, signal: AbortSignal) => auxiliaryAdmission(runtime, work, signal), review: async (prompt: string, _model: string | undefined, _thinking: string, signal: AbortSignal) => {
+  const supervisorReviewer = (purpose: "supervisor" | "operator-intent" = "supervisor") => ({ admit: <T>(work: () => Promise<T>, signal: AbortSignal) => auxiliaryAdmission(runtime, work, signal), review: async (prompt: string, _model: string | undefined, _thinking: string, signal: AbortSignal) => {
     const pair = await validatorRole(runtime, validatorSettings());
     if (typeof pair === "string") throw Error(pair);
-    return runtimeReviewer(runtime, "supervisor").review(prompt, pair.model, pair.thinking ?? "low", signal);
+    return runtimeReviewer(runtime, purpose).review(prompt, pair.model, pair.thinking ?? "low", signal);
   } });
   let contextParent: (key: string) => string | undefined = () => undefined;
   const learningScope = (key: string) => learningOwner(key, contextParent);
@@ -604,6 +604,7 @@ async function main(argv: string[]): Promise<void> {
       journal: maintenanceJournal,
     },
     runtime,
+    reviewOperatorEffect: (prompt, signal) => supervisorReviewer("operator-intent").review(prompt, undefined, "off", signal),
     currentRuntime: { ...BUILD_INFO, startedAt: Date.now() },
     sessionEnabled,
     progressEvidence: input => workingTreeEvidence(cwdFor(input.sessionKey)),
