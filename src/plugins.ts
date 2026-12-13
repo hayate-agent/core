@@ -1,4 +1,5 @@
 import path from "node:path";
+import { realpath } from "node:fs/promises";
 import { missingModule, webModuleEntrypoint } from "./optional-web-module.js";
 import { ValidatorRegistry, type ValidatorProvider } from "./validator.js";
 import { MemoryOrchestrationRegistry, type MemoryOrchestrator } from "./memory-orchestration.js";
@@ -239,6 +240,7 @@ export interface PluginAPI {
   /** Operator agent settings exposed to trusted UI gateways (e.g. the WebUI). The gateway
    * authorizes the operator; the host validates every value. */
   readonly agentSettings?: HostAgentSettings;
+  readonly runtimeVersions?: Pick<ReturnType<typeof import("./runtime-versions.js").createRuntimeVersions>, "version" | "read">;
   /** The usable models with their reasoning levels, read-only (for a model picker in the chat header). */
   readonly models?: HostModels;
   /** Read the slash catalog as the sender of a registered channel, without submitting input. */
@@ -279,6 +281,8 @@ export interface PluginModule {
 
 /** Trusted, explicitly configured local ESM modules. This is not a code sandbox. */
 export class PluginHost {
+  private readonly activatedFiles = new Set<string>();
+  get activePluginFiles(): readonly string[] { return [...this.activatedFiles]; }
   private readonly unsupportedUpdateOwners = new Set<string>();
   updateBlockers(): string[] { return [...this.unsupportedUpdateOwners].map(owner => `unsupported update owner: ${owner}`); }
   readonly policies: PolicyRegistry;
@@ -303,7 +307,7 @@ export class PluginHost {
   private loading?: Promise<void>;
   private stopping?: Promise<void>;
 
-  load(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "mcpOAuth" | "agentSettings" | "orders" | "models" | "slashCommands" | "cron" | "config" | "externalMcpToolGuard">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
+  load(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "mcpOAuth" | "agentSettings" | "runtimeVersions" | "orders" | "models" | "slashCommands" | "cron" | "config" | "externalMcpToolGuard">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
     if (this.closed || this.closing) return Promise.reject(new Error("Plugin host is closed"));
     if (this.loading) return Promise.reject(new Error("Plugin activation already in progress"));
     const loading = this.activate(files, context, reserved, reservedChannels, bundled, optionalModules);
@@ -312,7 +316,7 @@ export class PluginHost {
     return loading;
   }
 
-  private async activate(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "mcpOAuth" | "agentSettings" | "orders" | "models" | "slashCommands" | "cron" | "config" | "externalMcpToolGuard">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
+  private async activate(files: string[], context: Pick<PluginAPI, "agent" | "home" | "cwd"> & Pick<Partial<PluginAPI>, "executionContexts" | "foregroundWork" | "mcpTools" | "mcpOAuth" | "agentSettings" | "runtimeVersions" | "orders" | "models" | "slashCommands" | "cron" | "config" | "externalMcpToolGuard">, reserved: Iterable<string>, reservedChannels: Iterable<string> = ["console", "api", "matrix"], bundled: PluginModule[] = [], optionalModules: Iterable<string> = []): Promise<void> {
     if (this.closed) throw new Error("Plugin host is closed");
     const names = new Set([...reserved, ...this.commands.keys()]);
     const channelNames = new Set([...reservedChannels, ...this.channels.keys()]);
@@ -324,7 +328,15 @@ export class PluginHost {
           console.error("[plugins] Optional Web plugin is not installed; continuing without it");
           continue;
         }
-        const module = typeof source === "string" ? (await import(pathToFileURL(location).href)).default as PluginModule : source;
+        let pinned: URL | undefined;
+        let module: PluginModule;
+        if (typeof source === "string") {
+          pinned = await realpath(location).then(pathToFileURL).catch(error => {
+            if (error.code !== "ENOENT") throw error;
+            return pathToFileURL(location); // Keep Node's diagnostic for required entries.
+          });
+          module = (await import(pinned.href)).default as PluginModule;
+        } else module = source;
         if (!module || module.apiVersion !== 1 || typeof module.activate !== "function") throw new Error(`Invalid plugin API: ${location}`);
         if (typeof source === "string" && module.updateAdmission !== "foreground-owned") this.unsupportedUpdateOwners.add(`plugin ${this.unsupportedUpdateOwners.size + 1}`);
         let registering = true;
@@ -424,6 +436,7 @@ export class PluginHost {
               this.cleanups.push(cleanup);
             },
           }));
+          if (pinned) this.activatedFiles.add(fileURLToPath(pinned));
         } finally { registering = false; }
       }
       this.policies.assertReady();
@@ -458,6 +471,7 @@ export class PluginHost {
   private async dispose(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.activatedFiles.clear();
     this.policies.clear();
     this.serviceEntries.clear();
     this.memoryOrchestration.clear();

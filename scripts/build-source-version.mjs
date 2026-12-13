@@ -9,19 +9,21 @@ import path from 'node:path';
 import { sourceVersion } from '../dist/source-version.js';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const parent = path.dirname(root);
-// Never fetch into an operator/developer worktree or at runtime startup.
-if (/^[a-f0-9-]{36}$/.test(path.basename(parent)) &&
+// Capture the build's checkout revision for standard native installs too;
+// only the lifecycle owner's isolated tree may perform the existing tag fetch.
+const managed = /^[a-f0-9-]{36}$/.test(path.basename(parent)) &&
     path.basename(path.dirname(parent)) === 'releases' &&
     path.basename(path.dirname(path.dirname(parent))) === 'software-updates' &&
     existsSync(path.join(root, '.git')) &&
-    existsSync(path.join(parent, 'plugins')) && existsSync(path.join(parent, 'webui/package.json'))) {
+    existsSync(path.join(parent, 'plugins')) && existsSync(path.join(parent, 'webui/package.json'));
+if (existsSync(path.join(root, '.git'))) {
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', timeout: 5000,
     killSignal: 'SIGTERM', maxBuffer: 2 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   try {
     const revision = git('rev-parse', 'HEAD');
     if (!/^[a-f0-9]{40}$/.test(revision)) throw Error('invalid source revision');
     let tags = '', history = '';
-    try {
+    if (managed) try {
       git('fetch', '--depth=64', 'origin', revision);
       tags = git('ls-remote', '--tags', 'origin');
       history = git('rev-list', '--first-parent', '--max-count=64', revision);
@@ -30,7 +32,7 @@ if (/^[a-f0-9-]{36}$/.test(path.basename(parent)) &&
     const info = { version: sourceVersion(revision, tags, history, corePackage.version), revision };
     // This is the separately installed frontend package, not proof that its
     // standalone server is running or replacing the bundled local gateway.
-    try {
+    if (managed) try {
       const web = path.join(parent, 'webui');
       const command = (...args) => execFileSync('git', args, { cwd: web, encoding: 'utf8', timeout: 5000,
         killSignal: 'SIGTERM', maxBuffer: 2 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }).trim();

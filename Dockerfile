@@ -16,6 +16,10 @@ COPY tsconfig.json plugins.lock.json ./
 COPY scripts ./scripts
 COPY src ./src
 RUN npm run build && npm prune --omit=dev
+# Publisher writes exact-revision notes into the isolated build context.
+RUN for name in core bundled-plugin; do \
+      if [ -f "scripts/$name-release-notes.json" ]; then cp "scripts/$name-release-notes.json" dist/; fi; \
+    done
 
 FROM ${NODE_IMAGE}
 # Tools the agent's bash/read/edit tools commonly need; tini forwards SIGTERM so the

@@ -179,7 +179,9 @@ export function renderCompletionPrompt(strategy: CompletionPrompt, input: Inboun
   // it before redundant retained history; otherwise every correction loses the
   // same suffix and the judge repeatedly asks the worker to reproduce it.
   const initialResponse = response;
-  if (!fit(Math.min(reply.length, 16000), size => { response = prefix(reply, size) + (reply.length > size ? "\n[reply truncated]" : ""); })) response = initialResponse;
+  if (!fit(Math.min(reply.length, maximumBytes), size => {
+    response = size >= reply.length ? reply : (size < 100 ? prefix(reply, size) : boundedEvidence(reply, size)) + '\n[reply truncated]';
+  })) response = initialResponse;
   // Task-bound state survives the budget fallback before transcript evidence:
   // original mandate, saved next/technical state, worker outcomes, then recent
   // messages (newest first). Shortened sections are named in `truncated`.

@@ -121,6 +121,18 @@ for (const consumer of ["Validator", "Dispatcher"]) test(`registered ${consumer}
   assert.equal(fallbackCalls, 0);
 });
 
+test('clipped handoffs use the transport budget, retain their tail and refuse actual credential assignments', async t => {
+  const env = await fixture(t);
+  const input = { id: 'validate:retained:0', source: 'host' as const, sessionKey:'mem:report', text:'check' };
+  const assess = (report:string) => assessCompletion(forbiddenBackend,input,report,{task:'inspect'},new AbortController().signal,
+    undefined,Date.now,(_,reply)=>'a'.repeat(19000)+reply,undefined,2000,env.host.dispatchDecisions);
+  assert.equal((await assess('b'.repeat(9400)+'`previousToken: sessionToken(req)` final-evidence STEP-STATUS: complete'))?.state,'completed');
+  assert.match(env.requests[0].body.state,/final-evidence STEP-STATUS: complete/);
+  assert.doesNotMatch(env.requests[0].body.state,/reply truncated/);
+  await assess('`previousToken: sessionToken(req)` token=synthetic-secret');
+  assert.equal(env.requests.length,1);
+});
+
 for (const consumer of ["Validator", "Dispatcher"]) test(`registered ${consumer} oversized exact authority reaches the real bounded TypeSafe transport`, async t => {
   const env = await fixture(t);
   const registry = consumer === "Validator" ? env.host.validators : env.host.dispatchDecisions;

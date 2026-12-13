@@ -989,6 +989,14 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
           const review = verdict?.repetitionReview;
           const reviewKey = review && createHash('sha256').update(JSON.stringify([review.evidence, review.reason]
             .map(s => s.replace(/\s+/g, ' ').trim().toLowerCase()))).digest('hex');
+          // Rewording a review cannot justify regenerating a settled complete
+          // report indefinitely. A real milestone or a new scoped decision can.
+          const settledDisagreement = claimed === 'complete' && state.progress!.stalls >= MAX_STALLED_CORRECTIONS &&
+            !milestoneAdvanced && decisionRevision <= (priorCorrection?.decisionRevision ?? decisionRevision);
+          if (settledDisagreement && !reportOnly) {
+            await context.status?.('Vollständiger Worker-Bericht mehrfach ohne neuen Meilenstein beanstandet. Originalbericht und Prüflücke bleiben für den Abgleich erhalten.');
+            throw new ExecutionAssessmentStalled('Repeated complete report without new milestone; reconcile the retained assessment rather than regenerating the handoff.');
+          }
           const usefulReview = !!reviewKey && !state.progress!.reviews?.includes(reviewKey) && !reviewConsumed(state.progress!.reviewFilter, reviewKey);
           if (!reportOnly && (!gapKey || state.progress!.gaps?.includes(gapKey) && !milestoneAdvanced && !usefulReview && decisionRevision <= (priorCorrection?.decisionRevision ?? decisionRevision))) {
             await context.status?.("DoD-Widerspruch: gleiche Abnahmelücke ohne belegten Fortschritt; erhaltener Bericht muss neu bewertet werden, keine Worker-Wiederholung.");

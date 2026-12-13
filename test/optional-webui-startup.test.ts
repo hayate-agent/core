@@ -65,6 +65,11 @@ for (const mode of ["explicit", "unchanged", "unsafe-owner-dir"] as const) test(
     }
     assert.match(output, /Optional Web gateway is not installed/); assert.match(output, /Optional Web plugin is not installed/);
     assert.doesNotMatch(output, /ERR_MODULE_NOT_FOUND/);
+    const versions = JSON.parse(await readFile(path.join(home, "runtime-version-history.json"), "utf8"));
+    const lock = JSON.parse(await readFile("plugins.lock.json", "utf8"));
+    assert.equal(versions.sequence, 0, "first successful start is the baseline");
+    assert.equal(versions.active.find((part: { component: string }) => part.component === "plugins-bundled")?.revision, lock.revision);
+    assert.ok(!versions.active.some((part: { component: string }) => part.component === "plugins-overlay"), "missing optional overlay is not active");
     if (mode === "unsafe-owner-dir") assert.equal((await lstat(path.join(home, "operator-control"))).mode & 0o777, 0o700, "integrated fsGroup restart fix keeps the endpoint private");
     assert.equal(await readFile(path.join(home, "hayate-agent.yaml"), "utf8"), originalProfile, "profile compatibility never rewrites operator configuration");
   } finally { child.kill("SIGTERM"); await ended; }
