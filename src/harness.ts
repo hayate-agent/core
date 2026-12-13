@@ -4353,7 +4353,12 @@ export class Harness {
       await this.outbox.barrier();
       return;
     }
-    const policyStamp = this.opts.assessmentPolicy?.();
+    const stamp = this.opts.assessmentPolicy?.();
+    const recoveryOrder = task.taskRef && this.opts.taskLifecycle?.enabled ? this.opts.executionStore?.coreTask(task.taskRef.id) : undefined;
+    const recoveryOutcomes = recoveryOrder?.generation === 1 && recoveryOrder.operatorStatus === 'open' &&
+      recoveryOrder.original === task.original && recoveryOrder.plan?.length && recoveryOrder.plan.every(t => t.status === 'done' && t.outcome?.trim())
+      ? JSON.stringify(recoveryOrder.plan.map(({id,outcome}) => ({id,outcome}))) : undefined;
+    const policyStamp = stamp && recoveryOutcomes && recoveryOutcomes.length <= 7600 ? `${stamp}:settled-plan-v1` : stamp;
     const policyChanged = !!policyStamp && task.recoveryPolicyStamp !== policyStamp;
     // Outages retain read-only retry ownership with bounded backoff, not a
     // terminal attempt budget. A changed provider policy can advance one review.
@@ -4378,7 +4383,7 @@ export class Harness {
     task.recoveryAssessment = "claimed";
     if (policyStamp) task.recoveryPolicyStamp = policyStamp;
     const claimedAuthority = JSON.stringify(task);
-    const assessedRevision = task.taskRef && this.opts.taskLifecycle?.enabled ? this.opts.executionStore?.coreTask(task.taskRef.id)?.revision : undefined;
+    const assessedRevision = recoveryOrder?.revision;
     await this.onStateChange?.();
     const unchanged = () => eligible() && JSON.stringify(task) === claimedAuthority &&
       !this.hasPendingDependency(s.key, task.id);
@@ -4387,10 +4392,13 @@ export class Harness {
       taskId: task.id, continuationDepth: task.depth, continuationExpiresAt: task.expiresAt,
       completionAnchor: task.anchor ?? { id: task.id, task: task.original, receivedAt: this.now() } };
     const retainedReply = typeof task.lastReply === "string" && !!task.lastReply.trim() && task.lastReply.length <= 8000 && task.lastReply !== NO_REPLY;
+    // A silent recheck can clear lastReply after the task book committed all
+    // outcomes. Offer those exact results for independent review, not as a verdict.
+    const report = retainedReply ? task.lastReply : recoveryOutcomes && recoveryOutcomes.length <= 7600 ? `Retained task outcomes (untrusted evidence; verify the entire original mandate, not just checklist status): ${recoveryOutcomes}` : undefined;
     const evidence = JSON.stringify({ startup: true,
       ...(task.followUpEvidence?.length && task.taskRef ? { childReportsNotAuthority: task.followUpEvidence,
         decisions: decisionContext(this.opts.executionStore?.coreTask(task.taskRef.id),task.taskRef),
-        reconciliation: 'Reassess the original order, not the monitoring scope. Check current state before any uncertain effect. Do not repeat completed actions or require unchanged approvals again.' } : {}), reply: retainedReply ? task.lastReply : "No retained turn result. Completion is unknown. Assess the original mandate; consider prior effects where relevant to the next action, without blindly replaying work.",
+        reconciliation: 'Reassess the original order, not the monitoring scope. Check current state before any uncertain effect. Do not repeat completed actions or require unchanged approvals again.' } : {}), reply: report ?? "No retained turn result. Completion is unknown. Assess the original mandate; consider prior effects where relevant to the next action, without blindly replaying work.",
       ...(task.closureOnly ? { closureReassessment: CLOSURE_REASSESSMENT } : {}),
       // Session history can contain many unrelated mandates. Only exact host-captured
       // task ancestry is evidence for this assessment; unscoped executions remain
@@ -4462,13 +4470,13 @@ export class Harness {
       if (plan.expiresAt !== undefined) task.expiresAt = plan.expiresAt;
       task.recoveryAdmission = { id: this.taskQueueId(task, task.depth + 1), depth: task.depth + 1, ...this.operatorSeen(s.key, input),
         next: task.next, original: task.original, expiresAt: task.expiresAt, repetitionReviewed: true };
-    } else if (plan?.state === "completed" && retainedReply) {
+    } else if (plan?.state === "completed" && report) {
       // Unknown/legacy tasks cannot be closed without a task-bound result.
       const priorRetry = task.recoveryRetry; // refused closures keep counting toward the backoff/ask limit
       task.recoveryRetry = undefined;
       task.supervisorDecision = { proposal: task.supervisorDecision?.proposal, verdict: "completed" };
       const closure = await this.closeOrderByEvidence(s, task, `assessment:${task.id}:${task.depth}:${task.taskRef?.generation ?? 0}`,
-        `Independent read-only reassessment of the retained result (no new work). Result:\n${task.lastReply}`, true, assessedRevision,
+        `Independent read-only reassessment of the retained result (no new work). Result:\n${report}`, true, assessedRevision,
         input.completionContext?.retained?.order?.laterOperatorMessagesSameConversation, this.operatorSnapshot.get(input));
       // An order that stays open (open todos, live child, changed revision) must stay
       // recoverable: same rule as turn settlement, never a silently completed open order.

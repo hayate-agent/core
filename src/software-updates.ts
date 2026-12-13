@@ -10,6 +10,7 @@ import { writeFileDurable } from "./durable.js";
 import { variantPolicy, resolveVariant, verifyVariantReview, applyVariant, variantPluginLock,
   type VariantPolicy, type VariantIdentity, type ResolvedVariant } from "./software-variants.js";
 import { retainedVariant, variantPayloadDigest } from "./software-variant-integrity.js";
+import { compareRelease, publicReleaseSource, reviewedReleaseNotes } from "./release-notes.js";
 
 export const softwareComponents = ["core", "plugins", "webui"] as const;
 export type SoftwareComponent = typeof softwareComponents[number];
@@ -347,13 +348,52 @@ export class NativeSoftwareUpdates {
         if (!/^[a-f0-9]{40}$/.test(lock.revision)) throw Error("invalid plugin lock");
         if (variant && lock.revision !== revisions.plugins) throw Error("Variant Plugins base must exactly match Core lock");
         if (lock.revision !== revisions.plugins && bundledPlugins === path.join(root, "plugins")) {
-          await this.command("git", ["fetch", "--depth=1", "origin", lock.revision], bundledPlugins);
+          await this.command("git", ["fetch", "--depth=64", "origin", lock.revision], bundledPlugins);
           const locked = path.join(root, "bundled-plugins");
           await this.command("git", ["worktree", "add", "--detach", locked, lock.revision], bundledPlugins);
           bundledPlugins = locked;
         }
       } catch (error) { if (variant || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-      const buildEnv = { HAYATE_PLUGIN_SOURCE: bundledPlugins,
+      component = "plugins"; stage = "release metadata";
+      const metadata = path.join(root, "plugins", "shared");
+      // Older plugin trees can be selected in a mixed-version install. Only new
+      // producers carry this contract; do not make a legacy tree unbootable.
+      if (existsSync(path.join(metadata, "runtime-release-info.mjs"))) {
+        await writeFileDurable(path.join(metadata, "plugin-source-revision.txt"), revisions.plugins + "\n");
+        await writeFileDurable(path.join(metadata, "plugin-runtime-build.json"), JSON.stringify({ schema: 1, revision: revisions.plugins, ...(variant ? { variant: variant.identity.binding } : {}) }) + "\n");
+      }
+      const comparison = async (c: SoftwareComponent, cwd: string, revision: string, previous?: string, paths?: string[]) => {
+        // Do not export titles from private or custom upstreams. The user can
+        // provide revision/variant-bound reviewed notes in those build contexts.
+        if (variant || !publicReleaseSource(c, this.policy.sources[c].repository) || this.policy.sources[c].branch !== "main") return undefined;
+        try {
+          return await compareRelease(this.runCommand, cwd, c, revision, previous, AbortSignal.any([this.abort.signal, AbortSignal.timeout(6000)]), paths);
+        } catch {
+          this.abort.signal.throwIfAborted();
+          // Managed publishers require notes. Native installs must still be able
+          // to activate an otherwise qualified update with incomplete Git history.
+          return undefined;
+        }
+      };
+      const put = async (file: string, value: unknown) => { if (value) await writeFileDurable(file, JSON.stringify(value) + "\n"); };
+      const previous = this.selection?.plan.revisions;
+      const coreDir = path.join(root, "core"), webDir = path.join(root, "webui"), pluginsDir = path.join(root, "plugins");
+      const variantBinding = variant?.identity.binding;
+      const notes = async (c: SoftwareComponent, cwd: string, file: string) =>
+        await reviewedReleaseNotes(path.join(cwd, file), c, revisions[c], variantBinding) ?? await comparison(c, cwd, revisions[c], previous?.[c]);
+      const coreNotes = existsSync(path.join(coreDir, "src/runtime-versions.ts")) ? await notes("core", coreDir, "scripts/core-release-notes.json") : undefined;
+      if (existsSync(path.join(metadata, "runtime-release-info.mjs"))) await put(path.join(metadata, "plugin-release-notes.json"), await notes("plugins", pluginsDir, "shared/plugin-release-notes.json"));
+      if (existsSync(path.join(webDir, "dashboard/public/update-center.js"))) await put(path.join(webDir, "scripts/webui-release-notes.json"), await notes("webui", webDir, "scripts/webui-release-notes.json"));
+      let bundledNotes: Awaited<ReturnType<typeof compareRelease>> | undefined;
+      if (existsSync(path.join(coreDir, "src/runtime-versions.ts")) && existsSync(lockFile)) {
+        const locked = JSON.parse(await readFile(lockFile, "utf8"));
+        bundledNotes = await reviewedReleaseNotes(path.join(coreDir, "scripts/bundled-plugin-release-notes.json"), "plugins", locked.revision, locked.variant?.binding);
+        if (!bundledNotes && bundledPlugins !== path.join(coreDir, "vendor/plugins") && locked.repository && publicReleaseSource("plugins", locked.repository) && locked.repository.replace(/\.git$/, "") === this.policy.sources.plugins.repository.replace(/\.git$/, "")) {
+          const lastLock = this.selection ? await readFile(path.join(this.directory, "releases", this.selection.release, "core/plugins.lock.json"), "utf8").then(JSON.parse).catch(() => undefined) : undefined;
+          bundledNotes = await comparison("plugins", bundledPlugins, locked.revision, lastLock?.revision, Object.keys(locked.files).map(name => "src/" + name));
+        }
+      }
+      const buildEnv = { HAYATE_PLUGIN_SOURCE: bundledPlugins, ...(variant ? { HAYATE_WEBUI_VARIANT: variant.identity.binding } : {}),
         PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ""}` };
       // The agent-link plugin ships its WebSocket runtime as a build artifact
       // (vendor/websocket.mjs is git-ignored). Without it the relay client and
@@ -406,6 +446,8 @@ export class NativeSoftwareUpdates {
         }
       }
       component = "core"; stage = "source identity metadata";
+      await put(path.join(coreDir, "dist/core-release-notes.json"), coreNotes);
+      await put(path.join(coreDir, "dist/bundled-plugin-release-notes.json"), bundledNotes);
       const corePackage = JSON.parse(await readFile(path.join(root, "core/package.json"), "utf8"));
       // Match only tags on the installed commit or its checked-out ancestors.
       // A newer uninstalled release must never become this runtime's version.

@@ -16,7 +16,7 @@ export function completionTimeout(configured?: number): number { return configur
  * read-only assessment, not effect replay or reset of productive budgets. */
 export function assessmentPolicyStamp(registry?: ValidatorRegistry, settings?: unknown, timeoutMs = DEFAULT_COMPLETION_TIMEOUT_MS): string | undefined {
   let p; try { p = registry?.current; } catch { return; } if (!p) return;
-  return `assessment-boundary-v4:${createHash("sha256").update(JSON.stringify([p.name, p.version, p.maxPromptBytes ?? 56000, p.maxAuthorityPromptBytes, timeoutMs, settings])).digest("hex")}`;
+  return `assessment-boundary-v5:${createHash("sha256").update(JSON.stringify([p.name, p.version, p.maxPromptBytes ?? 56000, p.maxAuthorityPromptBytes, timeoutMs, settings])).digest("hex")}`;
 }
 
 /** Model judge used once when a non-model classifier answers "uncertain". */
@@ -99,8 +99,11 @@ export async function assessCompletion(backend: ReviewBackend, input: Inbound, r
     // A provider's declared bound remains hard unless its trusted binding
     // explicitly opts into a larger authority budget backed by its transport.
     // Authority is never shortened; optional evidence is still projected.
-    if (prompt === undefined && provider.maxAuthorityPromptBytes !== undefined)
-      prompt = renderCompletionPrompt(strategy, input, reply, authorization!, now, provider.maxAuthorityPromptBytes);
+    // A clipped report is not a request for the worker to regenerate evidence.
+    // Use the explicitly advertised ceiling before freezing the shared judge input.
+    const clipped = () => prompt?.includes('[reply truncated]') || prompt?.includes('[reply omitted: prompt budget]');
+    if (provider.maxAuthorityPromptBytes !== undefined && (prompt === undefined || clipped()))
+      prompt = renderCompletionPrompt(strategy, input, reply, authorization!, now, provider.maxAuthorityPromptBytes) ?? prompt;
   }
   catch { diagnostic?.("unavailable"); return; }
   if (prompt === undefined) { diagnostic?.("unavailable"); return; }

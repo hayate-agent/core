@@ -50,6 +50,22 @@ function holdNextPrompt(session: import("./fakes.js").FakeSession) {
   };
 }
 
+for (const verdict of ['completed','blocked'] as const) test(`silent resumed task uses durable plan outcomes only with independent verdict: ${verdict}`,async t=>{
+  const {store}=await storeFixture(t); const key=msg('').sessionKey;
+  const ref=await store.enrollTask(key,'original','Verify the deployment','source','operator');
+  await store.beginTurn('result',key);
+  await store.settleTurn('result',key,{consumed:[],outbox:[],taskOutcome:{ref,expectedRevision:1,eventId:'result',technical:{state:'open'},plan:[{id:'one',sourceId:'source',kind:'verification',title:'Verify deployed revision',status:'done',outcome:'Revision abc matches the running service.'}]}});
+  let calls=0;
+  const h=new Harness({runtime:new FakeRuntime(),executionStore:store,now:()=>2000,taskLifecycle:{enabled:true,explicitChatJobs:true},assessmentPolicy:()=> 'old',completionCheck:async(_,evidence)=>{
+    calls++;assert.match(evidence,/Revision abc matches/);return {state:verdict};
+  }});
+  h.addChannel(new MemoryChannel());h.onStateChange=async()=>{};t.after(()=>h.stop(0));
+  h.restoreSessions([{key,tasks:[{id:'original',taskRef:ref,original:'Verify the deployment',state:'active',depth:1,recoveryEnrollment:'current',recoveryPolicyStamp:'old',recoveryRetry:{attempts:12,nextAt:999999,diagnostic:'invalid_response'}}]}]);
+  await h.recoverTasks(); h.releaseRestored();await h.drained();
+  assert.equal(calls,1);assert.equal(store.coreTask(ref.id)?.operatorStatus,verdict==='completed'?'done':'open');
+  assert.equal(h.state(key).tasks![0].state,verdict);assert.equal(h.state(key).tasks![0].recoveryRetry,undefined);
+});
+
 test("interrupted settlement commits task outcome with the turn", async t => {
   const { store, file } = await storeFixture(t);
   const ref = await store.enrollTask("room", "operator", "Original", "operator", "operator");

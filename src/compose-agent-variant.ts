@@ -4,7 +4,7 @@
  * Docker builds/tests separately without publisher/reader credentials. */
 import { mkdir, readFile, writeFile, copyFile } from "node:fs/promises";
 import path from "node:path";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { updateCommand, softwareUpdatePolicy, type SoftwareComponent } from "./software-updates.js";
 import { resolveVariant, variantPolicy, verifyVariantReview, applyVariant, variantPluginLock, hashVariant } from "./software-variants.js";
@@ -28,6 +28,12 @@ export async function composeAgentVariant(config: unknown, output: string): Prom
   }
   await applyVariant(variant, roots, output, updateCommand);
   await variantPluginLock(roots.core, roots.plugins, variant);
+  const pluginMetadata = path.join(roots.plugins, "shared");
+  if (existsSync(path.join(pluginMetadata, "runtime-release-info.mjs"))) {
+    const revision = variant.recipe.bases.plugins.revision;
+    await writeFile(path.join(pluginMetadata, "plugin-source-revision.txt"), revision + "\n");
+    await writeFile(path.join(pluginMetadata, "plugin-runtime-build.json"), JSON.stringify({ schema: 1, revision, variant: variant.identity.binding }) + "\n");
+  }
   const lock = JSON.parse(await readFile(path.join(roots.core, "plugins.lock.json"), "utf8"));
   // Docker cannot fetch fork-only/patched bytes from the upstream raw URL.
   // Materialize the exact hash-locked plugin inputs explicitly in its context.
@@ -58,7 +64,7 @@ export async function composeAgentVariant(config: unknown, output: string): Prom
   await writeFile(path.join(roots.webui, "variant-build-info.json"), JSON.stringify({ revision: variant.recipe.bases.webui.revision, variant: variant.identity }) + "\n");
   const webInputs = "COPY scripts ./scripts\nCOPY dashboard ./dashboard";
   if (!webDocker.includes(webInputs) || !webDocker.includes("RUN npm run build")) throw Error("Unsupported variant WebUI test layout");
-  await writeFile(path.join(roots.webui, "Dockerfile.variant"), webDocker.replace(webInputs, "COPY . .").replace("RUN npm run build", "RUN chown -R node:node /build\nUSER node\nENV HOME=/home/node\nRUN npm test && npm run build") +
+  await writeFile(path.join(roots.webui, "Dockerfile.variant"), webDocker.replace(webInputs, "COPY . .").replace("RUN npm run build", `ENV HAYATE_WEBUI_REVISION=${variant.recipe.bases.webui.revision} HAYATE_WEBUI_VARIANT=${variant.identity.binding}\nRUN chown -R node:node /build\nUSER node\nENV HOME=/home/node\nRUN npm test && npm run build`) +
     `\nCOPY variant-build-info.json /app/variant-build-info.json\nLABEL net.hayate.variant=${JSON.stringify(variant.identity.binding)}\n`);
   let webIgnore = ".git\nnode_modules\ndist\n";
   try { webIgnore = (await readFile(path.join(roots.webui, ".dockerignore"), "utf8")).split("\n").filter(line => !["test", "test/", "server", "server/"].includes(line.trim())).join("\n"); }

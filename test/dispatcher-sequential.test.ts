@@ -2208,6 +2208,19 @@ test("verified milestones permit more than twelve corrections of the same step",
   assert.equal(turns, 40);
 });
 
+test('rephrased demands for complete handoffs do not perpetually re-run workers', async t => {
+  let turns = 0;
+  const env = await setup(t, {
+    worker: () => `Evidence already present ${++turns}\nSTEP-STATUS: complete`,
+    verdict: () => JSON.stringify({ state:'continue', next:`Return handoff again ${turns}`,
+      repetitionReview:{evidence:`Existing report ${turns}`,reason:`Different phrasing ${turns}`} }),
+  });
+  const result = await env.run('Return the existing handoff');
+  assert.equal(result.diagnosticCode,'assessment-stalled');
+  assert.equal(turns,4);
+  assert.match(state(result.checkpoint).assessment!.reply,/STEP-STATUS: complete/);
+});
+
 test('independent useful corrections exceed twelve rounds without claiming milestone progress', async t => {
   let turns = 0;
   const env = await setup(t, {

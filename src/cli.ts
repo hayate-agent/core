@@ -5,6 +5,7 @@ import { hashtagModel } from "./hashtag-config.js";
 import { reasoningEffortNoneModels } from "./product-paths.js";
 import { BUILD_INFO } from "./build-info.js";
 import { readSoftwareVersions } from "./component-versions.js";
+import { activeCoreVersions, activeOverlay, createRuntimeVersions, type ActiveVersion } from "./runtime-versions.js";
 import { AgentLifecycle } from "./agent-lifecycle.js";
 import { OperatorModelPreferences } from "./operator-model-selection.js";
 import { StartupNotice, startupNoticeTarget } from "./startup-notice.js";
@@ -732,6 +733,16 @@ async function main(argv: string[]): Promise<void> {
     home: config.home, agent: config.agent, approvers: config.approvers, admins: config.admins,
   }, bundledGatewayModules());
   await gatewayManager.load();
+  let versionPublications = Promise.resolve();
+  function recordActiveVersions() {
+    const files = [...plugins.activePluginFiles, ...gatewayManager!.activePluginFiles];
+    versionPublications = versionPublications.then(async () => {
+      const overlays = await Promise.all(files.map(activeOverlay));
+      await runtimeVersions.record(await activeCoreVersions(overlays.filter((item): item is ActiveVersion => !!item)));
+    }).catch(() => log("[versions] active version history unavailable"));
+    return versionPublications;
+  }
+  gatewayManager.onActivation = () => { if (hostAdmissionReady && !stopping) void recordActiveVersions(); };
   // The update owner learns the loaded WebUI state from this process, at start and on every later change,
   // so a lifecycle activation/deactivation can never leave it with a stale view.
   const reportWebui = () => { if (process.send && process.connected) process.send({ type: "hayate-webui-state", webui: gatewayManager!.webuiLoaded() }, () => {}); };
@@ -937,6 +948,7 @@ async function main(argv: string[]): Promise<void> {
     log(`components unavailable: ${error instanceof Error ? error.message : error}`); return [] as string[];
   });
   let updateRestart: IdleRestartGate | undefined;
+  const runtimeVersions = createRuntimeVersions(config.home);
   // One owner for the update idle wait: slash command, WebUI (agentSettings) and settings.local.yaml.
   const updateIdleWait = {
     get: () => ({ seconds: settings.effective().updates?.idleWaitSeconds ?? IDLE_RESTART_MAX_WAIT_MS / 1000,
@@ -944,7 +956,7 @@ async function main(argv: string[]): Promise<void> {
     set: (value: number | undefined) => settings.setUpdateIdleWaitSeconds(value),
     pending: () => updateRestart?.pending ?? false,
   };
-  await plugins.load([...(config.plugins ?? []), ...defaultPluginFiles([...(config.plugins ?? []), ...componentPlugins], config.workItems), ...componentPlugins], { agent: config.agent, home: config.home, cwd: config.cwd, executionContexts: executionContextCapability, foregroundWork: work => harness.withForegroundWork(work), externalMcpToolGuard: 1, mcpTools: mcp.dashboardHost(config.cwd), mcpOAuth: mcp.webHost(config.cwd), agentSettings: {
+  await plugins.load([...(config.plugins ?? []), ...defaultPluginFiles([...(config.plugins ?? []), ...componentPlugins], config.workItems), ...componentPlugins], { agent: config.agent, home: config.home, cwd: config.cwd, executionContexts: executionContextCapability, foregroundWork: work => harness.withForegroundWork(work), externalMcpToolGuard: 1, mcpTools: mcp.dashboardHost(config.cwd), mcpOAuth: mcp.webHost(config.cwd), runtimeVersions: { version: 1, read: runtimeVersions.read }, agentSettings: {
     version: 1,
     get: () => { const { seconds, source } = updateIdleWait.get(); return { updateIdleWaitSeconds: seconds, source, min: 0, max: IDLE_RESTART_MAX_WAIT_LIMIT_SECONDS, restartPending: updateIdleWait.pending() }; },
     setUpdateIdleWaitSeconds: value => updateIdleWait.set(value),
@@ -1229,7 +1241,7 @@ async function main(argv: string[]): Promise<void> {
     }
     if (!persisted) { console.error("[state] shutdown snapshot was NOT saved; previous durable inbox retained"); code = 1; }
     if (unfinished.length) console.error(`[harness] ${unfinished.length} pending input(s) retained for their owning conversations`);
-    const cleanup = Promise.allSettled([owners, mcp.close(), memoryProvider.close(), extensionManager.stop(), policyManager.stop(), sessionProviderOwner?.close(), plugins.stop().then(() => executionContexts.drain())]);
+    const cleanup = Promise.allSettled([owners, versionPublications, mcp.close(), memoryProvider.close(), extensionManager.stop(), policyManager.stop(), sessionProviderOwner?.close(), plugins.stop().then(() => executionContexts.drain())]);
     await deadline.wait(cleanup.then(() => undefined), 3000, () => undefined);
     deadline.close();
     // The kernel releases the Home lock when this owner exits, never while its
@@ -1448,6 +1460,8 @@ async function main(argv: string[]): Promise<void> {
       harness.snapshotSessions(), new Set(harness.channels.keys())));
   };
   agentLifecycle.state("running");
+  await recordActiveVersions();
+  if (stopping) return;
   announceStartup();
   if (process.send && process.connected) process.send({ type: "hayate-runtime-ready", webui: gatewayManager.webuiLoaded() }, () => {});
   // Structural recovery, revocations and durable inbox publication above are

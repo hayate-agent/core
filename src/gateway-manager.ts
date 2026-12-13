@@ -1,6 +1,7 @@
 import path from "node:path";
 import { missingModule } from "./optional-web-module.js";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { realpath } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import type { Address, InboundAttachment } from "./types.js";
 import { verifyOutboundFile } from "./outbound-files.js";
@@ -12,6 +13,9 @@ import type { GatewayFactoryContext, GatewayInstance, GatewayModule } from "./ga
 /** Independently versioned trusted ESM gateway factories. Not a plugin sandbox. */
 export class GatewayManager {
   private readonly active = new Map<string, GatewayInstance>();
+  private readonly entrypoints = new WeakMap<GatewayInstance, string>();
+  get activePluginFiles(): readonly string[] { return [...this.active.values()].flatMap(instance => { const entry = this.entrypoints.get(instance); return entry ? [entry] : []; }); }
+  onActivation?: () => void;
   private readonly pending = new Map<string, { instance?: GatewayInstance; label: string; spec?: GatewayOverride }>();
   private readonly errors = new Map<string, string>();
   private changing = false;
@@ -56,12 +60,19 @@ export class GatewayManager {
       console.error("[gateway] Optional Web gateway is not installed; continuing without it");
       return undefined;
     }
-    url.searchParams.set("activation", randomUUID());
-    const module = (await import(url.href)).default as GatewayModule;
+    const pinned = await realpath(fileURLToPath(url)).then(pathToFileURL).catch(error => {
+      if (error.code !== "ENOENT") throw error;
+      return url;
+    });
+    pinned.searchParams.set("activation", randomUUID());
+    const module = (await import(pinned.href)).default as GatewayModule;
     if (module?.apiVersion !== 1 || typeof module.create !== "function") throw Error("Unsupported gateway module");
     const instance = await module.create(this.context);
     if (instance && (instance.channel?.name !== name || typeof instance.channel.start !== "function" || typeof instance.channel.stop !== "function" || typeof instance.channel.send !== "function")) throw Error("Invalid gateway instance");
-    if (instance && (!override?.module || module.updateAdmission === "foreground-owned")) this.supported.add(instance);
+    if (instance) {
+      this.entrypoints.set(instance, fileURLToPath(pinned));
+      if (!override?.module || module.updateAdmission === "foreground-owned") this.supported.add(instance);
+    }
     return instance;
   }
   async load(): Promise<void> {
@@ -144,6 +155,7 @@ export class GatewayManager {
             this.active.set(name, change.instance);
           } else this.active.delete(name);
           this.reconcileHome();
+          this.onActivation?.();
           if (this.pending.get(name) === change) this.pending.delete(name);
           if (name === "webui") this.onWebuiChange?.();
           if (this.generations.get(name) === generation) {
