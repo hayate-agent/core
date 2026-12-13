@@ -55,7 +55,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const all = readdirSync('test').filter(name => name.endsWith('.test.ts')).sort().map(name => `test/${name}`);
     const plan = testPlan(process.argv.slice(2), process.env, all);
     if (!plan.files.length) throw Error('No test files selected');
-    const result = spawnSync(process.execPath, ['--import', 'tsx', '--test', ...(plan.concurrency ? [`--test-concurrency=${plan.concurrency}`] : []), ...plan.files], {
+    const result = spawnSync(process.execPath, ['--import', 'tsx', '--test', '--test-reporter=spec', '--test-reporter-destination=stdout', '--test-reporter=tap', '--test-reporter-destination=node_modules/.hayate-validation.tap', ...(plan.concurrency ? [`--test-concurrency=${plan.concurrency}`] : []), ...plan.files], {
       stdio: 'inherit', env: { ...pythonTestEnv(process.env), ...plan.env, TMPDIR: temporary, TMP: temporary, TEMP: temporary },
     });
     if (result.error) throw result.error;

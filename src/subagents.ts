@@ -61,6 +61,12 @@ export class Subagents {
     if (!record) throw new ToolGuardError("ownership_lost", "Subagent ownership missing");
     if (this.harness.opts.taskLifecycle?.enabled && !record.taskRef ||
         record.taskRef && !this.harness.opts.executionStore?.taskIsOpen(record.taskRef)) throw new ToolGuardError("operator_task_closed", "Subagent operator task is closed, unresolved, missing or stale");
+    if (record.taskRef && this.harness.opts.executionStore?.derivedParent(record.taskRef)) {
+      const dep = record.dependency;
+      if (!dep?.taskRef || dep.taskRef.id !== record.taskRef.id || dep.taskRef.generation !== record.taskRef.generation || dep.taskId !== record.parentTaskId)
+        throw new ToolGuardError('ownership_lost', 'Missing derived subagent ancestry');
+      this.harness.guardDerivedTool(key, record);
+    }
     const parent = record.parentTaskId ? this.harness.sessions.get(record.parent) : undefined;
     if (record.parentTaskId && (parent?.tasks ?? (parent?.task ? [parent.task] : [])).some(task => task.id === record.parentTaskId && task.state === "stopped"))
       throw new ToolGuardError("execution_cancelled", "Subagent parent mandate stopped");

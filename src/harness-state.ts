@@ -45,6 +45,11 @@ export interface DurableTask {
   backgroundSteering?: string;
   /** Order whose authorized turn deferred this follow-up job (bounded per order). */
   backgroundParent?: string;
+  backgroundParentRef?: TaskRef;
+  /** Child completion wakes an assessment, never an effect replay. */
+  returnedToParent?: true;
+  followUpEvidence?: Array<{ id: string; report: string }>;
+  awaitingFollowUp?: true;
   /** Follow-up chain length from the original operator turn (job-from-job is bounded). */
   backgroundGeneration?: number;
   /** Carrier of open work left by a plain conversation turn (delegation or validated next step). */

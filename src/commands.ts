@@ -529,14 +529,17 @@ export const COMMANDS: Command[] = [
       const describe = (job: typeof jobs[number]) => `${job.id} · ${ctx.harness.orderRuntime(job.id) ?? job.technical.state} · ${job.original.slice(0, 140)}`;
       if (!action) return jobs.slice(-20).map(describe).join("\n") || "No background jobs in this chat.";
       const [jobId, questionId] = target.split(/\s+/, 2);
-      const job = jobs.find(job => job.id === jobId);
+      // Chat-turn carriers are deliberately hidden from the job list, but a
+      // delivered worker question still needs its exact authenticated answer.
+      const carrier = action === 'answer' && ids.has(jobId) && carriers.has(jobId) ? store.coreTask(jobId) : undefined;
+      const job = jobs.find(job => job.id === jobId) ?? (carrier?.backgroundJob ? carrier : undefined);
       if (!job) return "Unknown background job in this chat.";
       const questions = ctx.harness.backgroundJobQuestions(input.sessionKey, job.id, job.generation);
       if (action === "steer") return ctx.harness.steerBackgroundJob(input, job.id, target.slice(jobId.length).trim());
       if (action === "show" && target === jobId) return [describe(job), job.technical.evidence,
         ...questions.map(execution => `${execution.question!.id} · ${execution.question!.text}`)].filter(Boolean).join("\n");
       if (action === "answer" && job.operatorStatus === "open" && questionId) {
-        const matching = questions.filter(execution => execution.question?.id === questionId);
+        const matching = questions.filter(execution => execution.question?.id === questionId && (!carrier || execution.question.worker));
         const answer = target.slice(jobId.length).trimStart().slice(questionId.length).trim();
         if (matching.length !== 1 || !answer || answer.length > 8000) return "No matching open question, or invalid answer.";
         await store.answer(input.sessionKey, matching[0]!.id, questionId, answer, true, undefined, { id: job.id, generation: job.generation });

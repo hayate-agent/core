@@ -1,3 +1,4 @@
+import { graphReady } from './work-graph.js';
 import { recoveryBlock, type ExecutionRecoveryPolicy } from "./execution-recovery.js";
 import { validateWorkerPin } from "./model-roles.js";
 import { executionDecisionRevision, ExecutionClaimConflict, ExecutionDecisionConflict, ExecutionDeadlineExpired, ExecutionWorkerFailure, ExecutionAssessmentHold, ExecutionAssessmentStalled, type Execution, type ExecutionEvent, type ExecutionStore } from "./execution.js";
@@ -223,7 +224,8 @@ export class Dispatcher {
   }
   private async schedule(): Promise<void> {
     void this.flushEvents().catch(this.report);
-    const tasks = this.store.list().filter(task => this.store.executionTaskAllowed(task) && !task.ownershipHold && task.recoveryEnrollment !== "held-legacy" &&
+    const rows = this.store.list();
+    const tasks = rows.filter(task => graphReady(task, rows) && this.store.executionTaskAllowed(task) && !task.ownershipHold && task.recoveryEnrollment !== "held-legacy" &&
       !this.store.parentTakeoverActive(task) &&
       !this.active.has(task.id) && this.parentEnabled(task.parent) && !!this.strategyFor(task) &&
       (task.status === "ready" && this.store.assessmentDue(task) ||
@@ -436,7 +438,10 @@ export class Dispatcher {
   async control(parent: string, id: string, action: "pause" | "resume" | "cancel"): Promise<void> {
     if (!this.store.list(parent).some(task => task.id === id)) throw Error("Unknown execution in this conversation");
     await this.store.control(id, action);
-    if (action !== "resume") this.active.get(id)?.abort.abort();
+    if (action !== "resume") {
+      this.active.get(id)?.abort.abort();
+      for (const row of this.store.list(parent)) if (row.graph && !row.token) this.active.get(row.id)?.abort.abort();
+    }
     await this.kick();
   }
   /** Host fence: durable cancellation alone does not mean execution has drained. */

@@ -70,6 +70,7 @@ export function executionRecoveryHash(task: Readonly<Execution>): string {
 }
 
 /** Expected contention with a control or another claimant, not a storage failure. */
+import { graphEdges, graphReady } from './work-graph.js';
 export class ExecutionClaimConflict extends Error {}
 /** New parent data invalidated a verdict, not the retained worker evidence. */
 export class ExecutionDecisionConflict extends Error {}
@@ -135,6 +136,7 @@ export class ExecutionWorkerFailure extends Error {
 
 export type ExecutionStatus = "ready" | "running" | "paused" | "blocked" | "completed" | "cancelled";
 export interface Execution {
+  graph?: import('./work-graph.js').WorkNode;
   /** Old paused failures require explicit resolution, not automatic retry on upgrade. */
   recoveryEnrollment?: "current" | "held-legacy";
   id: string;
@@ -555,6 +557,7 @@ export class ExecutionStore {
       // commit, AFTER joining the serialized queue and checking writability.
       // Never decide from an unlocked snapshot before preceding writes settle.
       if (shouldCommit && !shouldCommit()) return structuredClone(result);
+      this.reconcileGraphHolds(draft);
       await this.commit(draft);
       return structuredClone(result);
     });
@@ -1120,6 +1123,9 @@ export class ExecutionStore {
   taskBinding(sessionKey: string, taskId: string): TaskRef | undefined {
     return structuredClone(this.data.taskBook?.bindings.find(b => b.sessionKey === sessionKey && b.taskId === taskId)?.ref);
   }
+  derivedParent(ref: TaskRef): TaskRef | undefined {
+    return structuredClone(this.data.taskBook?.tasks.find(t => t.id === ref.id)?.derivedFrom);
+  }
   taskIsOpen(ref: TaskRef): boolean { return !!this.data.taskBook && taskOpen(this.data.taskBook, ref); }
   executionTaskAllowed(execution: Execution): boolean {
     return execution.dependency?.taskRef ? this.taskIsOpen(execution.dependency.taskRef) : !this.retention.enforceTaskAuthority;
@@ -1134,10 +1140,10 @@ export class ExecutionStore {
   observeSourceSeq(seq: number): void {
     if (Number.isSafeInteger(seq) && seq >= 1) this.seqFloor = Math.max(this.seqFloor, seq);
   }
-  enrollTask(sessionKey: string, taskId: string, original: string, sourceId: string, kind: "operator" | "schedule" | "legacy", reservedSeq?: number, backgroundJob?: true): Promise<TaskRef> {
+  enrollTask(sessionKey: string, taskId: string, original: string, sourceId: string, kind: "operator" | "schedule" | "legacy" | "derived", reservedSeq?: number, backgroundJob?: true, parent?: TaskRef): Promise<TaskRef> {
     return this.mutate(draft => {
       const book = draft.taskBook ??= { tasks: [], bindings: [] };
-      const ref = enrollTask(book, { sessionKey, taskId }, original, sourceId, kind, this.now(), reservedSeq, backgroundJob);
+      const ref = enrollTask(book, { sessionKey, taskId }, original, sourceId, kind, this.now(), reservedSeq, backgroundJob, parent);
       for (const execution of draft.executions) if (execution.parent === sessionKey && execution.dependency?.taskId === taskId && !execution.dependency.taskRef) {
         if (execution.dependency.original !== original) throw Error("Execution/task original scope conflict");
         execution.dependency = { ...execution.dependency, taskRef: structuredClone(ref) };
@@ -1366,9 +1372,58 @@ export class ExecutionStore {
     return !this.parentOwnsTask(task) && !task.ownershipHold && (task.assessmentRetryAt === undefined || task.assessmentRetryAt <= this.now()) &&
       (task.workerRetry === undefined || task.workerRetry.nextAt <= this.now());
   }
+  /** Dependency holds are distinct from a manual pause or an uncertain effect.
+   * Recover only our own holds. Independent branches may still make progress. */
+  private reconcileGraphHolds(draft: Ledger): void {
+    const nodes = draft.executions.filter(t => t.graph);
+    if (!nodes.length) return;
+    const byId = new Map(nodes.map(t => [t.id, t]));
+    for (const task of nodes.sort((a,b) => a.graph!.index - b.graph!.index)) {
+      const graph = task.graph!;
+      if (task.status !== 'ready' && !(task.status === 'blocked' && graph.waitingOn)) continue;
+      const failed = graph.after.find(id => {
+        const prior = byId.get(id);
+        return !prior || prior.status === 'cancelled' || (prior.status === 'completed' && !prior.result?.trim()) ||
+          ((prior.status === 'blocked' || prior.status === 'paused') && !prior.workerRetry && !prior.graph?.pausedByGroup);
+      });
+      if (failed === graph.waitingOn) continue;
+      if (failed) {
+        task.status = 'blocked'; graph.waitingOn = failed;
+        this.event(draft, task, 'status', `Abhängigkeit ${failed} blockiert oder ohne Ergebnis. Status und Evidenz prüfen; fehlenden Schritt klären oder Plan abbrechen.`, true);
+      } else {
+        delete graph.waitingOn; task.status = 'ready';
+        this.event(draft, task, 'status', 'Abhängigkeit wieder in Bearbeitung.');
+      }
+    }
+  }
+  /** Persist the entire graph and release the planner's slot in one ledger commit. */
+  splitGraph(id: string, token: string, plan: import('./dispatcher-sequential.js').SequentialState, edges: number[][]): Promise<void> {
+    return this.mutate(draft => {
+      const root = this.owned(draft, id, token);
+      if (root.strategy !== 'sequential' || root.graph || root.intent || root.checkpoint || root.decisions?.length || root.pinned ||
+          root.parentStopped || !root.dependency?.taskId || !this.executionTaskAllowed(root) ||
+          !graphEdges(edges, plan.plan.length) || !plan.plan.every(validExecutionFollowUp) || draft.executions.length + edges.length > 2000)
+        throw new ExecutionClaimConflict('Plan no longer eligible for splitting');
+      const ids = edges.map(() => randomUUID());
+      const size = ids.length;
+      for (const [index, step] of plan.plan.entries()) {
+        const node: Execution = { id: ids[index], requestId: `graph:${ids[index]}`, parent: root.parent, input: root.input,
+          strategy: root.strategy, strategyVersion: root.strategyVersion, dependency: structuredClone(root.dependency), origin: root.origin,
+          status: 'ready', restarts: 0, recoveryEnrollment: 'current', graph: { group: id, index, size, after: edges[index].map(i => ids[i]), ...(root.requestId.startsWith('inspect:') ? { inspection: true as const } : {}) },
+          checkpoint: JSON.stringify({ ...plan, plan: [step] }) };
+        draft.executions.push(node);
+        this.event(draft, node, 'accepted', `Graph ${id.slice(0,8)} · ${index + 1}/${size} · ${edges[index].length ? 'wartet auf ' + edges[index].map(i => i + 1).join(', ') : 'bereit'}`);
+      }
+      root.graph = { group: id, index: size, size, after: ids };
+      root.checkpoint = JSON.stringify({ ...plan, plan: [{ task: 'Reconcile the prerequisite reports against the original request. Report gaps, never repeat their effects.', role: 'medium', reason: 'Join independently validated worker results', evidence: 'Combined results with evidence and any gaps' }] });
+      root.status = 'ready'; delete root.token;
+      this.event(draft, root, 'status', `Parallelplan: ${size} reguläre Worker, ${edges.filter(e => !e.length).length} sofort bereit, danach Abgleich.`);
+    });
+  }
   claim(id: string, current?: RecoveryStrategy & { strategy: string }, policy?: ExecutionRecoveryPolicy): Promise<Execution> {
     return this.mutate(draft => {
       const task = this.find(draft, id);
+      if (!graphReady(task, draft.executions)) throw new ExecutionClaimConflict('Waiting for dependencies');
       if (this.retention.enforceTaskAuthority && !task.dependency?.taskRef) throw new ExecutionClaimConflict("Operator task authority missing");
       if (task.dependency?.taskRef && (!draft.taskBook || !taskOpen(draft.taskBook, task.dependency.taskRef))) throw new ExecutionClaimConflict("Operator task is closed or stale");
       if (this.parentOwnsTask(task, draft.turns))
@@ -1599,6 +1654,19 @@ export class ExecutionStore {
   /** Parent is supplied by the authenticated host session, never tool arguments.
    * wake is trusted strategy code proving a retained assessment boundary.
    * Recording never changes a token, clears intent, or grants replay authority. */
+  private propagateGraphDecision(draft: Ledger, root: Execution, decision: ExecutionDecision): void {
+    if (root.graph?.group !== root.id) return;
+    for (const node of draft.executions) {
+      if (node.graph?.group !== root.id || node.id === root.id || node.parent !== root.parent || ['completed','cancelled'].includes(node.status)) continue;
+      const receipts = node.decisions ??= [];
+      const requestId = `graph:${root.id}:${decision.revision}`;
+      const copy: ExecutionDecision = { requestId, revision: nextDecisionRevision(receipts), recordedAt: decision.recordedAt, state: 'pending', text: decision.text };
+      if (receipts.length >= 32 || receipts.some(d => d.requestId === requestId) || decisionDataBytes([...receipts,copy]) > 16000)
+        throw Error('Graph steering conflict or full decision window; no decision committed');
+      receipts.push(copy);
+      this.event(draft,node,'status',`Graph decision ${requestId} pending`);
+    }
+  }
   recordDecision(parent: string, id: string, requestId: string, text: string,
       wake?: (task: Readonly<Execution>) => boolean, expectedRevision?: number): Promise<ExecutionDecision> {
     return this.mutate(async draft => {
@@ -1621,6 +1689,7 @@ export class ExecutionStore {
       if (decisionDataBytes([...receipts, receipt]) > 16000)
         throw Error("Execution decision data limit reached; use plugin_dispatch_decisions consolidate for explicitly superseded applied steering, originals remain archived");
       receipts.push(receipt);
+      this.propagateGraphDecision(draft,task,receipt);
       if (!task.token && !task.recoveryReason && !(task.question && task.question.answer === undefined) && wake?.(structuredClone(task))) {
         if (["blocked", "paused"].includes(task.status) && task.diagnosticCode !== "manual-pause") task.status = "ready";
         if (task.status === "ready") {
@@ -1685,6 +1754,7 @@ export class ExecutionStore {
         }
       }
       task.decisions = active;
+      this.propagateGraphDecision(draft,task,receipt);
       if (!task.token && !task.recoveryReason && !(task.question && task.question.answer === undefined) && wake?.(structuredClone(task))) {
         if (["blocked", "paused"].includes(task.status) && task.diagnosticCode !== "manual-pause") task.status = "ready";
         if (task.status === "ready") { delete task.assessmentRetryAt; if (task.workerRetry) task.workerRetry.nextAt = this.now(); }
@@ -1827,7 +1897,8 @@ export class ExecutionStore {
         task.diagnosticCode = "empty-result";
         this.event(draft, task, "status", "empty-result: Worker abgeschlossen ohne Ergebnis-Text; leeres Ergebnis ist markiert, kein Fehler. Ergebnis prüfen und bei Bedarf neu einreichen oder explizit auflösen.");
       }
-      this.event(draft, task, "result", result);
+      if (task.graph && task.graph.group !== id) this.event(draft, task, 'status', `Graph ${task.graph.group.slice(0,8)} · ${task.graph.index+1}/${task.graph.size} abgeschlossen`);
+      else this.event(draft, task, "result", result);
     });
   }
   /** One startup fence for all retained stops, not one full ledger clone per task. */
@@ -1996,6 +2067,21 @@ export class ExecutionStore {
     return this.mutate(draft => {
       const task = this.find(draft, id);
       if (["completed", "cancelled"].includes(task.status)) return;
+      if (task.graph?.waitingOn && action === 'pause') { delete task.graph.waitingOn; task.status = 'ready'; }
+      if (task.graph?.group === id) {
+        for (const other of draft.executions) {
+          if (other.id === id || other.graph?.group !== task.graph.group || ['completed','cancelled'].includes(other.status)) continue;
+          if (action === 'cancel') { other.status = 'cancelled'; other.terminalAt = this.now(); delete other.token; }
+          else if (action === 'pause' && ['running','ready'].includes(other.status)) {
+            other.status = other.intent ? 'blocked' : 'paused'; other.diagnosticCode = 'manual-pause'; delete other.token;
+            if (!other.intent) other.graph.pausedByGroup = true;
+          } else if (action === 'resume' && other.graph.pausedByGroup && other.status === 'paused' && !other.intent) {
+            other.status = 'ready'; delete other.diagnosticCode; delete other.graph.pausedByGroup;
+          } else continue;
+          other.controlRevision = (other.controlRevision ?? 0) + 1;
+          this.event(draft, other, 'status', other.status);
+        }
+      }
       task.controlRevision = (task.controlRevision ?? 0) + 1;
       if (!Number.isSafeInteger(task.controlRevision)) throw Error("Execution control revision exhausted");
       if (action === "resume") {
@@ -2226,7 +2312,8 @@ export class ExecutionStore {
       for (const task of draft.executions) if (["completed", "cancelled"].includes(task.status)) task.terminalAt ??= this.now();
       const protectedIds = this.retention.protectedExecutions?.() ?? new Set<string>();
       const unacknowledged = new Set(draft.events.map(event => event.executionId));
-      const eligible = draft.executions.filter(task => (parent === undefined || task.parent === parent) &&
+      const liveGroups = new Set(draft.executions.filter(t => t.graph && !['completed','cancelled'].includes(t.status)).map(t => t.graph!.group));
+      const eligible = draft.executions.filter(task => (!task.graph || !liveGroups.has(task.graph.group)) && (parent === undefined || task.parent === parent) &&
         archivable(task, protectedIds, unacknowledged) && task.terminalAt !== undefined && this.now() - task.terminalAt >= minimumAgeMs &&
         // Size pressure never removes the owner's contradictory-completion recovery path early.
         !(forced && reopenable(task)));

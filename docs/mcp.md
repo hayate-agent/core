@@ -166,7 +166,7 @@ cancel, credential persistence and logout, native TUI wizard, and the actual
 WebUI HTTP-to-Harness command path. It does not claim acceptance against a specific
 production OAuth provider or every reverse-proxy/TLS configuration.
 
-The SDK's management primitives are not exported at its root in pinned PI 1.4.0.
+The SDK's management primitives are not exported at its root in pinned PI 1.10.0.
 `runtime/pi-mcp-management.ts` is the single isolated compatibility binding to
 those installed modules. Dependency upgrades must pass these real integration
 tests; no CLI subprocess is used to manage or authenticate servers.

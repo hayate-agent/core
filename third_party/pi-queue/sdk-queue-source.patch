@@ -1,23 +1,13 @@
-diff --git a/packages/agent/src/agent.ts b/packages/agent/src/agent.ts
-index c0a482d3a..1d989255c 100644
 --- a/packages/agent/src/agent.ts
 +++ b/packages/agent/src/agent.ts
-@@ -146,16 +146,28 @@ export interface AgentOptions {
- 	identity?: ClientIdentity;
- }
- 
+@@ -148,0 +149,3 @@
 +/** Opaque identity for one queued message. A handle is valid only for its originating agent. */
 +export type QueuedMessageHandle = object;
 +
- class PendingMessageQueue {
+@@ -150 +153 @@
 -	private messages: AgentMessage[] = [];
 +	private messages: { message: AgentMessage; handle: QueuedMessageHandle }[] = [];
- 	public mode: QueueMode;
- 
- 	constructor(mode: QueueMode) {
- 		this.mode = mode;
- 	}
- 
+@@ -157,2 +160,11 @@
 -	enqueue(message: AgentMessage): void {
 -		this.messages.push(message);
 +	enqueue(message: AgentMessage): QueuedMessageHandle {
@@ -31,32 +21,18 @@ index c0a482d3a..1d989255c 100644
 +		if (index < 0) return false;
 +		this.messages.splice(index, 1);
 +		return true;
- 	}
- 
- 	hasItems(): boolean {
-@@ -163,9 +175,9 @@ class PendingMessageQueue {
- 	}
- 
- 	peek(): AgentMessage[] {
+@@ -166 +178 @@
 -		if (this.mode === "all") return this.messages.slice();
 +		if (this.mode === "all") return this.messages.map((entry) => entry.message);
- 		const first = this.messages[0];
+@@ -168 +180 @@
 -		return first ? [first] : [];
 +		return first ? [first.message] : [];
- 	}
- 
- 	drain(): AgentMessage[] {
-@@ -305,13 +317,19 @@ export class Agent {
- 	}
- 
- 	/** Queue a message to be injected after the current assistant turn finishes. */
+@@ -308,2 +320,2 @@
 -	steer(message: AgentMessage): void {
 -		this.steeringQueue.enqueue(message);
 +	steer(message: AgentMessage): QueuedMessageHandle {
 +		return this.steeringQueue.enqueue(message);
- 	}
- 
- 	/** Queue a message to run only after the agent would otherwise stop. */
+@@ -313,2 +325,8 @@
 -	followUp(message: AgentMessage): void {
 -		this.followUpQueue.enqueue(message);
 +	followUp(message: AgentMessage): QueuedMessageHandle {
@@ -67,49 +43,23 @@ index c0a482d3a..1d989255c 100644
 +	 * it must not be interpreted as proof that the message was processed. */
 +	removeQueuedMessage(handle: QueuedMessageHandle): boolean {
 +		return this.steeringQueue.remove(handle) || this.followUpQueue.remove(handle);
- 	}
- 
- 	/** Remove all queued steering messages. */
-diff --git a/packages/coding-agent/src/core/agent-session.ts b/packages/coding-agent/src/core/agent-session.ts
-index 3a9174cf6..bfa849d5e 100644
 --- a/packages/coding-agent/src/core/agent-session.ts
 +++ b/packages/coding-agent/src/core/agent-session.ts
-@@ -393,6 +393,7 @@ export class AgentSession {
- 
- 	/** Tracks pending steering messages for UI display. Removed when delivered. */
- 	private _steeringMessages: string[] = [];
+@@ -449,0 +450 @@
 +	private _queuedInputs = new Map<object, { message: AgentMessage; text: string; behavior: "steer" | "followUp" }>();
- 	/** Tracks pending follow-up messages for UI display. Removed when delivered. */
- 	private _followUpMessages: string[] = [];
- 	/** Messages queued to be included with the next user prompt as context ("asides"). */
-@@ -1121,10 +1122,12 @@ export class AgentSession {
- 		// This ensures the UI sees the updated queue state
- 		if (event.type === "message_start" && event.message.role === "user") {
- 			this._overflowRecoveryAttempted = false;
+@@ -1212,3 +1213,3 @@
 -			const messageText = contentText(event.message.content, "");
--			if (messageText) {
+-			// Check steering queue first
+-			const steeringIndex = this._steeringMessages.indexOf(messageText);
 +			const tracked = [...this._queuedInputs].find(([, entry]) => entry.message === event.message);
 +			if (tracked) this._queuedInputs.delete(tracked[0]);
-+			const messageText = tracked?.[1].text;
-+			if (messageText !== undefined) {
- 				// Check steering queue first
--				const steeringIndex = this._steeringMessages.indexOf(messageText);
-+				const steeringIndex = tracked?.[1].behavior === "followUp" ? -1 : this._steeringMessages.indexOf(messageText);
- 				if (steeringIndex !== -1) {
- 					this._steeringMessages.splice(steeringIndex, 1);
- 					this._emitQueueUpdate();
-@@ -2239,6 +2242,7 @@ export class AgentSession {
- 		images: ImageContent[] | undefined,
- 		behavior: "steer" | "followUp",
- 		source: InputSource,
++			const steeringIndex = tracked?.[1].behavior === 'steer' ? this._steeringMessages.indexOf(tracked[1].text) : -1;
+@@ -1220 +1221 @@
+-				const followUpIndex = this._followUpMessages.indexOf(messageText);
++				const followUpIndex = tracked?.[1].behavior === 'followUp' ? this._followUpMessages.indexOf(tracked[1].text) : -1;
+@@ -2416,0 +2418 @@
 +		onQueued?: (handle: object) => void,
- 	): Promise<QueuedInputDisposition> {
- 		if (text.startsWith("/")) {
- 			this._throwIfExtensionCommand(text);
-@@ -2255,11 +2259,10 @@ export class AgentSession {
- 		let expandedText = this._expandSkillCommand(processedInput.text);
- 		expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
- 
+@@ -2433,5 +2435,4 @@
 -		if (behavior === "steer") {
 -			await this._queueSteer(expandedText, processedInput.images);
 -		} else {
@@ -119,85 +69,39 @@ index 3a9174cf6..bfa849d5e 100644
 +			? await this._queueSteer(expandedText, processedInput.images)
 +			: await this._queueFollowUp(expandedText, processedInput.images);
 +		onQueued?.(handle);
- 		return "queued";
- 	}
- 
-@@ -2275,9 +2278,9 @@ export class AgentSession {
- 	async steer(
- 		text: string,
- 		images?: ImageContent[],
+@@ -2453 +2454 @@
 -		options?: { source?: InputSource },
 +		options?: { source?: InputSource; onQueued?: (handle: object) => void },
- 	): Promise<QueuedInputDisposition> {
+@@ -2455 +2456 @@
 -		return this._queueUserInput(text, images, "steer", options?.source ?? "interactive");
 +		return this._queueUserInput(text, images, "steer", options?.source ?? "interactive", options?.onQueued);
- 	}
- 
- 	/**
-@@ -2291,39 +2294,41 @@ export class AgentSession {
- 	async followUp(
- 		text: string,
- 		images?: ImageContent[],
+@@ -2469 +2470 @@
 -		options?: { source?: InputSource },
 +		options?: { source?: InputSource; onQueued?: (handle: object) => void },
- 	): Promise<QueuedInputDisposition> {
+@@ -2471 +2472 @@
 -		return this._queueUserInput(text, images, "followUp", options?.source ?? "interactive");
 +		return this._queueUserInput(text, images, "followUp", options?.source ?? "interactive", options?.onQueued);
- 	}
- 
- 	/**
- 	 * Internal: Queue a steering message (already expanded, no extension command check).
- 	 */
+@@ -2477 +2478 @@
 -	private async _queueSteer(text: string, images?: ImageContent[]): Promise<void> {
 +	private async _queueSteer(text: string, images?: ImageContent[]): Promise<object> {
- 		this._steeringMessages.push(text);
- 		this._emitQueueUpdate();
- 		const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
- 		if (images) {
- 			content.push(...images);
- 		}
--		this.agent.steer({
--			role: "user",
--			content,
--			timestamp: Date.now(),
--		});
-+		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
+@@ -2486 +2487,3 @@
+-		this.agent.steer(message);
 +		const handle = this.agent.steer(message);
-+		this._queuedInputs.set(handle, { message, text, behavior: "steer" });
++		this._queuedInputs.set(handle, { message, text, behavior: 'steer' });
 +		return handle;
- 	}
- 
- 	/**
- 	 * Internal: Queue a follow-up message (already expanded, no extension command check).
- 	 */
+@@ -2492 +2495 @@
 -	private async _queueFollowUp(text: string, images?: ImageContent[]): Promise<void> {
 +	private async _queueFollowUp(text: string, images?: ImageContent[]): Promise<object> {
- 		this._followUpMessages.push(text);
- 		this._emitQueueUpdate();
- 		const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
- 		if (images) {
- 			content.push(...images);
- 		}
--		this.agent.followUp({ role: "user", content, timestamp: Date.now() });
-+		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
+@@ -2501 +2504,3 @@
+-		this.agent.followUp(message);
 +		const handle = this.agent.followUp(message);
-+		this._queuedInputs.set(handle, { message, text, behavior: "followUp" });
++		this._queuedInputs.set(handle, { message, text, behavior: 'followUp' });
 +		return handle;
- 	}
- 
- 	/**
-@@ -2466,6 +2471,7 @@ export class AgentSession {
- 	clearQueue(): { steering: string[]; followUp: string[] } {
- 		const steering = [...this._steeringMessages];
- 		const followUp = [...this._followUpMessages];
+@@ -2658,0 +2664 @@
 +		this._queuedInputs.clear();
- 		this._steeringMessages = [];
- 		this._followUpMessages = [];
- 		this.agent.clearAllQueues();
-@@ -2473,6 +2479,18 @@ export class AgentSession {
- 		return { steering, followUp };
- 	}
- 
+@@ -2663,0 +2670,12 @@
++	}
++
 +	/** Remove only the specified pending input. False does not prove delivery. */
 +	removeQueuedInput(handle: object): boolean {
 +		const entry = this._queuedInputs.get(handle);
@@ -208,8 +112,3 @@ index 3a9174cf6..bfa849d5e 100644
 +		if (index !== -1) queue.splice(index, 1);
 +		this._emitQueueUpdate();
 +		return true;
-+	}
-+
- 	/** Number of pending messages (includes both steering and follow-up) */
- 	get pendingMessageCount(): number {
- 		return this._steeringMessages.length + this._followUpMessages.length;

@@ -71,7 +71,7 @@ test("actual SDK separates shared policy, dispatch tool protocol, worker and too
   try {
     await planner.prompt("Plan the bounded fixture; no execution.");
     assert.ok(planner.session.systemPrompt.startsWith(DISPATCH_PLAN_SYSTEM_PROMPT));
-    assert.equal(planner.session.systemPrompt.replace(DISPATCH_PLAN_SYSTEM_PROMPT, "").trim(), `<cwd>\n${home}\n</cwd>`, "SDK planner adds only cwd, not Main policy");
+    assert.equal(planner.session.systemPrompt.replace(DISPATCH_PLAN_SYSTEM_PROMPT, "").trim(), `<model>\nYou are powered by the model Offline fixture (id: model, provider: separation-fixture).\n</model>\n\n<cwd>\n${home}\n</cwd>`, "SDK planner adds only model identity and cwd, not Main policy");
     assert.deepEqual(planner.session.getActiveToolNames(), []);
     assert.doesNotMatch(JSON.stringify(requests.at(-1)), /# Agent foundation|# Tool results|Dispatcher work is asynchronous/);
   } finally { await planner.dispose(); }

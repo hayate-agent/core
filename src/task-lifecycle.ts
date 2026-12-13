@@ -17,7 +17,8 @@ export interface CoreTask {
   operatorStatus: "open" | "done" | "unresolved";
   original: string;
   /** `seq`: book-wide monotonic ingress order (clock-independent); absent on legacy sources. */
-  sources: Array<{ id: string; text: string; at: number; kind: "operator" | "schedule"; seq?: number }>;
+  derivedFrom?: TaskRef;
+  sources: Array<{ id: string; text: string; at: number; kind: "operator" | "schedule" | "derived"; seq?: number }>;
   lastOperatorAt: number; createdAt: number;
   /** Explicit schedules never expire just because nobody mentions them in chat. */
   scheduled: boolean;
@@ -63,7 +64,7 @@ export function validateTaskBook(book: TaskBook): void {
         !["open", "done", "unresolved"].includes(t.operatorStatus) || !nonempty(t.original, 16 * 1024 * 1024) ||
         !Number.isSafeInteger(t.createdAt) || !Number.isSafeInteger(t.lastOperatorAt) || typeof t.scheduled !== "boolean" ||
         !Array.isArray(t.sources) || !t.sources.length || t.sources.length > 64 ||
-        t.sources.some(s => !nonempty(s.id, 256) || !nonempty(s.text, 16 * 1024 * 1024) || !Number.isSafeInteger(s.at) || !["operator", "schedule"].includes(s.kind) ||
+        t.sources.some(s => !nonempty(s.id, 256) || !nonempty(s.text, 16 * 1024 * 1024) || !Number.isSafeInteger(s.at) || !["operator", "schedule", "derived"].includes(s.kind) ||
           s.seq !== undefined && (!Number.isSafeInteger(s.seq) || s.seq < 1)) ||
         !t.technical || !["unknown", "open", "running", "waiting", "blocked", "completed", "failed"].includes(t.technical.state) ||
         t.technical.evidence !== undefined && !nonempty(t.technical.evidence, 8000) ||
@@ -77,6 +78,12 @@ export function validateTaskBook(book: TaskBook): void {
     ids.add(t.id); if (t.plan) validatePlan(t, t.plan);
   }
   const byId = new Map(book.tasks.map(task => [task.id, task]));
+  for (const t of book.tasks) {
+    if (t.derivedFrom !== undefined || t.sources[0].kind === 'derived') {
+      if (!validTaskRef(t.derivedFrom) || !t.backgroundJob || t.sources[0].kind !== 'derived' || t.id === t.derivedFrom.id ||
+          (byId.get(t.derivedFrom.id)?.generation ?? 0) < t.derivedFrom.generation) throw Error('Invalid derived job ancestry');
+    }
+  }
   const bindings = new Set<string>();
   for (const b of book.bindings) {
     const key = JSON.stringify([b.sessionKey, b.taskId]);
@@ -194,15 +201,17 @@ export function sourceSeqOf(book: TaskBook | undefined): number {
   return book ? Math.max(book.sourceSeq ?? 0, 0, ...book.tasks.flatMap(t => t.sources.map(s => s.seq ?? 0))) : 0;
 }
 export function enrollTask(book: TaskBook, binding: Omit<TaskBinding, "ref">, original: string, sourceId: string,
-  kind: "operator" | "schedule" | "legacy", now: number, reservedSeq?: number, backgroundJob?: true): TaskRef {
+  kind: "operator" | "schedule" | "legacy" | "derived", now: number, reservedSeq?: number, backgroundJob?: true, parent?: TaskRef): TaskRef {
+  if (kind === 'derived' && (!parent || !backgroundJob || !taskOpen(book, parent) || !book.bindings.some(b => b.sessionKey === binding.sessionKey && b.ref.id === parent.id && b.ref.generation === parent.generation))) throw Error('Open same-conversation parent required');
   const old = book.bindings.find(b => b.sessionKey === binding.sessionKey && b.taskId === binding.taskId);
   if (old) {
-    if (book.tasks.find(t => t.id === old.ref.id)?.original !== original) throw Error("Task original scope conflict");
+    const existing = book.tasks.find(t => t.id === old.ref.id);
+    if (existing?.original !== original || existing?.derivedFrom?.id !== parent?.id || existing?.derivedFrom?.generation !== parent?.generation) throw Error("Task original scope conflict");
     return old.ref;
   }
   if (!nonempty(original, 16 * 1024 * 1024) || !nonempty(sourceId, 256)) throw Error("Invalid task ingress");
   const task: CoreTask = { id: randomUUID(), generation: 1, revision: 1, operatorStatus: kind === "legacy" ? "unresolved" : "open",
-    original, sources: [{ id: sourceId, text: original, at: now, kind: kind === "schedule" ? "schedule" : "operator", seq: nextSourceSeq(book, kind === "schedule" ? undefined : reservedSeq) }],
+    original, ...(parent ? { derivedFrom: structuredClone(parent) } : {}), sources: [{ id: sourceId, text: original, at: now, kind: kind === 'derived' ? 'derived' : kind === "schedule" ? "schedule" : "operator", seq: nextSourceSeq(book, kind === "schedule" ? undefined : reservedSeq) }],
     lastOperatorAt: now, createdAt: now, scheduled: kind === "schedule", ...(backgroundJob ? { backgroundJob } : {}), technical: { state: "unknown" }, receipts: [] };
   receipt(task, `create:${sourceId}`, kind === "legacy" ? "legacy-held" : "created", sourceId, now, taskDigest([original, kind, binding]));
   const ref = { id: task.id, generation: 1 }; book.tasks.push(task); book.bindings.push({ ...binding, ref }); return ref;

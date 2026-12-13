@@ -15,7 +15,8 @@ export function backgroundJobGuidance(input: Pick<Inbound, "source" | "operatorS
 /** Thin Core command/tool surface; it does not own state or schedule a judge loop. */
 export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, proposal: object, signal?: AbortSignal) => Promise<TaskLifecycleVerdict>,
   inspectAll: (key: string) => boolean = () => false,
-  closeByEvidence?: (key: string, proposal: { order: object; evidence: string }, signal?: AbortSignal) => Promise<TaskLifecycleVerdict>): PluginModule {
+  closeByEvidence?: (key: string, proposal: { order: object; evidence: string }, signal?: AbortSignal) => Promise<TaskLifecycleVerdict>,
+  routePlan?: (key: string, requestId: string, original: string, signal?: AbortSignal) => Promise<{ id: string; status: string }>): PluginModule {
   return { apiVersion: 1, activate(api) {
     const store = harness.opts.executionStore;
     if (!store) throw Error("Task lifecycle store required");
@@ -62,6 +63,7 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
       description: "Core agent-wide operator orders, independent of sessions and Dispatcher. Use list/show to inspect; close/reopen/clarify for an actual current operator instruction (including clear natural-language completion), never a validator/worker suggestion. In an automatic continuation, close (never reopen/clarify) is allowed only with `evidence` of the verified completed outcome: an independent check must confirm it, the host then closes and notifies the operator, who can veto with /orders reopen <id>. Clarify reuses the existing original order rather than creating another 'Weiter' mandate. For complex work propose-plan when useful. In a normal chat turn (no stored order) propose-plan keeps the chat's own checklist: todos {id,title,status} (kind/sourceId optional), saved at once, shown with show. For a stored order: durable todos (not pushed to the operator's chat; they inspect them via /orders show) with original sourceId, choosing only steps relevant to the request. Done/omitted todos need outcome evidence. Settled (done/omitted) todos are immutable: omit them from later proposals (they are kept automatically) or resend them unchanged; every unfinished todo must be included. Each todo needs a checkable end; never retitle an unfinished todo as a rolling cursor (settle it and add a new one). When an independent check confirms the order is complete, the host closes it itself with one notice. Changes are proposals, checked against operator scope and committed only at successful turn settlement. Simple questions need no plan. Never repeatedly validate closed tasks or reopen them on restart.",
       parameters: { type: "object", properties: {
         action: { type: "string", enum: ["list", "show", "close", "reopen", "clarify", "propose-plan"] },
+        execution: { type: 'string', enum: ['checklist','dispatch'], description: 'For a new actionable multi-part chat request use dispatch with propose-plan: host schedules the exact current request once and plans dependencies. Never for planning only, existing work, follow-ups or status.' },
         id: { type: "string" }, evidence: { type: "string", maxLength: 8000, description: "close in an automatic continuation: concrete verified outcome evidence; an independent check must confirm completion" }, plan: { type: "array", maxItems: 48, items: { type: "object", properties: {
           id: { type: "string" }, title: { type: "string" }, kind: { type: "string", enum: ["memory-research", "skill-research", "source-research", "internet-research", "work", "verification", "skill-check", "skill-change", "delivery"] },
           status: { type: "string", enum: ["open", "running", "waiting", "done", "omitted"] }, sourceId: { type: "string" }, outcome: { type: "string" },
@@ -69,6 +71,18 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
       }, required: ["action"], additionalProperties: false },
       async execute(args, ctx) {
         if (/^(dispatch|subagent):/.test(ctx.sessionKey)) throw Error("Task lifecycle is parent-owned");
+        if (args.execution === 'dispatch') {
+          const input = harness.sessions.get(ctx.sessionKey)?.current;
+          if (!routePlan || args.action !== 'propose-plan' || !input?.id || input.source !== 'channel' || !input.operatorSurface || !harness.chatPlanTurn(ctx.sessionKey) ||
+              !Array.isArray(args.plan) || args.plan.length < 2 || args.plan.some(p => p.status !== 'open') || input.attachments?.length || input.literal || input.replyOptional)
+            throw Error('Immediate plan routing requires a new authenticated multi-step chat request; inspect existing work before submitting.');
+          const requestId = 'plan:' + createHash('sha256').update(input.id).digest('hex');
+          await harness.proposeChatPlan(ctx.sessionKey, args.plan);
+          ctx.signal?.throwIfAborted();
+          if (harness.sessions.get(ctx.sessionKey)?.current !== input) throw Error('Operator turn changed');
+          const receipt = await routePlan(ctx.sessionKey, requestId, input.text, ctx.signal);
+          return JSON.stringify({ dispatch: receipt.id, status: receipt.status, note: 'Host owns execution. Do not duplicate. Results return to Main.' });
+        }
         // Jobs mode: a plain chat turn has no stored order. Its plan is the chat's own working checklist
         // (saved immediately, carries no authority), so planning works in every normal conversation.
         if (harness.chatPlanTurn?.(ctx.sessionKey) && ["propose-plan", "show", "list"].includes(String(args.action)) && (args.action !== "show" || args.id === undefined)) {
