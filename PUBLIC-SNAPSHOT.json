@@ -1,5 +1,5 @@
 {
-  "contentDigest": "42e0d1139898dbeb85c2180207a712ee90c2d4376fb880389d31524aba768217",
+  "contentDigest": "5ca50413532472b2ac380b283d25a5a6dceb37f2cda0d2462f6985fed18fe6bc",
   "files": [
     {
       "mode": "100644",
@@ -569,7 +569,7 @@
     {
       "mode": "100644",
       "path": "plugins.lock.json",
-      "sha256": "79b12413ef010b15e7df300b4aeaca4c34a8e731f6d73750a2e9f71b0c267904"
+      "sha256": "47c6523b2d15cc0d8258a41e2a67b6c9e2a1389f46bcba3c2c66bd44c7757022"
     },
     {
       "mode": "100644",
@@ -5634,7 +5634,7 @@
     {
       "mode": "100644",
       "path": "vendor/plugins/src/memory-plugin.ts",
-      "sha256": "a73c9c479e9665472732db1648059991430386fe5d764ad5417dbc553acdb104"
+      "sha256": "b13a838dc555c5ea06447785c523793c9686e710bebf54f60c6397653c53c741"
     },
     {
       "mode": "100644",
@@ -5774,11 +5774,11 @@
     {
       "mode": "100644",
       "path": "vendor/plugins/test/memory-plugin.test.mjs",
-      "sha256": "e1dee704d4af3200591dc39fd778344378a9f73e524dc99e0be2505e65fc0ead"
+      "sha256": "9963d0b3e30172a4aac1084221a8523542669d6da81834508d80d69ca237191f"
     }
   ],
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
-  "pluginSHA": "c0b0487edbe4a540bee5b7171f0c928671ae6552",
+  "pluginSHA": "3d3953c9757697183e84939a6caf8b01a5ad35cf",
   "schema": 1,
-  "sourceSHA": "7c6416e01374ce986e9736b1cf2f747083d6f48b"
+  "sourceSHA": "d907cb0a9c2d47505ed7b60b5edac3966c5a0824"
 }
