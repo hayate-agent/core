@@ -39,6 +39,20 @@ test("submission is durable and deduplicates only identical requests", async t =
   assert.equal(fresh.events().length, 1);
 });
 
+test("new request ID cannot bypass an unresolved assessment on the same assignment", async t => {
+  const f = await fixture(t);
+  const scope = { taskId: "task-a", original: "work", depth: 1 };
+  const task = await f.store.submit("p", "r", "work", "direct", 1, scope);
+  const running = await f.store.claim(task.id);
+  await f.store.intent(task.id, running.token!, "work", "unsafe");
+  await f.store.fail(task.id, running.token!, "assessment-stalled");
+  const fresh = await f.reopen();
+  await assert.rejects(fresh.submit("p", "other", "work ", "direct", 1, scope), /Reconcile stalled/);
+  assert.equal((await fresh.submit("p", "r", "work", "direct", 1, scope)).id, task.id);
+  await fresh.submit("p", "independent", "different work", "direct", 1, scope);
+  await fresh.submit("p", "separate", "work", "direct", 1, { ...scope, taskId: "task-b" });
+});
+
 test("claims serialize and stale workers cannot commit after recovery", async t => {
   const f = await fixture(t);
   const task = await f.store.submit("p", "r", "work", "direct");

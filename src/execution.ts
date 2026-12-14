@@ -1339,6 +1339,15 @@ export class ExecutionStore {
             JSON.stringify(old.pinned ?? null) !== JSON.stringify(pinned ?? null)) throw Error("Conflicting execution request ID");
         return old;
       }
+      // A different request ID must not re-arm an unchanged, held assignment.
+      // Keep other work under the same mandate independently admissible.
+      const held = dependency && draft.executions.find(item => item.parent === parent &&
+        item.status === "blocked" && item.diagnosticCode === "assessment-stalled" &&
+        item.dependency?.taskId === dependency.taskId &&
+        item.dependency.taskRef?.id === dependency.taskRef?.id &&
+        item.dependency.taskRef?.generation === dependency.taskRef?.generation &&
+        item.input.trim() === input.trim());
+      if (held) throw Error(`Reconcile stalled execution ${held.id} instead of resubmitting the same assignment`);
       if (draft.executions.length >= 2000) throw Error("Retained execution limit reached; archive only after reconciliation");
       if (origin !== undefined && !validAddress(origin)) throw Error("Invalid execution origin");
       const task: Execution = { recoveryEnrollment: "current", dependency: structuredClone(dependency), ...(origin ? { origin: structuredClone(origin) } : {}), pinned: structuredClone(pinned), id: randomUUID(), parent, requestId, input, strategy, strategyVersion, status: "ready", restarts: 0 };

@@ -2197,15 +2197,15 @@ test("effect-bearing inadequate corrections are independently reassessed without
 test("verified milestones permit more than twelve corrections of the same step", async t => {
   let turns = 0;
   const env = await setup(t, {
-    plan: steps(["reconcile 40 distinct accepted outcomes", "simple"]),
+    plan: steps(["reconcile 100 distinct accepted outcomes", "simple"]),
     toolEvents: () => [{ name: "bash", detail: "inspect outcome", result: `accepted outcome ${turns}` }],
-    worker: () => ++turns < 40 ? "more outcomes remain\nSTEP-STATUS: progress: continue" : "all verified\nSTEP-STATUS: complete",
-    verdict: () => turns < 40 ? JSON.stringify({ state: "continue", next: "Reconcile the next remaining outcome",
+    worker: () => ++turns < 100 ? "more outcomes remain\nSTEP-STATUS: progress: continue" : "all verified\nSTEP-STATUS: complete",
+    verdict: () => turns < 100 ? JSON.stringify({ state: "continue", next: "Reconcile the next remaining outcome",
       progress: { advanced: true, fingerprint: `accepted outcome ${turns}` } }) : '{"state":"completed"}',
   });
-  const task = await env.run("Reconcile all 40 outcomes");
+  const task = await env.run("Reconcile all 100 outcomes");
   assert.equal(task.status, "completed");
-  assert.equal(turns, 40);
+  assert.equal(turns, 100);
 });
 
 test('rephrased demands for complete handoffs do not perpetually re-run workers', async t => {
@@ -2221,7 +2221,7 @@ test('rephrased demands for complete handoffs do not perpetually re-run workers'
   assert.match(state(result.checkpoint).assessment!.reply,/STEP-STATUS: complete/);
 });
 
-test('independent useful corrections exceed twelve rounds without claiming milestone progress', async t => {
+test('review prose alone permits only one alternative after the ordinary correction budget', async t => {
   let turns = 0;
   const env = await setup(t, {
     worker: () => ++turns < 18 ? 'Diagnostic outcome retained\nSTEP-STATUS: progress: next branch' : 'All authorized outcomes verified\nSTEP-STATUS: complete',
@@ -2232,22 +2232,43 @@ test('independent useful corrections exceed twelve rounds without claiming miles
     },
   });
   const result = await env.run('Diagnose and deliver the authorized correction');
-  assert.equal(result.status, 'completed'); assert.equal(turns, 18);
+  assert.equal(result.diagnosticCode, 'assessment-stalled');
+  assert.equal(turns, 5);
+  assert.equal(result.assessmentRetryAt, undefined);
+  assert.equal(result.workerRetry, undefined);
+  assert.equal(state(result.checkpoint).progress?.stalls, 4);
 });
 
-test('worker review history cannot replay an identity evicted from the recent window', async t => {
+test('changing every gap and review cannot buy a sixth turn; the judge retains the prior report', async t => {
   let turns = 0;
   const env = await setup(t, {
-    worker: () => { turns++; return 'Diagnostic branch inspected\nSTEP-STATUS: progress: next branch'; },
-    verdict: () => {
-      const n = turns <= 65 ? turns : 1;
-      return JSON.stringify({ state: 'continue', next: 'Resolve remaining original criterion',
+    worker: () => `Diagnostic branch ${++turns} inspected\nSTEP-STATUS: progress: next branch`,
+    verdict: prompt => {
+      const n = turns;
+      if (n > 1) assert.ok(prompt.includes(`"priorReply":"Diagnostic branch ${n - 1} inspected`));
+      return JSON.stringify({ state: 'continue', next: `Reworded demand ${n}`,
         repetitionReview: { evidence: `Verified branch ${n}`, reason: `Untried alternative ${n}` } });
     },
   });
   const result = await env.run('Diagnose and deliver the authorized correction');
-  assert.equal(result.diagnosticCode, 'assessment-stalled'); assert.equal(turns, 66);
-  assert.equal(state(result.checkpoint).progress?.reviews?.length, 64);
+  assert.equal(result.diagnosticCode, 'assessment-stalled'); assert.equal(turns, 5);
+  assert.equal(state(result.checkpoint).progress?.reviews?.length, 4);
+  assert.match(state(result.checkpoint).assessment!.reply, /Diagnostic branch 5/);
+});
+
+test("new milestone labels on identical worker outcomes do not renew the step", async t => {
+  let checks = 0;
+  const env = await setup(t, {
+    worker: () => "same analysis\nSTEP-STATUS: progress: continue",
+    verdict: () => ++checks > 8 ? '{"state":"completed"}' : JSON.stringify({
+      state: "continue", next: "Verify the remaining criterion",
+      progress: { advanced: true, fingerprint: `reworded outcome ${checks}` },
+    }),
+  });
+  const result = await env.run("Check the original outcome");
+  assert.equal(result.diagnosticCode, "assessment-stalled");
+  assert.equal(state(result.checkpoint).progress?.receipts.length, 1);
+  assert.equal(env.calls.worker.length, 2);
 });
 
 test("repeated milestone claims cannot bypass no-tool stagnation", async t => {
@@ -2296,6 +2317,38 @@ test("token drain: changing read output cannot buy corrections without an accept
   await restored.dispatcher.start(); await restored.dispatcher.kick();
   assert.equal(restored.calls.worker.length, 0);
   assert.equal(restored.store.list()[0].checkpoint, task.checkpoint);
+});
+
+// Anonymized round/stall counts from eight retained hourly-loop checkpoints.
+// Reconstruct only scheduling state: never load transcripts or replay real effects.
+for (const [rounds, stalls] of [[56,54], [35,28], [28,16], [20,19], [27,27], [27,19], [19,19], [21,21]] as const)
+test(`upgrade holds stalled progress report despite novel review (${rounds}/${stalls})`, async t => {
+  const env = await setup(t, {
+    worker: () => "retained evidence\nSTEP-STATUS: progress: inspect more",
+    verdict: '{"state":"continue","next":"Check report"}',
+  }, { manualProgress: true });
+  const task = await env.run("Reconcile retained evidence");
+  await env.dispatcher.stop(); await env.harness.stop(1000);
+  t.mock.method(Date, "now", () => task.assessmentRetryAt!);
+  const claim = await env.store.claim(task.id, { strategy: "sequential", version: 1, reconcile: true, replaySafe: false });
+  const old = state(task.checkpoint);
+  old.progress!.stalls = stalls;
+  old.correction!.rounds = rounds;
+  old.correction!.admissionRounds = stalls;
+  delete old.assessment!.outcomeDigest;
+  delete old.correction!.previousReport;
+  await env.store.checkpoint(task.id, claim.token!, JSON.stringify(old));
+  const restored = await setup(t, {
+    worker: () => assert.fail("must not replay"),
+    verdict: JSON.stringify({ state: "continue", next: "A differently phrased request",
+      repetitionReview: { evidence: "Existing evidence", reason: "A newly worded justification" } }),
+  }, { home: env.home, file: env.file, retainedTranscript: old.assessment!.reply });
+  await restored.dispatcher.start(); await restored.dispatcher.waitForExecution(task.id);
+  const held = restored.store.list()[0]!;
+  assert.equal(held.diagnosticCode, "assessment-stalled");
+  assert.equal(held.assessmentRetryAt, undefined);
+  assert.equal(restored.calls.worker.length, 0);
+  assert.equal(state(held.checkpoint).assessment!.reply, old.assessment!.reply);
 });
 
 test("token drain: legacy receipt-only correction budget survives upgrade without a fresh batch", async t => {

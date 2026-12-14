@@ -27,7 +27,12 @@ type StepRole = typeof stepRoles[number];
 export interface PlanStep { task: string; role: StepRole; reason: string; evidence: string }
 export interface StepOutcome { role: StepRole; requested: ModelPair; observed?: ModelPair; result: string; escalatedFrom?: StepRole }
 type StepEvidence = NonNullable<NonNullable<import("./types.js").Inbound["completionContext"]>["tools"]>;
-interface StepAssessment { mainClarification?: boolean; effectsUnknown?: boolean; reopenedReviewOnly?: boolean; route?: ModelPair; session?: string; decisionRevision?: number; index: number; reply: string; tools: number; evidence: StepEvidence; observed?: ModelPair; attempts: number; nextAt?: number; diagnostic?: CompletionDiagnostic; failure?: CompletionFailureDetail }
+// Bind assessment credit to this turn, not the growing cumulative tool history.
+function outcomeDigest(reply: string, evidence: StepEvidence): string {
+  return createHash("sha256").update(JSON.stringify([reply.trim(),
+    evidence.map(({ name, error, result }) => [name, error, result])])).digest("hex");
+}
+interface StepAssessment { outcomeDigest?: string; mainClarification?: boolean; effectsUnknown?: boolean; reopenedReviewOnly?: boolean; route?: ModelPair; session?: string; decisionRevision?: number; index: number; reply: string; tools: number; evidence: StepEvidence; observed?: ModelPair; attempts: number; nextAt?: number; diagnostic?: CompletionDiagnostic; failure?: CompletionFailureDetail }
 /** Persisted in Execution.checkpoint before any worker turn. Prior outcomes are data, not authority. */
 export interface SequentialState {
   v: 1;
@@ -58,9 +63,8 @@ export interface SequentialState {
   /** Last non-complete attempt of the current step; reconciled, never replayed blindly. */
   /** Bounded validator correction of the CURRENT step's retained worker; survives restart, binds the continuation budget. */
   correction?: { index: number; rounds: number; note: string; previousReport?: string; reportOnly?: boolean; decisionRevision?: number; admissionRounds?: number };
-  /** Independent milestones and review justifications; counts request review,
-   * never veto a useful independently justified next correction. */
-  progress?: { index: number; stalls: number; receipts: string[]; gaps?: string[]; reviews?: string[]; reviewFilter?: string; policy?: 2 };
+  /** Persisted per-step episode. A review may justify an alternative, not renew the episode. */
+  progress?: { index: number; stalls: number; receipts: string[]; lastCreditedOutcome?: string; gaps?: string[]; reviews?: string[]; reviewFilter?: string; policy?: 2 };
   prior?: { index: number; result: string; validation?: { diagnostic: CompletionDiagnostic; timeoutMs: number; failure?: CompletionFailureDetail } };
   /** Settled worker result and bounded inference budget; restart revalidates, never replays its effects. */
   assessment?: StepAssessment;
@@ -78,9 +82,9 @@ export function planView(state: Pick<SequentialState, "plan" | "outcomes" | "pla
 export const MAX_STEPS = 6;
 const STEP_RESULT_LIMIT = 8000;
 export const MAX_STALLED_CORRECTIONS = 3;
-/** Consecutive corrections without independently verified advancement. This
- * is NOT a lifetime admission/step cap: a novel assessed milestone resets it. */
-export const MAX_UNVERIFIED_CORRECTIONS = 12;
+/** Three ordinary corrections plus one independently justified alternative.
+ * Counts consecutive unverified corrections, not total work or model calls. */
+export const MAX_UNVERIFIED_CORRECTIONS = MAX_STALLED_CORRECTIONS + 1;
 /** Retry only tool-free inference, never the worker. Persist before each attempt. */
 const STEP_EVIDENCE_LIMIT = 36;
 /** Step validation judges a full worker report; observed reviewer latency for
@@ -242,9 +246,11 @@ function readState(task: Readonly<Execution>): SequentialState | undefined | "in
         (!Array.isArray(p.gaps) || p.gaps.length > 64 || p.gaps.some(r => typeof r !== "string" || !/^[a-f0-9]{64}$/.test(r))))) return "invalid";
     if (p?.reviews !== undefined && (!Array.isArray(p.reviews) || p.reviews.length > 64 ||
         p.reviews.some(r => typeof r !== 'string' || !/^[a-f0-9]{64}$/.test(r)))) return 'invalid';
+    if (p?.lastCreditedOutcome !== undefined && (typeof p.lastCreditedOutcome !== "string" || !/^[a-f0-9]{64}$/.test(p.lastCreditedOutcome))) return "invalid";
     if (p?.reviewFilter !== undefined && !validReviewFilter(p.reviewFilter)) return 'invalid';
     const a = state.assessment;
     if (a !== undefined && (!a || typeof a !== "object" || a.index !== state.outcomes.length ||
+        a.outcomeDigest !== undefined && (typeof a.outcomeDigest !== "string" || !/^[a-f0-9]{64}$/.test(a.outcomeDigest)) ||
         (a.effectsUnknown !== undefined && typeof a.effectsUnknown !== "boolean") || (a.reopenedReviewOnly !== undefined && typeof a.reopenedReviewOnly !== "boolean") || typeof a.reply !== "string" || a.reply.length > 64000 || !Number.isSafeInteger(a.tools) || a.tools < 0 ||
         !Number.isSafeInteger(a.attempts) || a.attempts < 0 ||
         (a.decisionRevision !== undefined && (!Number.isSafeInteger(a.decisionRevision) || a.decisionRevision < 0 || a.decisionRevision > Number.MAX_SAFE_INTEGER)) ||
@@ -799,19 +805,24 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
           observed = turn.observed; tools = turn.tools; evidence = turn.evidence ?? [];
           await maybeAsk(reply, state.correction?.reportOnly);
         }
+        let currentOutcome = state.assessment?.outcomeDigest ?? outcomeDigest(reply, evidence);
         // Keep a settled worker result separate from its independent assessment.
         // Inference failure/restart must never execute this worker's effects again.
         const retain = async (attempts: number, diagnostic?: CompletionDiagnostic, nextAt?: number,
           notice?: { key: string; text: string }, failure?: CompletionFailureDetail) => {
           const retained = structuredClone(state as SequentialState);
           delete retained.prior; // assessment now owns this reply; do not duplicate it in the checkpoint
-          if (retained.correction) delete retained.correction.previousReport;
+          // Preserve the comparison baseline across timed assessment and restart.
+          // Bound it before projecting current evidence; never displace the current report.
+          const previous = retained.correction?.previousReport;
+          if (previous && previous.length > 1500)
+            retained.correction!.previousReport = previous.slice(0, 900) + "\n[prior report excerpt]\n" + previous.slice(-500);
           const boundedEvidence = evidence.slice(-STEP_EVIDENCE_LIMIT).map(e => ({
             name: e.name.slice(0, 80), error: !!e.error,
             ...(e.call !== undefined ? { call: e.call.slice(0, 400) } : {}),
             ...(e.result !== undefined ? { result: e.result.slice(0, 600) } : {}),
           }));
-          const assessment: StepAssessment = { ...((state as SequentialState).assessment?.mainClarification ? { mainClarification: true } : {}), ...((state as SequentialState).assessment?.effectsUnknown ? { effectsUnknown: true } : {}), ...((state as SequentialState).assessment?.reopenedReviewOnly ? { reopenedReviewOnly: true } : {}), route, session: assessmentRecovery ? (state as SequentialState).assessment?.session ?? task.recoverySession ?? sessionKey : sessionKey, decisionRevision, index, reply, tools, evidence: boundedEvidence, ...(observed ? { observed } : {}), attempts,
+          const assessment: StepAssessment = { outcomeDigest: currentOutcome, ...((state as SequentialState).assessment?.mainClarification ? { mainClarification: true } : {}), ...((state as SequentialState).assessment?.effectsUnknown ? { effectsUnknown: true } : {}), ...((state as SequentialState).assessment?.reopenedReviewOnly ? { reopenedReviewOnly: true } : {}), route, session: assessmentRecovery ? (state as SequentialState).assessment?.session ?? task.recoverySession ?? sessionKey : sessionKey, decisionRevision, index, reply, tools, evidence: boundedEvidence, ...(observed ? { observed } : {}), attempts,
             ...(nextAt !== undefined ? { nextAt } : {}), ...(diagnostic ? { diagnostic } : {}), ...(failure ? { failure } : {}) };
           retained.assessment = assessment;
           // Reserve 3K below the 64K cap for a full bounded correction note and
@@ -819,6 +830,7 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
           // Keep authority/plan/outcomes exact; project only untrusted evidence,
           // preserving the terminal line and explicitly marking shortened reports.
           while (JSON.stringify(retained).length > 61000 && assessment.evidence.length) assessment.evidence.shift();
+          if (retained.correction && JSON.stringify(retained).length > 61000) delete retained.correction.previousReport;
           while (JSON.stringify(retained).length > 61000 && assessment.reply.length > 512) {
             const size = Math.floor(assessment.reply.length / 2);
             assessment.reply = assessment.reply.slice(0, size - 256) + "\n[worker report truncated for checkpoint budget]\n" + assessment.reply.slice(-256);
@@ -832,7 +844,7 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
         if (!state.progress) state.progress = { index, stalls: 0, receipts: [], policy: 2 };
         if (state.progress.policy !== 2) {
           state.progress.stalls = Math.max(state.progress.stalls,
-            Math.min(MAX_STALLED_CORRECTIONS, state.correction?.admissionRounds ?? state.correction?.rounds ?? 0));
+            Math.min(MAX_UNVERIFIED_CORRECTIONS, state.correction?.admissionRounds ?? state.correction?.rounds ?? 0));
           state.progress.policy = 2;
         }
         if (!state.assessment) await retain(0);
@@ -985,7 +997,9 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
           const gapKey = gap && gapIdentity(gap);
           const milestone = verdict?.progress?.advanced
             ? createHash("sha256").update(`milestone:${verdict.progress.fingerprint}`).digest("hex") : undefined;
-          const milestoneAdvanced = !!milestone && !state.progress!.receipts.includes(milestone);
+          // A changed fingerprint alone cannot turn the exact same observation into progress.
+          const milestoneAdvanced = !!milestone && !state.progress!.receipts.includes(milestone) &&
+            state.progress!.lastCreditedOutcome !== currentOutcome;
           const review = verdict?.repetitionReview;
           const reviewKey = review && createHash('sha256').update(JSON.stringify([review.evidence, review.reason]
             .map(s => s.replace(/\s+/g, ' ').trim().toLowerCase()))).digest('hex');
@@ -1008,6 +1022,7 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
           // milestones. Keep the bounded replay window durable across restart.
           if (milestoneAdvanced) {
             state.progress!.receipts = [...state.progress!.receipts, milestone!].slice(-64);
+            state.progress!.lastCreditedOutcome = currentOutcome;
             state.progress!.stalls = 0;
             state.progress!.reviews = undefined; state.progress!.reviewFilter = undefined;
           }
@@ -1015,8 +1030,11 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
             'Independent evidence-bound repetition review is missing or repeats its earlier justification; retained report requires reconciliation, not worker replay.');
           const admissionRounds = milestoneAdvanced || priorCorrection?.decisionRevision !== undefined && priorCorrection.decisionRevision !== decisionRevision
             ? 0 : priorCorrection?.admissionRounds ?? priorCorrection?.rounds ?? 0;
-          if (admissionRounds >= MAX_UNVERIFIED_CORRECTIONS && !milestoneAdvanced && !usefulReview) throw new ExecutionAssessmentStalled(
-            'Independent evidence-bound repetition review did not justify another useful correction. Retain the report for parent reconciliation; the count does not revoke the mandate.');
+          // A fresh review hash is not a milestone. Use the persisted episode counter:
+          // only verified advancement or scoped release can replenish this allowance.
+          if (state.progress!.stalls >= MAX_UNVERIFIED_CORRECTIONS && !milestoneAdvanced)
+            throw new ExecutionAssessmentStalled(
+              'No verified advancement after independent review and alternative. Reconcile retained evidence before another worker claim.');
           if (reviewKey && usefulReview) { state.progress!.reviews = [...state.progress!.reviews ?? [], reviewKey].slice(-64);
             state.progress!.reviewFilter = consumeReview(state.progress!.reviewFilter, reviewKey); }
           const correction: SequentialState = structuredClone(state!);
@@ -1068,6 +1086,7 @@ ${answerContext}${STEP_STATUS_CONTRACT}${reportOnly ? "" : questionContract}`, r
           const more = deps.turn(key);
           observed = more.observed ?? observed; tools += more.tools;
           evidence = [...evidence, ...more.evidence ?? []].slice(-STEP_EVIDENCE_LIMIT);
+          currentOutcome = outcomeDigest(reply, more.evidence ?? []);
           await maybeAsk(reply, reportOnly);
           const progress = state.progress!;
           // Only the NEXT independent assessment can credit this correction.
