@@ -193,6 +193,7 @@ function noticeTitle(original: string): string {
 // 3: closure-only reassessments carry the host closure framing (CLOSURE_REASSESSMENT); orders that
 // stalled under the circular pre-3 framing get exactly one read-only reassessment, without operator input.
 const EVIDENCE_POLICY = 4;
+const MAX_EXTRA_REPETITION_REVIEWS = 5;
 
 /** Framing of a read-only closure reassessment. Without it the assessor demanded proof that THIS order
  * had already been closed ("which Option-1 flow closed it"), which only the host's own closure after a
@@ -837,6 +838,10 @@ export class Harness {
     if (milestone && !task.repetition?.evidence.includes(milestone)) return plan;
     const review = this.repetitionReview(task, plan);
     if (!review) return; // invalid/missing assessment, NOT a semantic stop
+    // New prose is not new evidence. Bound the extra review-only admissions
+    // above Main's normal threshold; retain the open mandate and receipts.
+    if ((task.repetitionReviews?.length ?? 0) >= MAX_EXTRA_REPETITION_REVIEWS) return { state: 'blocked', next:
+      'Independent alternatives exhausted without verified advancement. Reconcile the retained evidence before resuming.' };
     if (task.repetitionReviews?.includes(review) || reviewConsumed(task.repetitionReviewFilter, review)) return { state: 'blocked', next:
       `Independent review repeated the same evidence and justification for another attempt without advancement. Retain the incomplete result; reconcile the open criterion instead of replaying: ${plan.repetitionReview!.evidence}` };
     return plan;
@@ -967,6 +972,7 @@ export class Harness {
           bound.budgetAttentionId = undefined;
           bound.repetition = { version: 1, repetitions: 0, attempts: bound.repetition?.attempts ?? 0,
             evidence: bound.repetition?.evidence ?? [] };
+          bound.repetitionReviews = undefined; bound.repetitionReviewFilter = undefined;
           bound.budgetEpoch = randomUUID();
           const superseded = new Set(s.queue.filter(q => q.taskId === taskId && !q.started &&
             q.source !== "channel" && q.source !== "api" && q.source !== "host"));
@@ -1353,6 +1359,7 @@ export class Harness {
     task.recoveryAdmission = undefined; task.recoveryAssessment = undefined; task.recoveryRetry = undefined;
     task.supervisorDecision = undefined; task.refusal = undefined; task.budgetAttentionId = undefined;
     task.repetition = { version: 1, repetitions: 0, attempts: task.repetition?.attempts ?? 0, evidence: task.repetition?.evidence ?? [] };
+    task.repetitionReviews = undefined; task.repetitionReviewFilter = undefined;
     task.budgetEpoch = randomUUID();
     if (deadline !== undefined) task.expiresAt = deadline;
     task.operatorControl = [...(task.operatorControl ?? []), receipt].slice(-16);
@@ -1516,6 +1523,7 @@ export class Harness {
           // legacy receipt migration immediately re-exhausts the renewed budget.
           task.repetition = { version: 1, progressPolicy: 2, repetitions: 0, attempts: task.repetition?.attempts ?? 0, evidence: task.repetition?.evidence ?? [] };
           task.budgetAttentionId = undefined;
+          task.repetitionReviews = undefined; task.repetitionReviewFilter = undefined;
           task.refusal = undefined; // the operator re-authorized: one fresh clean re-ask again
           task.silentTurns = undefined;
         }

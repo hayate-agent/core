@@ -39,7 +39,7 @@ for (const restart of [false, true]) test(`independent useful action runs above 
   assert.equal(h.state(key).task!.termination, undefined);
 });
 
-test('useful independent alternatives can exceed the old boundary without milestone claims', async t => {
+test('Main bounds independently justified alternatives without milestone claims', async t => {
   let turns = 0;
   const runtime = new FakeRuntime((_text, key) => {
     turns++; h.planContinuation(key, { state: 'continue', next: 'Working-model proposal' });
@@ -51,8 +51,9 @@ test('useful independent alternatives can exceed the old boundary without milest
   } : { state: 'completed' } });
   h.addChannel(new MemoryChannel()); h.onStateChange = async () => {}; t.after(() => h.stop(0));
   await h.accept(msg('Diagnose every authorized branch')); await h.drained();
-  assert.equal(turns, 30); assert.equal(h.state(key).task?.state, 'completed');
-  assert.equal(repetitions(h.state(key).task!), 30, 'justification is permission, not milestone credit');
+  assert.ok(turns < 30); assert.equal(h.state(key).task?.state, 'blocked');
+  assert.equal(h.state(key).task?.repetitionReviews?.length, 5);
+  assert.equal(repetitions(h.state(key).task!), turns, 'justification is permission, not milestone credit');
 });
 
 for (const mode of ['technical', 'missing-review', 'blocked'] as const) test(`${mode} above 20 never executes or misreports arithmetic termination`, async t => {
@@ -91,7 +92,7 @@ test('cross-task continuation consumes independent justification on the assessed
   assert.equal(source?.repetitionReviews, undefined); assert.equal(source?.repetitionReviewFilter, undefined);
 });
 
-test('episode history retains consumed reviews after the recent 64-identity window rolls over', async t => {
+test('recovered Main episode cannot renew itself with 65 fresh justifications', async t => {
   let turns = 0, checks = 0;
   const h = new Harness({ runtime: new FakeRuntime(() => { turns++; return 'Diagnostic branch inspected'; }),
     completionCheck: async () => {
@@ -100,8 +101,8 @@ test('episode history retains consumed reviews after the recent 64-identity wind
     } });
   h.onStateChange = async () => {}; t.after(() => h.stop(0)); h.restoreSessions([{ key, task: task() }]);
   await h.recoverTasks(); h.releaseRestored(); await h.drained();
-  assert.equal(turns, 65); assert.equal(h.state(key).task?.state, 'blocked');
-  assert.equal(h.state(key).task?.repetitionReviews?.length, 64);
+  assert.equal(turns, 5); assert.equal(h.state(key).task?.state, 'blocked');
+  assert.equal(h.state(key).task?.repetitionReviews?.length, 5);
   assert.equal(h.state(key).task?.repetitionReviewFilter?.length, 1024);
 });
 

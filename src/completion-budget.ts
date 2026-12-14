@@ -188,6 +188,7 @@ export function renderCompletionPrompt(strategy: CompletionPrompt, input: Inboun
   const retained = input.completionContext?.retained;
   const kept = retained && { original: "", technical: retained.technical, ...(retained.order ? { order: retained.order } : {}), ...(retained.runtime ? { runtime: retained.runtime } : {}), truncated: [] as string[],
     ...(retained.savedNext !== undefined ? { savedNext: "" } : {}),
+    ...(retained.priorReply !== undefined ? { priorReply: "" } : {}),
     ...(retained.parentReconciliation !== undefined ? { parentReconciliation: "" } : {}),
     recentMessages: [] as NonNullable<typeof retained.recentMessages>,
     laterResultsSameConversation: undefined as NonNullable<typeof retained>["laterResultsSameConversation"],
@@ -239,7 +240,11 @@ export function renderCompletionPrompt(strategy: CompletionPrompt, input: Inboun
         kept.recentMessages.shift(); mark("recentMessages");
       } else if (record.truncated) mark("recentMessages");
     }
-    if (retained.priorReply !== undefined) mark("priorReply");
+    if (retained.priorReply !== undefined) {
+      const prior = retained.priorReply;
+      if (!fit(Math.min(1500, prior.length), size => { kept.priorReply = prefix(prior, size); })) kept.priorReply = "";
+      if (kept.priorReply!.length < prior.length) mark("priorReply");
+    }
   }
   // Add current-branch and archive evidence after the settled report.
   const target = projected.completionContext?.resolved;
