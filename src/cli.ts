@@ -1087,7 +1087,8 @@ async function main(argv: string[]): Promise<void> {
         return;
       }
       if (event.type === "assessment-stalled") {
-        if (!task?.question?.retainedAssessment || task.question.answer === undefined || event.parent.startsWith("cron-followup:")) return;
+        // hostEventAllowed validates the exact retained question or questionless assessment receipt.
+        if (!task || event.parent.startsWith("cron-followup:")) return;
         const input: Inbound = { id: `dispatch-event:${event.id}`, source: "host", sessionKey: event.parent,
           hostEvent: { executionId: event.executionId, assessmentStalled: { eventId: event.id } },
           text: executions.assessmentStalledText(task), replyTo: target };

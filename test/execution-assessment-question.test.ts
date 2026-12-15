@@ -6,6 +6,45 @@ import { test } from "node:test";
 import { ExecutionStore } from "../src/execution.js";
 import { PartitionedJson } from "../src/partitioned-json.js";
 
+test("a stalled sequential assessment without a question reaches its parent once, without replay", async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "stalled-no-question-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const file = path.join(home, "executions.json");
+  const store = new ExecutionStore(file); await store.load();
+  const task = await store.submit("parent", "request", "integration", "sequential", 1,
+    { taskId: "turn:rollout", depth: 0, original: "roll out" });
+  const claim = await store.claim(task.id);
+  await store.intent(task.id, claim.token!, "merge", "unsafe");
+  const checkpoint = JSON.stringify({ outcomes: [], assessment: { index: 0, reply: "merged; review receipt missing" } });
+  await store.checkpoint(task.id, claim.token!, checkpoint);
+  await store.fail(task.id, claim.token!, "assessment-stalled");
+  const notices = store.events().filter(e => e.type === "assessment-stalled");
+  assert.equal(notices.length, 1);
+  const eventId = notices[0]!.id;
+  const input = { id: `dispatch-event:${eventId}`, source: "host" as const, sessionKey: "parent",
+    text: store.assessmentStalledText(store.list()[0]!), hostEvent: { executionId: task.id, assessmentStalled: { eventId } } };
+  assert.equal(store.assessmentStalledAllowed(input), true);
+  assert.equal(store.assessmentStalledAllowed({ ...input, sessionKey: "other" }), false);
+  assert.equal(store.assessmentStalledAllowed({ ...input, text: "repeat merge" }), false);
+  const pending = new ExecutionStore(file); await pending.load(); await pending.recover(new Map());
+  assert.deepEqual(pending.events().filter(e => e.type === "assessment-stalled").map(e => e.id), [eventId]);
+  await pending.ack(eventId);
+  const fresh = new ExecutionStore(file); await fresh.load(); await fresh.recover(new Map());
+  assert.equal(fresh.events().some(e => e.type === "assessment-stalled"), false);
+  assert.equal(fresh.assessmentStalledAllowed(input), true);
+  assert.equal(fresh.list()[0]!.status, "blocked");
+  assert.equal(fresh.list()[0]!.intent?.key, "merge");
+  assert.equal(fresh.list()[0]!.checkpoint, checkpoint);
+  // Pre-upgrade holds must not all generate new Main turns on deployment.
+  const storage = new PartitionedJson(file, { executions: 1, events: 1, turns: 1, waitAuthorityDenials: 1 });
+  const data = await storage.load();
+  delete (data!.executions as any[])[0].assessmentStalledEventId;
+  await storage.save(data!, true);
+  const legacy = new ExecutionStore(file); await legacy.load(); await legacy.recover(new Map());
+  assert.equal(legacy.events().some(e => e.type === "assessment-stalled"), false);
+  assert.equal(legacy.assessmentStalledAllowed(input), false);
+});
+
 test("startup restores a legacy acknowledged assessment question exactly once without replaying its effect", async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "legacy-question-"));
   t.after(() => rm(home, { recursive: true, force: true }));
