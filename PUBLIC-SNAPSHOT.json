@@ -1,5 +1,5 @@
 {
-  "contentDigest": "f1d3abe2e9f14a2bb1a0b52cf6d76ac4aa275afe10be06cb70680d40d5f67801",
+  "contentDigest": "1513dd018b6a7692f44d69e59c2b4636f4a9d326b63748661bf8c8d6c61d596f",
   "files": [
     {
       "mode": "100644",
@@ -569,7 +569,7 @@
     {
       "mode": "100644",
       "path": "plugins.lock.json",
-      "sha256": "ac77cecfedc8b0e513a3bd9b0cea85048b1fc7e534dadf5dd8284aa6e07c2302"
+      "sha256": "4752e444e799e2d6c5799d6fffb29835d18340245dd6e83f68fc21ad360f9aa6"
     },
     {
       "mode": "100644",
@@ -5734,7 +5734,7 @@
     {
       "mode": "100644",
       "path": "vendor/plugins/src/session-query-worker.py",
-      "sha256": "d14617f1baa08c9635bdb285c30997ed5caf71ec3461b78dee02aed863f3ef89"
+      "sha256": "721b9aab97325cc1c4b3a30d27eba16fd2ccea6ae01da569fba9f9ea4c7415d9"
     },
     {
       "mode": "100644",
@@ -5778,7 +5778,7 @@
     }
   ],
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
-  "pluginSHA": "c0544c0c88b726805fa3cf9f100663aaf980fc93",
+  "pluginSHA": "ecad738961e8ce9dedf2c0705e2bb01286a25cd4",
   "schema": 1,
-  "sourceSHA": "6f2797f99273599b4ab73e4a8d1170fb0152ae2b"
+  "sourceSHA": "8b6d1edc4515564813dc928a9e97a4c5c1526cdf"
 }
