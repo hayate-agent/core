@@ -61,6 +61,9 @@ test("worker capacity bounds execution, not submission or independent completion
   assert.equal(dispatcher.workers.active, 1);
   assert.equal(dispatcher.workers.queued, 0);
   assert.deepEqual(started, ["publisher", "review"]);
+  assert.equal(dispatcher.restartBusy, true, "dispatcher still owns a worker outside a chat prompt");
+  release.resolve();
+  await until(() => delivered.includes(publisher.id) && !dispatcher.restartBusy);
   assert.deepEqual(errors, []);
 });
 

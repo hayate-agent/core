@@ -172,13 +172,20 @@ vendored, hash-locked plugin/asset sources instead of trying to fetch private
 ancestry from GitHub. The independent latest Plugins checkout is retained as part
 of the installation. Neither lock is silently rewritten.
 
-Only after validation does the owner request restart. An automatically prepared or
-approved update does not abort running work: the runtime restarts once no turn is
+Only after validation does the owner request restart. By default an automatically prepared or
+approved update prefers to restart once no turn is
 running, no input is waiting to start and that idle state has held for 5 s. If no
 such moment occurs within the maximum idle wait (default 5 min), it restarts with the
 usual bounded drain. Explicit `/restart` stays immediate.
 
-The maximum idle wait is configurable (0–3600 s, 0 = restart immediately). A runtime
+For long-running hosts set `updates: { requireIdle: true }` in `settings.local.yaml`.
+This live override protects running turns and dispatcher claims, submissions and deliveries,
+including validation outside a chat turn. The timeout (even 0) only warns once. A prepared
+update can remain pending indefinitely until five seconds of idle or an explicit /restart.
+Durable queued dispatcher records alone do not prevent restart. Removing the override restores
+the original timeout, including elapsed time; check pending updates before doing so.
+
+The default maximum idle wait is configurable (0–3600 s, 0 = restart immediately). A runtime
 change also applies to an update that is already waiting:
 
 - installation: `updates: { idleWaitSeconds: 300 }` in `hayate-agent.yaml`

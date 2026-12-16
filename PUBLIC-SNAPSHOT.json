@@ -1,5 +1,5 @@
 {
-  "contentDigest": "c27b12197bf08bcd6fcd6e7960f6cbd012a02e168694c58ce02972916315aa51",
+  "contentDigest": "ff36c7325300ee28e49ca2a78c713b521d80a7f71f03c93c435f25b967f6f5cd",
   "files": [
     {
       "mode": "100644",
@@ -339,7 +339,7 @@
     {
       "mode": "100644",
       "path": "docs/native-lifecycle.md",
-      "sha256": "9de2bbf5833cbc1d56f452276dc323d44c052076abddef6b0bda5c5ae0145b31"
+      "sha256": "c6f4740f4f597b40fc3d993a2fa8d06c3be0fe549206528cb34b4c7996992fca"
     },
     {
       "mode": "100644",
@@ -794,12 +794,12 @@
     {
       "mode": "100644",
       "path": "src/cli.ts",
-      "sha256": "2d3b3585dabca39ab6d53a7632c6f18f371420c0e42e60a9e5069313f5467f64"
+      "sha256": "48c7b7df6c8ff357e3f0daf7e4238d7e83037f8993cad4a1fcfb55386a0adbff"
     },
     {
       "mode": "100644",
       "path": "src/commands.ts",
-      "sha256": "d66c123b8fac7a87454a54cccaa612bb88a5c5f7ddb16d5988871bffaee0f097"
+      "sha256": "1cf55e616e80aae5396418724da37c01ad373394bf0ed314e26445cfed4a6d52"
     },
     {
       "mode": "100644",
@@ -984,7 +984,7 @@
     {
       "mode": "100644",
       "path": "src/dispatcher.ts",
-      "sha256": "a3308b5aaf3db484b4524b5c17e8f69381aa906fa9f5f12770284560f9b19af7"
+      "sha256": "87d685e148f59f3152db9325741a9ae6d21fc30c0e67263a1af29fdd5012a00d"
     },
     {
       "mode": "100644",
@@ -1089,7 +1089,7 @@
     {
       "mode": "100644",
       "path": "src/idle-restart.ts",
-      "sha256": "2822cf22d388e2d535412c619d2a6922fc861646da845f9f4fee2122798a613e"
+      "sha256": "e62269d9138dab0171563027170fc4c7704b7fc51b87f18563f3a3250a5ec0bb"
     },
     {
       "mode": "100644",
@@ -1619,7 +1619,7 @@
     {
       "mode": "100644",
       "path": "src/settings.ts",
-      "sha256": "1b47b544fdf151829bf6aebea16d1d5ee23b46dd0f6099faf73c471933f86dfb"
+      "sha256": "13689d79b153af683a19dd64bba2372a6dfe1a453be255bd3d4fa754a68b8825"
     },
     {
       "mode": "100644",
@@ -2784,7 +2784,7 @@
     {
       "mode": "100644",
       "path": "test/dispatcher.test.ts",
-      "sha256": "4f93385d53b4f78866725f46881719aab1a78ef5a2148f46d271f858835a9eb3"
+      "sha256": "903c3e6c303b4cf0f18398eebc1cca2a9907b100b3f36930b296a48e9066db52"
     },
     {
       "mode": "100644",
@@ -3174,7 +3174,7 @@
     {
       "mode": "100644",
       "path": "test/idle-restart.test.ts",
-      "sha256": "819eedbe4274e7e1d3eff2f240ccdd45db488320e8aa234fbbc14df6f21549b7"
+      "sha256": "ab505299abf5853ddc15fceecef2cc385f3c211fbbf3fdbb9acf5134e2231ee8"
     },
     {
       "mode": "100644",
@@ -5815,5 +5815,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "c3672adfdef8fb43a01759d624fd46b4d6670019",
   "schema": 1,
-  "sourceSHA": "4c7da362bc62490099bdc1992b04fd1b81b9e182"
+  "sourceSHA": "7091fc05763530b904df383c535eb24e56a244fb"
 }
