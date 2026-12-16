@@ -1,0 +1,368 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, symlinkSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Harness } from '../src/harness.js';
+import { ExecutionStore } from '../src/execution.js';
+import { Dispatcher } from '../src/dispatcher.js';
+import { FakeRuntime, MemoryChannel, msg } from './fakes.js';
+import {
+  CoordinationGuard,
+  requireLocalEvidence,
+  decisionBinding,
+  plannedRoute,
+  allowsPlan,
+  routeWork,
+} from '../src/work-routing.js';
+import { dispatcherConfig } from '../src/dispatcher-config.js';
+import { decideWork, readScope, type RoutingPolicy } from '../src/work-routing.js';
+
+const policy: RoutingPolicy = {
+  mode: 'active',
+  profiles: [
+    { main: 'p/premium', routine: 'simple', analysis: 'main', workers: ['p/cheap'], validators: ['p/check'] },
+    { main: 'p/local', routine: 'main', analysis: 'high', workers: ['p/strong'], validators: ['p/check'] },
+  ],
+};
+const roles = {
+  enabled: true,
+  roles: { validator: { model: 'p/check' }, simple: { model: 'p/cheap' }, high: { model: 'p/strong' } },
+};
+const routine = 'Prüfe config.json auf DEBUG';
+const hard = 'Analysiere src/state.ts';
+test('route by configured capability, not difficulty inferred from file length or price', () => {
+  assert.equal(decideWork(policy, roles, 'p/local', routine).kind, 'main');
+  assert.equal(decideWork(policy, roles, 'p/premium', hard).kind, 'main');
+  assert.equal(decideWork(policy, roles, 'p/premium', routine).kind, 'worker');
+  assert.equal(decideWork(policy, roles, 'p/local', hard).kind, 'worker');
+  assert.equal(decideWork(policy, { enabled: false }, 'p/local', hard).kind, 'denied');
+  assert.equal(
+    decideWork(policy, { enabled: true, roles: { high: { model: 'p/unapproved' } } }, 'p/local', hard).kind,
+    'denied',
+  );
+  assert.equal(decideWork(undefined, roles, 'p/local', hard).kind, 'regular');
+  assert.equal(
+    decideWork({ ...policy, profiles: [{ ...policy.profiles[0], main: 'p/cheap' }] }, roles, 'p/cheap', routine).kind,
+    'main',
+  );
+  assert.throws(() =>
+    dispatcherConfig({
+      enabled: true,
+      concurrentRequests: true,
+      strategy: 'sequential',
+      routing: { ...policy, profiles: [{ ...policy.profiles[0], maxUsd: 1 }] },
+    } as never),
+  );
+  for (const text of [
+    'Prüfe a und b auf DEBUG',
+    'Analysiere ../etc',
+    'Analysiere /etc/passwd',
+    'Analysiere x;bash',
+    'Analysiere a und b',
+    'Analysiere a\nwrite b',
+    'Was ist eine Datei?',
+  ])
+    assert.equal(decideWork(policy, roles, 'p/local', text).kind, 'regular');
+});
+test('TypeSafe requires exact configured service and model; no implicit external transfer', () => {
+  const service = { endpoint: 'https://decision.example/v1/systemone', model: 'judge' };
+  const profile = { ...policy.profiles[0], typeSafe: service };
+  const check = (target: typeof service) =>
+    decisionBinding(profile, 'typesafe-dispatch', 'typesafe-completion', target);
+  assert.match(check(service)!, /^[a-f0-9]{64}$/);
+  assert.equal(check({ ...service, model: 'other' }), undefined);
+  assert.equal(check({ ...service, endpoint: 'https://other.example/v1/systemone' }), undefined);
+  assert.equal(decisionBinding(policy.profiles[0], 'typesafe-dispatch', 'typesafe-completion', service), undefined);
+  assert.equal(decisionBinding(profile, 'other', 'legacy-llm', service), undefined);
+  assert.equal(decisionBinding(profile, 'legacy-llm', 'legacy-llm'), 'legacy');
+  const base = {
+    enabled: true,
+    concurrentRequests: true,
+    strategy: 'sequential',
+    routing: { ...policy, profiles: [profile] },
+  };
+  dispatcherConfig(base);
+  assert.throws(() =>
+    dispatcherConfig({
+      ...base,
+      routing: {
+        ...policy,
+        profiles: [{ ...profile, typeSafe: { ...service, endpoint: 'https://user:pass@example.com/v1/systemone' } }],
+      },
+    }),
+  );
+});
+test('opt in only for sequential, reject duplicate, unbounded and typo policies', () => {
+  const config = { enabled: true, concurrentRequests: true, strategy: 'sequential', routing: policy };
+  assert.deepEqual(dispatcherConfig(config).routing, policy);
+  assert.throws(() => dispatcherConfig({ ...config, strategy: 'direct' }));
+  for (const routing of [
+    { ...policy, profiles: [...policy.profiles, ...policy.profiles] },
+    { ...policy, mode: 'enable' },
+    { ...policy, profiles: [{ ...policy.profiles[0], workers: '*' }] },
+    { ...policy, extra: true },
+  ])
+    assert.throws(() => dispatcherConfig({ ...config, routing } as never));
+});
+for (const mode of ['active', 'observe', 'local', 'unavailable', 'denied', 'changed', 'stop'] as const)
+  test('host admission: ' + mode, async (t) => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'route-'));
+    writeFileSync(path.join(root, 'config.json'), 'DEBUG=true');
+    const store = new ExecutionStore(path.join(root, 'ledger.json'));
+    await store.load();
+    const calls: string[] = [];
+    const observed: string[] = [];
+    let preflight = 0;
+    const runtime = Object.assign(
+      new FakeRuntime((text) => {
+        calls.push('main');
+        return text;
+      }),
+      {
+        modelPreflight: async () => {
+          preflight++;
+          return { available: mode !== 'unavailable', thinkingSupported: true };
+        },
+      },
+    );
+    let dispatcher: Dispatcher;
+    let changed = false;
+    const stop = new AbortController();
+    const h: Harness = new Harness({
+      runtime,
+      executionStore: store,
+      taskLifecycle: { enabled: true, explicitChatJobs: true },
+      routeWork: (input, main, signal) =>
+        routeWork(input, main, AbortSignal.any([signal, stop.signal]), {
+          policy: mode === 'observe' ? { ...policy, mode } : policy,
+          roles: () => (changed ? undefined : roles),
+          harness: h,
+          dispatcher,
+          cwd: () => root,
+          observe: (k) => observed.push(k),
+          guard: async () => {
+            if (mode === 'denied') throw Error('policy');
+            if (mode === 'changed') changed = true;
+            if (mode === 'stop') stop.abort();
+          },
+        }),
+    });
+    h.addChannel(new MemoryChannel());
+    h.onStateChange = async () => {};
+    dispatcher = new Dispatcher(
+      store,
+      {
+        name: 'sequential',
+        version: 1,
+        replaySafe: false,
+        async execute(task) {
+          calls.push(task.fixedRead!.worker.model);
+          return 'checked';
+        },
+      },
+      1,
+      async () => {},
+      () => {},
+      (key) => h.dependencyCheckpoint(key),
+    );
+    await dispatcher.start();
+    t.after(async () => {
+      await dispatcher.stop();
+      await h.stop(0);
+      rmSync(root, { recursive: true, force: true });
+    });
+    await h.accept({
+      ...msg(routine, 'owner'),
+      id: 'fresh',
+      operatorSurface: true,
+      turn: { model: mode === 'local' ? 'p/local' : 'p/premium' },
+    });
+    await h.drained();
+    assert.deepEqual(observed, [mode === 'local' ? 'main' : 'worker']);
+    const local = mode === 'local' || mode === 'observe';
+    assert.equal(preflight, local ? 0 : mode === 'unavailable' ? 1 : 2);
+    if (mode === 'active') {
+      assert.equal(store.list().length, 1);
+      const task = store.list()[0];
+      await dispatcher.waitForExecution(task.id);
+      assert.equal(task.dependency?.original, routine);
+    } else assert.equal(store.list().length, 0);
+    assert.deepEqual(calls, local ? ['main'] : mode === 'active' ? ['p/cheap'] : []);
+  });
+for (const early of ['waiting', 'completed'] as const)
+  test('a routing receipt is not a result; Main gets the verified answer once: ' + early, async (t) => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'route-final-'));
+    writeFileSync(path.join(root, 'config.json'), 'DEBUG=true');
+    const file = path.join(root, 'ledger.json');
+    const store = new ExecutionStore(file);
+    await store.load();
+    const runtime = Object.assign(new FakeRuntime(() => 'Line 1: DEBUG=true'), {
+      modelPreflight: async () => ({ available: true, thinkingSupported: true }),
+    });
+    const channel = new MemoryChannel();
+    const checks: string[] = [];
+    let dispatcher: Dispatcher;
+    const h: Harness = new Harness({
+      runtime,
+      executionStore: store,
+      taskLifecycle: { enabled: true, explicitChatJobs: true },
+      hostEventAllowed: (input) =>
+        store.list(input.sessionKey).some((e) => e.id === input.hostEvent?.executionId && e.status === 'completed'),
+      completionCheck: async (input) => {
+        checks.push(input.source);
+        return { state: input.source === 'host' ? 'completed' : early };
+      },
+      routeWork: (input, main, signal) =>
+        routeWork(input, main, signal, {
+          policy,
+          roles: () => roles,
+          harness: h,
+          dispatcher,
+          cwd: () => root,
+          observe: () => {},
+          guard: async () => {},
+        }),
+    });
+    h.addChannel(channel);
+    h.onStateChange = async () => {};
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const delivered: string[] = [];
+    dispatcher = new Dispatcher(
+      store,
+      {
+        name: 'sequential',
+        version: 1,
+        replaySafe: false,
+        async execute() {
+          await gate;
+          return 'DEBUG=true';
+        },
+      },
+      1,
+      async (event) => {
+        if (event.type !== 'result') return;
+        delivered.push(event.id);
+        await h.accept({
+          id: 'dispatch-event:' + event.id,
+          source: 'host',
+          sessionKey: event.parent,
+          hostEvent: { executionId: event.executionId },
+          text: event.text,
+          replyTo: msg('').replyTo,
+        });
+      },
+      () => {},
+      (key) => h.dependencyCheckpoint(key),
+    );
+    await dispatcher.start();
+    t.after(async () => {
+      release();
+      await dispatcher.stop();
+      await h.stop(0);
+      rmSync(root, { recursive: true, force: true });
+    });
+    await h.accept({ ...msg(routine, 'owner'), id: 'fresh', operatorSurface: true, turn: { model: 'p/premium' } });
+    await h.drained();
+    const row = store.list()[0];
+    release();
+    assert.ok(store.taskIsOpen(row.dependency!.taskRef!), 'receipt must not close the carrier');
+    await dispatcher.waitForExecution(row.id);
+    await dispatcher.flushEvents();
+    await h.drained();
+    assert.equal(delivered.length, 1);
+    assert.deepEqual(checks, ['channel', 'host']);
+    assert.equal(channel.texts().filter((text) => text.includes('DEBUG=true')).length, 1);
+    assert.equal(store.list().length, 1);
+  });
+test('a small Main claiming success without the mandatory read cannot publish it', async (t) => {
+  const runtime = new FakeRuntime(() => 'unverified success');
+  const channel = new MemoryChannel();
+  const decision = decideWork(policy, roles, 'p/local', routine);
+  assert.throws(() => requireLocalEvidence(decision, [{ name: 'read', error: true, result: 'failed' }]));
+  requireLocalEvidence(decision, [{ name: 'read', error: false, result: 'DEBUG=true' }]);
+  const h = new Harness({
+    runtime,
+    taskLifecycle: { enabled: true, explicitChatJobs: true },
+    checkRouteEvidence: (_, tools) => requireLocalEvidence(decision, tools),
+  });
+  h.addChannel(channel);
+  t.after(() => h.stop(0));
+  await h.accept({ ...msg(routine, 'owner'), id: 'false-success', operatorSurface: true });
+  await h.drained();
+  assert.doesNotMatch(channel.texts().join(' '), /unverified success/);
+  assert.match(channel.texts().join(' '), /missing successful read/);
+});
+test('routing refreshes cached selection before recall; explicit turn selection still wins', async (t) => {
+  const runtime = new FakeRuntime();
+  const open = runtime.open.bind(runtime);
+  let selected = 'p/premium';
+  runtime.open = async (...args) => {
+    const session = await open(...args);
+    session.refreshRoutingSelection = async () => {
+      await session.setModel!(selected);
+    };
+    return session;
+  };
+  const seen: string[] = [];
+  const h = new Harness({
+    runtime,
+    taskLifecycle: { enabled: true, explicitChatJobs: true },
+    routingBoundary: (_, model) => seen.push('before:' + model),
+    routeWork: async (input, main) => {
+      seen.push(decideWork(policy, roles, main, input.text).kind);
+      return undefined;
+    },
+  });
+  h.addChannel(new MemoryChannel());
+  t.after(() => h.stop(0));
+  for (const id of ['one', 'two', 'three']) {
+    await h.accept({
+      ...msg(routine, 'owner'),
+      id,
+      operatorSurface: true,
+      ...(id === 'three' ? { turn: { model: 'p/premium' } } : {}),
+    });
+    await h.drained();
+    selected = 'p/local';
+  }
+  assert.deepEqual(seen, ['before:p/premium', 'worker', 'before:p/local', 'main', 'before:p/premium', 'worker']);
+});
+test('coordinator redirects once, denies unknown tools and forbidden changes without blocking status', () => {
+  const guard = new CoordinationGuard(),
+    input = msg('investigate');
+  const active = { ...policy, profiles: [{ ...policy.profiles[0], coordinate: true }] };
+  assert.equal(decideWork(active, roles, 'p/premium', input.text).kind, 'coordinate');
+  assert.throws(() => guard.guard(input, 'bash', {}, true), /dispatcher once/);
+  assert.throws(() => guard.guard(input, 'codemode', {}, true), /cannot perform/);
+  assert.throws(() => guard.guard(input, 'plugin_unknown', {}, true), /cannot perform/);
+  guard.guard(input, 'plugin_dispatch', { action: 'status' }, false);
+  guard.guard(input, 'plugin_dispatch', { action: 'submit' }, true);
+  assert.throws(() => plannedRoute(active, roles, 'p/premium'), /planner/);
+  const route = plannedRoute(
+    active,
+    { ...roles, roles: { ...roles.roles, dispatcher: { model: 'p/cheap' } } },
+    'p/premium',
+  )!;
+  assert.ok(allowsPlan(route, route, 'p/cheap'));
+  assert.ok(!allowsPlan(route, { ...route, workers: ['p/strong'] }, 'p/strong'));
+  assert.ok(!allowsPlan(route, { ...route, validator: 'p/other' }));
+  assert.ok(!allowsPlan(route, { ...route, roleModels: { simple: 'p/strong' } }, 'p/cheap'));
+  assert.ok(!allowsPlan(route, { ...route, decisions: 'a'.repeat(64) }));
+});
+test('one regular file only; reject other tools, paths and symlink substitutions', (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'fixed-step-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'config.json');
+  writeFileSync(file, '{}');
+  symlinkSync(file, path.join(dir, 'link'));
+  assert.ok(readScope(dir, 'config.json', 'read', { path: 'config.json' }));
+  for (const tool of ['bash', 'codemode', 'write', 'edit', 'plugin_dispatch'])
+    assert.ok(!readScope(dir, 'config.json', tool, { path: 'config.json' }));
+  for (const name of ['../config.json', 'link', 'missing', '/tmp/other', './config.json', '@config.json'])
+    assert.ok(!readScope(dir, 'config.json', 'read', { path: name }));
+  assert.ok(!readScope(dir, 'link', 'read', { path: 'link' }));
+});

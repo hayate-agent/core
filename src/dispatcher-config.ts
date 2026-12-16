@@ -1,3 +1,5 @@
+import { validateRouting, type RoutingPolicy } from './work-routing.js';
+
 /** Per-task model routing rule: first matching rule wins; a rule with an empty match is the fallback. */
 export interface DispatchModelRuleMatch {
   minChars?: number;
@@ -13,6 +15,7 @@ export interface DispatchModelRule {
 export interface DispatcherConfig {
   enabled: boolean;
   strategy: string;
+  routing?: RoutingPolicy;
   /** Independent decision provider; omission preserves legacy configurations. */
   decisionProvider?: string | false;
   /** Explicit operator declaration: the configured runtime/backend supports concurrency. */
@@ -54,6 +57,10 @@ export function swarmConfig(value: unknown): DispatcherSwarmConfig {
 export function dispatcherConfig(value?: Partial<DispatcherConfig>): DispatcherConfig {
   if (value !== undefined && (!value || typeof value !== "object" || Array.isArray(value))) throw Error("Invalid dispatcher configuration");
   const config = { enabled: false, strategy: "direct", concurrentRequests: false, capacity: 4, countAuxiliaryRuns: false, retentionDays: 7, workerRetryMax: 12, ...value };
+  if (config.routing !== undefined) {
+    validateRouting(config.routing);
+    if (config.routing.mode !== 'off' && (!config.enabled || config.strategy !== 'sequential')) throw Error('Work routing requires sequential dispatcher');
+  }
   if (config.decisionProvider !== undefined && config.decisionProvider !== false && (typeof config.decisionProvider !== "string" || !/^[a-z][a-z0-9-]{0,63}$/.test(config.decisionProvider))) throw Error("Invalid dispatcher.decisionProvider");
   if (typeof config.countAuxiliaryRuns !== "boolean" || typeof config.enabled !== "boolean" || typeof config.concurrentRequests !== "boolean" ||
       typeof config.strategy !== "string" || !/^[a-z][a-z0-9_-]*$/.test(config.strategy) ||

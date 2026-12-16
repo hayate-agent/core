@@ -1,3 +1,4 @@
+import { trace as routeTrace } from '../benchmark/route-trace.js';
 import { reserveHistoryDirectory, type HistoryOperator } from "../history-ownership.js";
 import { mcpLanguageInstructions, type LanguagePolicy } from "../language.js";
 import { retainedSessionFile } from "./retained-session-file.js";
@@ -160,6 +161,7 @@ export interface PiRuntimeOptions {
   reasoningEffortNoneModels?: () => readonly string[];
   /** Refresh validated configuration at a future prompt boundary. */
   beforeRequest?: () => Promise<void>;
+  beforeModel?: (key: string, model: string) => void;
   /** Fresh validated skill context before each turn, without reloading extensions. */
   skillContext?: () => Promise<string>;
   toolGuard?: (sessionKey: string, tool: string, input: unknown) => Promise<void>;
@@ -521,6 +523,7 @@ export class PiSession implements RuntimeSession {
     private readonly mcpLanguage?: () => LanguagePolicy | undefined,
     private readonly workingBudget?: () => number | undefined,
     private readonly workingOverhead: () => number = () => 0,
+    readonly refreshRoutingSelection?: () => Promise<void>,
   ) {}
 
   get busy(): boolean {
@@ -1667,13 +1670,17 @@ export class PiRuntime implements AgentRuntime {
         if (queued) queueEvent("admitted");
         // A permit is capacity, not renewed ownership/expiry authorization.
         if (this.opts.localModelScheduling?.length) slot.beforeExecution?.();
+        this.opts.beforeModel?.(sessionKey, model.provider + '/' + model.id);
+        const receipt = routeTrace()?.request(model.provider + '/' + model.id);
         const response = await stream(model, context, local && (model.api === "openai-completions" || model.api === "openai-responses")
           ? { ...requestOptions, fetch: modelWorkFetch(requestOptions?.fetch ?? globalThis.fetch, this.workProof,
             sessionKey, background, slot.modelWork) }
           : requestOptions);
         // Release after the COMPLETE model response, not after headers/first delta.
         // The public SDK result promise resolves at done/error, before tool execution.
-        void response.result().then(release, release);
+        const result = response.result();
+        if (receipt) void result.then(message => receipt(message.stopReason === 'error' || message.stopReason === 'aborted' ? undefined : message.usage), () => receipt());
+        void result.then(release, release);
         return response;
       } catch (error) {
         if (queued && !release) queueEvent("cancelled");
@@ -1889,6 +1896,11 @@ export class PiRuntime implements AgentRuntime {
         const local = localModel(policy, `${model.provider}/${model.id}`);
         const configured = localContextBudget(child ? policy?.workerContextTokens ?? 131072 : policy?.mainContextTokens ?? 131072, child, local, policy);
         return modelInputLimit(configured, model.contextWindow, model.maxTokens);
+      }, undefined, async () => {
+        await this.modelReload;
+        if (this.modelReloadFailed) throw Error('Model catalog unavailable for routing');
+        await this.opts.beforeRequest?.();
+        await applySelection();
       });
     // From here the wrapper owns SDK shutdown and final checkpoint cleanup.
     unownedSession = undefined;

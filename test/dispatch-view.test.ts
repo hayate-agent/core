@@ -1,0 +1,100 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { ExecutionStore, type Execution } from '../src/execution.js';
+import { dispatchView } from '../src/dispatch-view.js';
+
+test('A → B → join, independent C survives a stalled review and inbox restart', async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'graph-status-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'ledger.json');
+  let store = new ExecutionStore(file);
+  await store.load();
+  const root = await store.submit('room', 'req', 'inspect', 'sequential', 1, {
+    taskId: 'turn:abcd',
+    original: 'inspect',
+    depth: 0,
+  });
+  const { token } = await store.claim(root.id);
+  await store.splitGraph(
+    root.id,
+    token!,
+    {
+      v: 1,
+      planner: { requested: {} },
+      plan: ['a', 'b', 'c'].map((task) => ({ task, role: 'simple', reason: 'inspect', evidence: 'report' })),
+      outcomes: [],
+    },
+    [[], [0], []],
+  );
+  const [, a, b, c] = store.list();
+  const run = await store.claim(a.id);
+  await store.intent(a.id, run.token!, 'effect', 'unsafe');
+  const proof = JSON.stringify({ outcomes: [], assessment: { index: 0, reply: 'private report' } });
+  await store.checkpoint(a.id, run.token!, proof);
+  assert.deepEqual(store.dispatchViews('room', [a.id])[a.id], { phase: 'checking' });
+  await store.fail(a.id, run.token!, 'assessment-stalled');
+  const cToken = (await store.claim(c.id)).token!;
+  const checkpoint = JSON.parse(c.checkpoint!);
+  checkpoint.outcomes = [{ role: 'simple', result: 'independently verified' }];
+  await store.checkpoint(c.id, cToken, JSON.stringify(checkpoint));
+  await store.complete(c.id, cToken, 'C verified');
+  const notices = () => store.events().filter((e) => e.type === 'assessment-stalled');
+  assert.equal(notices().length, 1);
+  const id = notices()[0].id;
+  for (const ack of [false, true]) {
+    if (ack) await store.ack(id);
+    store = new ExecutionStore(file);
+    await store.load();
+    await store.recover(new Map());
+    assert.deepEqual(
+      notices().map((e) => e.id),
+      ack ? [] : [id],
+    );
+    const views = store.dispatchViews('room', [root.id, a.id, b.id, c.id]);
+    assert.deepEqual(views[b.id], { phase: 'held', causeStep: 1 });
+    assert.deepEqual(views[root.id], views[b.id]);
+    assert.equal(views[c.id].phase, 'verified');
+    assert.equal(JSON.stringify(views).includes('private'), false);
+    assert.equal(store.list()[1].checkpoint, proof);
+    await assert.rejects(store.claim(b.id));
+  }
+});
+test('a delivered result alone cannot certify missing steps or a swarm with gaps', () => {
+  const row = { status: 'completed', strategy: 'sequential', result: 'claimed success' } as Execution;
+  const show = () => dispatchView(row, [row], () => true, 0);
+  assert.equal(show(), undefined);
+  row.checkpoint = JSON.stringify({ v: 1, plan: [{}], outcomes: [] });
+  assert.equal(show(), undefined);
+  row.checkpoint = JSON.stringify({ v: 1, swarm: { members: [{ id: 'm1' }], results: { m1: { verdict: 'gap' } } } });
+  assert.deepEqual(show(), { phase: 'unresolved' });
+});
+test('scope, generation, missing and cyclic graph edges fail closed', () => {
+  const row = (id: string, index: number, waitingOn?: string) =>
+    ({
+      parent: 'p',
+      id,
+      status: 'blocked',
+      diagnosticCode: 'assessment-stalled',
+      dependency: { taskId: 't', taskRef: { id: 't', generation: 1 } },
+      graph: { group: 'g', size: 3, index, after: [waitingOn], waitingOn },
+    }) as Execution;
+  const [a, b, c] = [row('a', 0), row('b', 1, 'a'), row('c', 2, 'b')];
+  const show = () => dispatchView(c, [a, b, c], () => true, 0);
+  assert.deepEqual(show(), { phase: 'held', causeStep: 1 });
+  a.dependency!.taskRef!.generation++;
+  assert.equal(show()?.phase, 'unresolved');
+  a.dependency!.taskRef!.generation--;
+  a.parent = 'x';
+  assert.equal(show()?.phase, 'unresolved');
+  a.parent = 'p';
+  a.graph!.waitingOn = 'c';
+  a.graph!.after = ['c'];
+  assert.equal(show()?.phase, 'unresolved');
+  assert.equal(dispatchView(c, [c], () => true, 0)?.phase, 'unresolved');
+  assert.equal(dispatchView(c, [a, b, c], () => false, 0)?.phase, 'stopped');
+  c.dependency!.expiresAt = 5;
+  assert.equal(dispatchView(c, [a, b, c], () => true, 6)?.phase, 'expired');
+});

@@ -6,6 +6,8 @@ import { mkdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { writeFileDurable, writeFileDurableExclusive, syncDirStrict } from "./durable.js";
 import { type LedgerStorage, type LedgerStorageOptions, ledgerStorageFactory } from "./ledger-storage.js";
+import { dispatchView, type DispatchView } from './dispatch-view.js';
+import { fixedRequestId, validateFixedRead, type FixedRead } from './work-routing.js';
 import { ExecutionDependencyStorage, freezeExecutionDependency } from "./execution-dependency-storage.js";
 import { TaskBookStorage } from "./task-book-storage.js";
 import { cloneJson, setOwn } from "./ledger-rows.js";
@@ -136,6 +138,9 @@ export class ExecutionWorkerFailure extends Error {
 
 export type ExecutionStatus = "ready" | "running" | "paused" | "blocked" | "completed" | "cancelled";
 export interface Execution {
+  /** Host-only, immutable one-file routing receipt. */
+  fixedRead?: FixedRead;
+  plannedRoute?: import('./work-routing.js').PlannedRoute;
   graph?: import('./work-graph.js').WorkNode;
   /** Old paused failures require explicit resolution, not automatic retry on upgrade. */
   recoveryEnrollment?: "current" | "held-legacy";
@@ -383,9 +388,9 @@ export class ExecutionStore {
         throw new Error(`Execution ledger storage damaged: ${error.message}`, { cause: error });
       });
       if (!stored) { this.loaded = true; return; }
-      if (stored.version !== 1 && stored.version !== 2) throw Error("Unsupported execution ledger");
+      if (stored.version !== 1 && stored.version !== 2 && stored.version !== 3) throw Error("Unsupported execution ledger");
       if (stored.taskBook !== undefined && stored.taskBookRef !== undefined) throw Error("Ambiguous task book storage");
-      const data = (stored.version === 2 ? { ...stored, version: 1, executions: await this.dependencies.hydrate(stored.executions as unknown[]) } : stored) as unknown as Ledger & { taskBookRef?: unknown };
+      const data = (stored.version !== 1 ? { ...stored, version: 1, executions: await this.dependencies.hydrate(stored.executions as unknown[]) } : stored) as unknown as Ledger & { taskBookRef?: unknown };
       if (stored.taskBookRef !== undefined) {
         data.taskBook = await this.taskBooks.hydrate(stored.taskBookRef);
         committedTaskBook = stored.taskBookRef as { version: 1; root: string };
@@ -407,6 +412,14 @@ export class ExecutionStore {
             !Number.isSafeInteger(item.strategyVersion) || item.strategyVersion < 1 ||
             !["ready", "running", "paused", "blocked", "completed", "cancelled"].includes(item.status) ||
             !Number.isSafeInteger(item.restarts) || item.restarts < 0) throw Error("Invalid execution record");
+        if (item.plannedRoute !== undefined && (!item.plannedRoute || item.strategy !== 'sequential' || item.pinned || item.fixedRead || !item.dependency?.taskRef ||
+            !item.dependency.taskId.startsWith('turn:') || item.plannedRoute.version !== 1 || !Array.isArray(item.plannedRoute.workers) || item.plannedRoute.workers.length > 16 ||
+            !item.plannedRoute.workers.includes(item.plannedRoute.planner))) throw Error('Invalid planner binding');
+        if (item.fixedRead !== undefined) {
+          validateFixedRead(item.fixedRead, item.input);
+          if (item.strategy !== 'sequential' || item.pinned || item.graph || !item.dependency?.taskRef || !/^turn:[a-f0-9]{64}$/.test(item.dependency.taskId) ||
+              item.requestId !== fixedRequestId(item.dependency.taskId) || item.input !== item.dependency.original) throw Error('Invalid fixed execution');
+        }
         if (item.decisions !== undefined && (!Array.isArray(item.decisions) || item.decisions.length > 32 ||
             new Set(item.decisions.map(d => d?.requestId)).size !== item.decisions.length ||
             decisionDataBytes(item.decisions) > 16000 ||
@@ -635,7 +648,11 @@ export class ExecutionStore {
         await this.taskBooks.verifyCommitted(this.stagedTaskBook.ref);
       const taskBookRef = draft.taskBook && (reuseTaskBook ? this.stagedTaskBook!.ref : await this.taskBooks.stage(draft.taskBook));
       const { taskBook: _taskBook, ...root } = draft;
-      try { await this.storage.save({ ...root, version: 2, executions, ...(taskBookRef ? { taskBookRef } : {}) }, true); }
+      // Same dependency shards. Older hosts must NOT ignore the model/tool
+      // boundary, including pending handoffs or reopenable terminal records.
+      // Once normal retention has archived all routed rows v2 is safe again.
+      const version = draft.executions.some(row => row.fixedRead || row.plannedRoute) ? 3 : 2;
+      try { await this.storage.save({ ...root, version, executions, ...(taskBookRef ? { taskBookRef } : {}) }, true); }
       catch (error) { this.stagedTaskBook = undefined; throw error; }
       this.data = draft;
       if (draft.taskBook && taskBookRef && !reuseTaskBook) {
@@ -1335,6 +1352,15 @@ export class ExecutionStore {
     const found = this.data.executions.find(item => (parent === undefined || item.parent === parent) && predicate(item));
     return found && structuredClone(found);
   }
+  dispatchViews(parent: string, ids: readonly string[]): Record<string, DispatchView> {
+    const wanted = new Set(ids.slice(0,64)), result: Record<string,DispatchView> = Object.create(null);
+    for (const task of this.data.executions) {
+      if (task.parent !== parent || !wanted.has(task.id)) continue;
+      const status = dispatchView(task,this.data.executions,row=>this.executionTaskAllowed(row),this.now());
+      if (status) result[task.id] = status;
+    }
+    return result;
+  }
   list(parent?: string): Execution[] {
     return structuredClone(this.data.executions.filter(item => parent === undefined || item.parent === parent));
   }
@@ -1354,7 +1380,7 @@ export class ExecutionStore {
       draft.waitAuthorityDenials = [...(draft.waitAuthorityDenials ?? []), safe].slice(-100);
     });
   }
-  submit(parent: string, requestId: string, input: string, strategy: string, strategyVersion = 1, dependency?: Execution["dependency"], pinned?: Execution["pinned"], origin?: Execution["origin"]): Promise<Execution> {
+  submit(parent: string, requestId: string, input: string, strategy: string, strategyVersion = 1, dependency?: Execution["dependency"], pinned?: Execution["pinned"], origin?: Execution["origin"], fixedRead?: FixedRead, plannedRoute?: Execution['plannedRoute']): Promise<Execution> {
     return this.mutate(async draft => {
       if (![parent, requestId, input, strategy].every(value => typeof value === "string" && value.trim()) || input.length > 1024 * 1024 ||
           !Number.isSafeInteger(strategyVersion) || strategyVersion < 1) throw Error("Invalid execution submission");
@@ -1365,10 +1391,23 @@ export class ExecutionStore {
         if (old.dependency?.taskId !== dependency?.taskId) throw Error("execution-context-mismatch: requestId belongs to another task");
         if (dependency?.expiresAt !== undefined && dependency.expiresAt < (old.dependency?.expiresAt ?? Infinity))
           throw Error("execution-context-mismatch: retained request has a looser mandate deadline; reconcile its authority before retrying");
-        if (old.input !== input || old.strategy !== strategy || old.strategyVersion !== strategyVersion ||
+        if ((old.fixedRead || old.plannedRoute) && (old.dependency?.taskRef?.id !== dependency?.taskRef?.id ||
+            old.dependency?.taskRef?.generation !== dependency?.taskRef?.generation)) throw Error('Conflicting routing mandate');
+        if (!!old.fixedRead !== !!fixedRead || old.input !== input || old.strategy !== strategy || old.strategyVersion !== strategyVersion ||
             JSON.stringify(old.pinned ?? null) !== JSON.stringify(pinned ?? null)) throw Error("Conflicting execution request ID");
         return old;
       }
+      if (plannedRoute && (fixedRead || pinned || strategy !== 'sequential' || !dependency?.taskRef || !dependency.taskId.startsWith('turn:')))
+        throw Error('Invalid planned route authority');
+      if (dependency && draft.executions.some(x=>(x.fixedRead || x.plannedRoute || plannedRoute) && x.parent===parent && x.dependency?.taskId===dependency.taskId))
+        throw Error('Routed execution already owns this turn');
+      if (plannedRoute && input !== dependency?.original) throw Error('Planned route requires unmodified input');
+      if (fixedRead) {
+        validateFixedRead(fixedRead,input);
+        if (!dependency?.taskRef || !/^turn:[a-f0-9]{64}$/.test(dependency.taskId) || strategy !== 'sequential' || pinned ||
+            input !== dependency.original || requestId !== fixedRequestId(dependency.taskId) ||
+            draft.executions.some(x => x.parent === parent && x.dependency?.taskId === dependency.taskId)) throw Error('Invalid fixed read authority');
+      } else if (requestId.startsWith('fixed-read:')) throw Error('Reserved dispatcher request ID');
       // A different request ID must not re-arm an unchanged, held assignment.
       // Keep other work under the same mandate independently admissible.
       const held = dependency && draft.executions.find(item => item.parent === parent &&
@@ -1381,6 +1420,8 @@ export class ExecutionStore {
       if (draft.executions.length >= 2000) throw Error("Retained execution limit reached; archive only after reconciliation");
       if (origin !== undefined && !validAddress(origin)) throw Error("Invalid execution origin");
       const task: Execution = { recoveryEnrollment: "current", dependency: structuredClone(dependency), ...(origin ? { origin: structuredClone(origin) } : {}), pinned: structuredClone(pinned), id: randomUUID(), parent, requestId, input, strategy, strategyVersion, status: "ready", restarts: 0 };
+      if (fixedRead) task.fixedRead = structuredClone(fixedRead);
+      if (plannedRoute) task.plannedRoute = structuredClone(plannedRoute);
       draft.executions.push(task);
       this.event(draft, task, "accepted", "Auftrag angenommen");
       return task;
@@ -1439,7 +1480,7 @@ export class ExecutionStore {
   splitGraph(id: string, token: string, plan: import('./dispatcher-sequential.js').SequentialState, edges: number[][]): Promise<void> {
     return this.mutate(draft => {
       const root = this.owned(draft, id, token);
-      if (root.strategy !== 'sequential' || root.graph || root.intent || root.checkpoint || root.decisions?.length || root.pinned ||
+      if (root.strategy !== 'sequential' || root.fixedRead || root.graph || root.intent || root.checkpoint || root.decisions?.length || root.pinned ||
           root.parentStopped || !root.dependency?.taskId || !this.executionTaskAllowed(root) ||
           !graphEdges(edges, plan.plan.length) || !plan.plan.every(validExecutionFollowUp) || draft.executions.length + edges.length > 2000)
         throw new ExecutionClaimConflict('Plan no longer eligible for splitting');
@@ -1448,6 +1489,7 @@ export class ExecutionStore {
       for (const [index, step] of plan.plan.entries()) {
         const node: Execution = { id: ids[index], requestId: `graph:${ids[index]}`, parent: root.parent, input: root.input,
           strategy: root.strategy, strategyVersion: root.strategyVersion, dependency: structuredClone(root.dependency), origin: root.origin,
+          ...(root.plannedRoute ? {plannedRoute:structuredClone(root.plannedRoute)} : {}),
           status: 'ready', restarts: 0, recoveryEnrollment: 'current', graph: { group: id, index, size, after: edges[index].map(i => ids[i]), ...(root.requestId.startsWith('inspect:') ? { inspection: true as const } : {}) },
           checkpoint: JSON.stringify({ ...plan, plan: [step] }) };
         draft.executions.push(node);

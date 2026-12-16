@@ -1,9 +1,11 @@
+import { trace as routeTrace } from './benchmark/route-trace.js';
 import { classifyComplexity, resolveModelRole, resolveWorkerPin, type ModelRoles, type ModelPair } from "./model-roles.js";
 import { taskContextLabel } from "./builtin-plugins/execution-metadata.js";
 import { TurnActivity } from "./activity.js";
 import { labelOutput } from "./hashtags.js";
 import type { TurnEvent } from "./types.js";
 import { ExecutionWorkerFailure, executionDecisionRevision, executionTarget, ownsWorkerSession, type Execution, type ExecutionEvent } from "./execution.js";
+import { readScope } from './work-routing.js';
 import { ToolGuardError } from "./tool-guard-error.js";
 import { childDeniedTools } from "./child-tools.js";
 import { pickModelRule, type DispatchModelRule } from "./dispatcher-config.js";
@@ -49,7 +51,9 @@ export class DispatcherRuntime {
   private pending = new Map<string, { resolve(value: string): void; reject(error: Error): void; progress(event?: TurnEvent): void }>();
   /** Host-observed selection/tool count of the current worker turn, keyed by task:token. */
   private turns = new Map<string, { observed?: ModelPair; tools: number; evidence: Array<{ name: string; error: boolean; call?: string; result?: string; callId?: string }> }>();
-  /** Host-owned operator swarm policy; set once by the CLI, never by workers. */
+  /** Host-only bindings, never writable through worker tool arguments. */
+  fixedAllowed?: (task: Readonly<Execution>) => boolean;
+  planAllowed?: (task: Readonly<Execution>, model?: string) => boolean;
   swarmPolicy?: () => import("./dispatcher-config.js").DispatcherSwarmConfig | undefined;
   swarmEligible?: (task: Readonly<Execution>) => boolean;
   swarmWorkspace?: (task: Readonly<Execution>) => string | undefined;
@@ -101,6 +105,11 @@ export class DispatcherRuntime {
     const task = this.store.list(event.parent).find(task => task.id === event.executionId);
     return labelOutput(text, task?.dependency?.anchor?.outputTags);
   }
+  profiledWorker(key: string): boolean {
+    if (!this.isWorker(key)) return false;
+    const row = this.taskForSession(key);
+    return !!(row?.fixedRead || row?.plannedRoute);
+  }
   isWorker(key: string): boolean { return key.startsWith("dispatch:"); }
   hostEventAllowed(input: Inbound): boolean {
     if (!input.hostEvent) return false;
@@ -137,7 +146,16 @@ export class DispatcherRuntime {
     if (!this.store.executionTaskAllowed(task)) throw new ToolGuardError("operator_task_closed", "Operator task is done, unresolved, missing or belongs to an older generation");
     if (task.ownershipHold) throw new ToolGuardError("ownership_lost", "Legacy execution ancestry held after scoped stop");
     if (task.parentStopped || task.status === "cancelled") throw new ToolGuardError("execution_cancelled", "Dispatcher worker no longer authorized: stopped");
+    if (task.plannedRoute && !this.planAllowed?.(task, task.intent?.route?.model) || task.fixedRead && !this.fixedAllowed?.(task))
+      throw new ToolGuardError('routing_denied','Model binding no longer authorized');
     if (task.status !== "running") throw new ToolGuardError("ownership_lost", "Dispatcher worker no longer authorized: not running");
+  }
+  guardWorkerModel(key: string, model: string): void {
+    this.beforeTurn(key);
+    const task = this.taskForSession(key);
+    if (!task || (task.fixedRead && model !== task.fixedRead.worker.model) ||
+        (task.plannedRoute && (model !== task.intent?.route?.model || !this.planAllowed?.(task, model))))
+      throw new ToolGuardError('routing_denied', 'Unapproved worker model');
   }
   guardTool(key: string, tool: string, input?: unknown): void {
     this.beforeTurn(key);
@@ -155,6 +173,13 @@ export class DispatcherRuntime {
   guardSwarmScope(key: string, tool: string, input?: unknown): void {
     if (this.isWorker(key)) {
       const task = this.taskForSession(key);
+      if (!task) throw new ToolGuardError('ownership_lost', 'Worker claim unavailable');
+      if (task.plannedRoute || task.fixedRead) this.beforeTurn(key);
+      if (task.fixedRead) {
+        if (!this.fixedAllowed?.(task) || !readScope(task.fixedRead.root,task.fixedRead.file,tool,input) ||
+            task.dependency?.expiresAt !== undefined && task.dependency.expiresAt <= Date.now())
+          throw new ToolGuardError('fixed_read', 'Only the bound workspace file may be read');
+      }
       if (task?.graph && task.decisions?.some(d => d.state === 'pending'))
         throw new ToolGuardError('ownership_lost', 'New graph decision pending: stop tool use and reconcile this step at the next decision boundary');
     }
@@ -225,6 +250,8 @@ export class DispatcherRuntime {
               });
             });
             let observed = Promise.resolve();
+            const classifying = !abandoned && task.classifierReceipt?.phase !== 'observed';
+            if (classifying) routeTrace()?.mark('classifier', task.id, dispatcher.model);
             let complexity: Awaited<ReturnType<typeof classifyComplexity>> = undefined;
             try {
               if (abandoned) {
@@ -265,6 +292,7 @@ export class DispatcherRuntime {
               await this.store.abandonClassifier(task.id, task.token!);
               abandoned = true;
             } finally {
+              if (classifying) routeTrace()?.mark('classifier-end', task.id);
               await observed;
               activity.finish(context.signal.aborted ? "cancelled" : complexity ? "completed" : "failed");
             }
@@ -317,6 +345,8 @@ export class DispatcherRuntime {
   get sequential(): DispatcherStrategy { return this.sequentialStrategy ??= { ...sequentialStrategy({
     harness: this.harness, store: this.store, validators: this.validators, runtimeProvenance: this.runtimeProvenance, roles: () => this.roleSettings?.(),
     runTurn: (context, key, id, text, rule, options) => this.runTurn(context, key, id, text, rule, options),
+    fixedAllowed: task => this.fixedAllowed?.(task) === true,
+    planAllowed: (task, model) => this.planAllowed?.(task,model) === true,
     swarm: () => this.swarmPolicy?.(), swarmEligible: task => this.swarmEligible?.(task) ?? false,
     swarmWorkspace: task => this.swarmWorkspace?.(task),
     turn: key => { const turn = this.turns.get(key) ?? { tools: 0, evidence: [] }; this.turns.delete(key); return { ...turn, evidence: turn.evidence.map(({ callId: _id, ...rest }) => rest) }; },
@@ -394,8 +424,13 @@ export class DispatcherRuntime {
     progress();
     try {
       if (context.signal.aborted) throw Error("Dispatcher worker interrupted");
-      const owner = options?.reportOnly ? undefined : this.taskForSession(sessionKey);
-      const workspaceProgress = owner && !owner.parent.startsWith("cron-followup:") &&
+      const fixed = this.taskForSession(sessionKey);
+      const owner = options?.reportOnly ? undefined : fixed;
+      if (fixed?.plannedRoute && (!rule.model || !this.planAllowed?.(fixed,rule.model)))
+        throw new ToolGuardError('routing_denied','Worker outside profile');
+      if (fixed?.fixedRead && (!this.fixedAllowed?.(fixed) || rule.model !== fixed.fixedRead.worker.model || rule.thinking !== fixed.fixedRead.worker.thinking))
+        throw new ToolGuardError('fixed_read','Fixed worker no longer available');
+      const workspaceProgress = owner && !owner.fixedRead && !owner.parent.startsWith("cron-followup:") &&
         executionTarget(owner, undefined)?.channel === "workspaces";
       await this.harness.accept({
         id, sessionKey, source: "api", text: workspaceProgress ? `${text}\n\nDuring longer work, use plugin_dispatch_progress when you have a concrete finding, partial result, or materially changed wait. Write for the operator in their language. A wait update states what is pending and the next check or action. Do not send an acknowledgement, timer-only update, unchanged wait, raw logs, or internal reasoning. Continue working after the update; submit the normal result separately.` : text,

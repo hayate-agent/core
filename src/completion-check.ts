@@ -1,3 +1,4 @@
+import { trace as routeTrace } from './benchmark/route-trace.js';
 import type { Inbound } from "./types.js";
 import type { AssessmentBackend as ReviewBackend } from "./assessment-backend.js";
 import type { CompletionAuthorization, CompletionPrompt, CompletionDiagnosticSink } from "./validator.js";
@@ -111,9 +112,13 @@ export async function assessCompletion(backend: ReviewBackend, input: Inbound, r
     if (!permitted()) { diagnostic?.("unavailable"); return; }
     // The execution timeout belongs to actual provider work, NOT time spent
     // queued behind already-running workers for shared host model capacity.
+    routeTrace()?.mark('assessment',input.id,model);
+    if(provider.requiresModel===false) routeTrace()?.mark('gap',input.id);
     const { observed, uncertainty, attach } = observeUncertainty(provider);
-    return attach(await validate(backend, input, reply, authorization, signal, model, now, promptStrategy,
-      (category, detail) => diagnostic?.(category, category === "inconclusive" ? uncertainty() : detail), timeoutMs, observed, prompt));
+    try {
+      return attach(await validate(backend, input, reply, authorization, signal, model, now, promptStrategy,
+        (category, detail) => diagnostic?.(category, category === "inconclusive" ? uncertainty() : detail), timeoutMs, observed, prompt));
+    } finally { routeTrace()?.mark('assessment-end',input.id); }
   };
   // A classifier below its confidence floor is not a semantic blocker. When a
   // model judge is configured, it decides once on the SAME exact authority and
@@ -132,12 +137,14 @@ export async function assessCompletion(backend: ReviewBackend, input: Inbound, r
     // Reuse the frozen classifier prompt, including its evidence projection and
     // timestamp. Re-rendering could change authority/evidence between judges.
     if (judge?.model) {
+      routeTrace()?.mark('crosscheck',input.id,judge.model);
       // The judge decides: its own rationale (or a generated placeholder), never the classifier's.
       const judged = observeUncertainty(legacyLLMProvider);
       const run = () => validate(judge!.backend, input, reply, authorization, signal, judge!.model, now, promptStrategy,
         (category, detail) => original?.(category, category === "inconclusive" ? judged.uncertainty() : detail), timeoutMs, judged.observed, prompt);
       try { result = judged.attach(judge.backend.admit ? await judge.backend.admit(run, signal) : await run()); }
       catch { original?.(signal.aborted ? "unavailable" : "technical"); return; }
+      finally { routeTrace()?.mark('crosscheck-end',input.id); }
       return permitted() ? finalize(result) : undefined;
     }
   }
@@ -156,6 +163,7 @@ export async function assessCompletion(backend: ReviewBackend, input: Inbound, r
       const run = () => validate(judge!.backend, input, reply, authorization, signal, judge!.model, now, promptStrategy,
         undefined, timeoutMs, judged.observed, prompt);
       try {
+        routeTrace()?.mark('crosscheck',input.id,judge.model);
         const assessed = judged.attach(judge.backend.admit ? await judge.backend.admit(run, signal) : await run());
         if (assessed && ["blocked", "waiting", "completed"].includes(assessed.state)) result = assessed;
         else if (assessed?.state === "continue") {
@@ -167,6 +175,7 @@ export async function assessCompletion(backend: ReviewBackend, input: Inbound, r
               ? { repetitionReview: assessed.repetitionReview } : {}) };
         }
       } catch { /* retain classifier verdict without progress credit */ }
+      finally { routeTrace()?.mark('crosscheck-end',input.id); }
     }
   }
   if (held) original?.(held[0], held[1]);
