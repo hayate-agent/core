@@ -39,7 +39,7 @@ export interface CommandContext {
   updater?: import("./update.js").OverlayUpdater;
   softwareUpdates?: (action: import("./software-updates.js").SoftwareUpdateAction) => Promise<import("./software-updates.js").SoftwareUpdateStatus>;
   /** Maximum wait for an idle moment before an automatic update restart. set(undefined) restores the default. */
-  updateIdleWait?: { get(): { seconds: number; source: string }; set(seconds: number | undefined): Promise<void>; pending(): boolean };
+  updateIdleWait?: { get(): { seconds: number; source: string; requireIdle?: boolean }; set(seconds: number | undefined): Promise<void>; pending(): boolean };
   /** Mutable approval settings shared with the runtime. */
   approvals: { mode: "off" | "manual"; tools: string[] };
   /** Current skill catalog (refreshed by /reload-skills). */
@@ -860,7 +860,8 @@ export const COMMANDS: Command[] = [
           if (raw !== "reset" && !match) throw Error("usage: /update idle-wait [<seconds>|<n>m|reset] (0..3600 s)");
           await ctx.updateIdleWait.set(raw === "reset" ? undefined : Number(match![1]) * (match![2] === "m" ? 60 : 1));
         }
-        const { seconds, source } = ctx.updateIdleWait.get();
+        const { seconds, source, requireIdle } = ctx.updateIdleWait.get();
+        if (requireIdle) return `Update restart requires idle; ${seconds} s is a warning threshold (${source})${ctx.updateIdleWait.pending() ? "; a prepared update is waiting now" : ""}.`;
         return `Update restart waits at most ${seconds} s for no running turn (${source})${ctx.updateIdleWait.pending() ? "; a prepared update is waiting now" : ""}.`;
       }
       if (["update", "check", "install"].includes(action) || (action === "status" && ["software", "all"].includes(target))) {

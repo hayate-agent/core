@@ -1065,14 +1065,14 @@ async function main(argv: string[]): Promise<void> {
   const runtimeVersions = createRuntimeVersions(config.home);
   // One owner for the update idle wait: slash command, WebUI (agentSettings) and settings.local.yaml.
   const updateIdleWait = {
-    get: () => ({ seconds: settings.effective().updates?.idleWaitSeconds ?? IDLE_RESTART_MAX_WAIT_MS / 1000,
+    get: () => ({ requireIdle: settings.effective().updates?.requireIdle, seconds: settings.effective().updates?.idleWaitSeconds ?? IDLE_RESTART_MAX_WAIT_MS / 1000,
       source: settings.snapshot().updates?.idleWaitSeconds !== undefined ? "runtime override" : config.updates?.idleWaitSeconds !== undefined ? "installation config" : "default" }),
     set: (value: number | undefined) => settings.setUpdateIdleWaitSeconds(value),
     pending: () => updateRestart?.pending ?? false,
   };
   await plugins.load([...(config.plugins ?? []), ...defaultPluginFiles([...(config.plugins ?? []), ...componentPlugins], config.workItems), ...componentPlugins], { agent: config.agent, home: config.home, cwd: config.cwd, executionContexts: executionContextCapability, foregroundWork: work => harness.withForegroundWork(work), externalMcpToolGuard: 1, mcpTools: mcp.dashboardHost(config.cwd), mcpOAuth: mcp.webHost(config.cwd), runtimeVersions: { version: 1, read: runtimeVersions.read }, agentSettings: {
     version: 1,
-    get: () => { const { seconds, source } = updateIdleWait.get(); return { updateIdleWaitSeconds: seconds, source, min: 0, max: IDLE_RESTART_MAX_WAIT_LIMIT_SECONDS, restartPending: updateIdleWait.pending() }; },
+    get: () => { const { seconds, source, requireIdle } = updateIdleWait.get(); return { updateIdleWaitSeconds: seconds, source: requireIdle ? source + " (idle only; warning threshold)" : source, min: 0, max: IDLE_RESTART_MAX_WAIT_LIMIT_SECONDS, restartPending: updateIdleWait.pending() }; },
     setUpdateIdleWaitSeconds: value => updateIdleWait.set(value),
   }, orders: { ...orderViews(executions, id => harness.orderRuntime(id), id => harness.orderUnresolvedActions(id), config.taskLifecycle?.explicitChatJobs,
     (key, id, generation) => harness.backgroundJobQuestions(key, id, generation).map(e => ({ id: e.question!.id, text: e.question!.text }))),
@@ -1144,6 +1144,10 @@ async function main(argv: string[]): Promise<void> {
   // Registration may happen during plugin activation; reject an unresolved name before admitting work.
   void plugins.validators.current;
   void plugins.dispatchDecisions.current;
+  if (routing && routing.mode !== 'off') {
+    const ready = routing.profiles.filter(profile => profileReady(profile.main)).length;
+    log(`[routing] startup: ${routing.mode}; validator and decision bindings ready: ${ready}/${routing.profiles.length}`);
+  }
   if (dispatchPolicy.enabled) {
     dispatchRuntime = new DispatcherRuntime(harness, executions, async () => {
       await reloadRuntimeSettings();
@@ -1411,7 +1415,9 @@ async function main(argv: string[]): Promise<void> {
     }
     void shutdown(75);
   };
-  updateRestart = new IdleRestartGate({ isIdle: () => harness.restartIdle(), log,
+  const requireIdle = () => settings.effective().updates?.requireIdle === true;
+  updateRestart = new IdleRestartGate({ requireIdle, log,
+    isIdle: () => harness.restartIdle() && !(requireIdle() && dispatcher?.restartBusy),
     // Live: re-reads settings.local.yaml, so a manual edit or /update idle-wait applies to a waiting restart.
     beforeCheck: reloadRuntimeSettings,
     maxWaitMs: () => (settings.effective().updates?.idleWaitSeconds ?? IDLE_RESTART_MAX_WAIT_MS / 1000) * 1000,
@@ -1424,8 +1430,7 @@ async function main(argv: string[]): Promise<void> {
       `Software update available: ${event.detail}. ${config.softwareUpdates?.autoInstall === false ? "Use /update install to install and restart." : "Automatic download and validation enabled."}`;
     log(`[lifecycle] ${text}`);
     if (target) harness.post({ source: "host", sessionKey: `${target.channel}:${target.target}`, text: "Software lifecycle notice", replyTo: target }, text);
-    // Automatic activation waits until no turn runs (bounded), instead of aborting
-    // running work at the drain timeout. Explicit /restart stays immediate.
+    // The local idle-only policy also guards the timeout. Explicit /restart stays immediate.
     if (event.event === "prepared") void updateRestart.request();
   };
   process.on("message", softwareEvent);

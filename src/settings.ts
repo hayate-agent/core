@@ -46,7 +46,7 @@ export interface LocalSettings {
   toolResultPruning?: Partial<PruningPolicy>;
   skills?: { paths?: string[]; context?: "auto" | "lazy" | "off" };
   /** Maximum wait for an idle moment before an automatic update restart (seconds, 0..3600). */
-  updates?: { idleWaitSeconds?: number };
+  updates?: { idleWaitSeconds?: number; requireIdle?: boolean };
 }
 export type SettingPath = "model" | "thinking" | "review.model" | "review.thinking" | "hashtag.model";
 const keys: Record<SettingPath, ModelSetting> = { model: "model", thinking: "thinking", "review.model": "reviewModel", "review.thinking": "reviewThinking", "hashtag.model": "hashtagModel" };
@@ -101,7 +101,9 @@ function validate(value: unknown, defaults: Partial<ContextPolicy> = {}, pruning
       }
       if (skillItem.context !== undefined && !["auto", "lazy", "off"].includes(skillItem.context as string)) throw Error("Invalid skills.context");
     } else if (key === "updates") {
-      if (!item || typeof item !== "object" || Array.isArray(item) || Object.keys(item).some(k => k !== "idleWaitSeconds")) throw Error("Unsupported updates setting");
+      if (!item || typeof item !== "object" || Array.isArray(item) || Object.keys(item).some(k => k !== "idleWaitSeconds" && k !== "requireIdle")) throw Error("Unsupported updates setting");
+      const requireIdle = (item as { requireIdle?: unknown }).requireIdle;
+      if (requireIdle !== undefined && typeof requireIdle !== "boolean") throw Error("updates.requireIdle must be boolean");
       const wait = (item as { idleWaitSeconds?: unknown }).idleWaitSeconds;
       if (wait !== undefined && !validIdleRestartWaitSeconds(wait)) throw Error("updates.idleWaitSeconds must be an integer from 0 to 3600");
     } else if (key === "review") {
@@ -536,7 +538,11 @@ export class SettingsService {
     const next = this.writing.catch(() => {}).then(async () => {
       if (value !== undefined && !validIdleRestartWaitSeconds(value)) throw Error("updates.idleWaitSeconds must be an integer from 0 to 3600");
       const updated = await this.localForMutation();
-      if (value === undefined) delete updated.updates; else updated.updates = { idleWaitSeconds: value };
+      if (value !== undefined) updated.updates = { ...updated.updates, idleWaitSeconds: value };
+      else if (updated.updates) {
+        delete updated.updates.idleWaitSeconds;
+        if (!Object.keys(updated.updates).length) delete updated.updates;
+      }
       validate(updated, this.defaults.contextMaintenance, this.defaults.toolResultPruning, this.defaults.dispatcher, this.defaults.benchmark);
       await this.saveLocal(updated, ["updates"]);
     });

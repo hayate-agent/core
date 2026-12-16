@@ -12,6 +12,8 @@ export const IDLE_RESTART_SETTLE_MS = 5_000;
 
 export interface IdleRestartOptions {
   isIdle: () => boolean;
+  /** Optional live installation policy: never turn a timeout into an interrupted turn. */
+  requireIdle?: () => boolean;
   restart: (reason: "idle" | "max-wait") => void | Promise<void>;
   log?: (message: string) => void;
   now?: () => number;
@@ -42,8 +44,11 @@ export class IdleRestartGate {
     const started = now();
     this.waiting = (async () => {
       let idleSince: number | undefined;
-      let announced = false;
+      let announced = false, overdue = false;
       while (!this.cancelled) {
+        if (this.opts.beforeCheck) await this.opts.beforeCheck().catch(() => {});
+        if (this.cancelled) return;
+        // Sample policy and occupancy together after the last asynchronous boundary.
         const at = now();
         if (this.opts.isIdle()) {
           idleSince ??= at;
@@ -52,9 +57,11 @@ export class IdleRestartGate {
           idleSince = undefined;
           if (!announced) { announced = true; this.opts.log?.("[lifecycle] update prepared; restart deferred until no turn is running"); }
         }
-        if (this.opts.beforeCheck) await this.opts.beforeCheck().catch(() => {});
         const maxWait = maxWaitOf();
-        if (at - started >= maxWait) {
+        if (at - started >= maxWait && this.opts.requireIdle?.()) {
+          if (!overdue) this.opts.log?.("[lifecycle] update wait exceeded; idle-only policy protects running work; /restart remains explicit");
+          overdue = true;
+        } else if (at - started >= maxWait) {
           this.opts.log?.(`[lifecycle] no idle moment within ${Math.round(maxWait / 1000)} s; restarting with bounded drain`);
           await this.opts.restart("max-wait");
           return;

@@ -79,6 +79,65 @@ test("harness reports restart idle only when no turn runs or waits to start", as
   } finally { await harness.stop(1000); }
 });
 
+test("idle only protects a worker beyond timeout, settles, and warns once", async () => {
+  let busy = true, polls = 0;
+  const logs: string[] = [], reasons: string[] = [];
+  const gate = new IdleRestartGate({ ...fast, maxWaitMs: 0, isIdle: () => !busy,
+    requireIdle: () => true, log: line => logs.push(line), restart: reason => { reasons.push(reason); },
+    beforeCheck: async () => { polls++; } });
+  const done = gate.request();
+  const keepAlive = setInterval(() => {}, 50);
+  try {
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.deepEqual(reasons, []);
+    assert.equal(logs.filter(line => line.includes("idle-only")).length, 1);
+    const before = polls;
+    busy = false;
+    await done;
+    assert.ok(polls >= before + 2);
+    assert.deepEqual(reasons, ["idle"]);
+  } finally { gate.cancel(); clearInterval(keepAlive); }
+});
+
+test("live idle-only activation wins a simultaneous timeout; removing it restores the elapsed deadline", async () => {
+  const reasons: string[] = [];
+  let protectedNow = false, checks = 0;
+  const gate = new IdleRestartGate({ ...fast, maxWaitMs: 0, isIdle: () => false,
+    beforeCheck: async () => { protectedNow = ++checks === 1; }, requireIdle: () => protectedNow,
+    restart: reason => { reasons.push(reason); } });
+  const keepAlive = setInterval(() => {}, 50);
+  try {
+    await gate.request();
+    assert.equal(checks, 2);
+    assert.deepEqual(reasons, ["max-wait"]);
+  } finally { gate.cancel(); clearInterval(keepAlive); }
+});
+
+test("cancel while settings refresh is pending cannot restart on expiry", async () => {
+  const gate = new IdleRestartGate({ ...fast, maxWaitMs: 0, isIdle: () => false,
+    beforeCheck: async () => { gate.cancel(); }, restart: () => assert.fail("cancelled") });
+  await gate.request();
+  assert.equal(gate.pending, false);
+});
+
+test("idle-only survives setting, resetting and reloading the threshold", async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "idle-only-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const file = path.join(home, "settings.local.yaml");
+  const settings = new SettingsService(file, {});
+  await writeFile(file, JSON.stringify({ updates: { requireIdle: true } }));
+  await settings.load();
+  await settings.setUpdateIdleWaitSeconds(0);
+  assert.deepEqual(settings.effective().updates, { requireIdle: true, idleWaitSeconds: 0 });
+  await settings.setUpdateIdleWaitSeconds(undefined);
+  await settings.reload();
+  assert.deepEqual(settings.effective().updates, { requireIdle: true });
+  await writeFile(file, JSON.stringify({ updates: { requireIdle: "no" } }));
+  await settings.reload();
+  assert.ok(settings.diagnostics.length);
+  assert.equal(settings.effective().updates?.requireIdle, true);
+});
+
 test("default maximum idle wait is 5 minutes", () => {
   assert.equal(IDLE_RESTART_MAX_WAIT_MS, 5 * 60_000);
 });

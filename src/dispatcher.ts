@@ -100,9 +100,13 @@ export class Dispatcher {
     return { capacity: this.capacity, active: this.active.size,
       queued: this.store.list().filter(task => task.status === "ready" && !this.active.has(task.id) && this.parentEnabled(task.parent)).length };
   }
+  /** Only live ownership. Durable queued or held records can resume after activation. */
+  get restartBusy(): boolean {
+    return !!(this.submitting || this.active.size || this.scheduling || this.delivering);
+  }
   /** Includes durable runnable tasks and claim/delivery windows, not just worker slots. */
   updateBlockers(): string[] {
-    return this.submitting || this.active.size || this.scheduling || this.delivering ||
+    return this.restartBusy ||
       this.store.events().some(event => this.parentEnabled(event.parent)) || this.store.list().some(task => this.parentEnabled(task.parent) && (task.status === "ready" || task.status === "running"))
       ? ["dispatcher work"] : [];
   }
