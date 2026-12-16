@@ -47,7 +47,7 @@
     "review-summary.ts": "097d9138cfb09ff69c49e282854a8c4e13462f40e8502e5d1bb68083db8649dd",
     "review.ts": "43f8f31a3cabeee3ea85a6599093e924124f8e5eadea8ab4c95a84a2c7ec4124",
     "session-observer-plugin.ts": "53de3d2a70d69f6a37ed8abfedd44ec234486a31ddfd36ee63757bb69d2d8a38",
-    "session-query-plugin.ts": "d474c54e4fe08bc9ffaad08e350cbf468b1c6f53d9ad2441e0105e76c3661bab",
+    "session-query-plugin.ts": "6d1221571935d761a5306e2fef63c7e5a542e8b4ef8184f2b211154310b2b25a",
     "session-query-worker.py": "721b9aab97325cc1c4b3a30d27eba16fd2ccea6ae01da569fba9f9ea4c7415d9",
     "subagent-plugin.ts": "5b7ae55c28e50c48ce0a3671c400245ee0fd725ce7c5ad6866a8e63f0b65cd5e",
     "tool-result-projector.ts": "330b5c3a536153222e879abda872c366c0fc09fa47db351395a5dae357edc890",
@@ -58,6 +58,6 @@
     "wasm-tools-plugin.ts": "438c6ac8899e283e4268f51ef451275bf16a37b584db84ee8302a26200cc70de"
   },
   "repository": "https://git.vanillacore.net/harness/plugins",
-  "revision": "ecad738961e8ce9dedf2c0705e2bb01286a25cd4",
+  "revision": "6ffd0d9c77e46fc2d5eda7d3c36ae98f424b8aac",
   "schema": 1
 }

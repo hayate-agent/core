@@ -1230,17 +1230,23 @@ export class Harness {
 
   /** Update a saved job at a checkpoint; never inject instructions into another live job. */
   async steerBackgroundJob(input: Inbound, orderId: string, text: string): Promise<string> {
+    if (!this.isAcceptingChannelInput(input)) throw Error("Authenticated operator channel required");
+    return this.steerBackgroundJobAtCheckpoint(input, orderId, text);
+  }
+
+  private async steerBackgroundJobAtCheckpoint(input: Inbound, orderId: string, text: string, sourceId = input.id, agent = false): Promise<string> {
     const found = this.orderCarriers(orderId).find(c => c.s.key === input.sessionKey);
     const store = this.opts.executionStore;
-    if (!this.isAcceptingChannelInput(input) || !found || !store?.coreTask(orderId)?.backgroundJob || !this.onStateChange ||
-        !this.taskAllowed(found.task) || !input.id || !text.trim() || text.length > 4000) throw Error("No eligible job or invalid steering instruction");
+    if (!found || !store?.coreTask(orderId)?.backgroundJob || !this.onStateChange ||
+        !this.taskAllowed(found.task) || !sourceId || !text.trim() || text.length > 4000) throw Error("No eligible job or invalid steering instruction");
     const { s, task } = found;
-    if (s.running || s.queue.some(i => i.taskId === task.id) || this.recoveringTasks.has(task) || this.hasPendingDependency(s.key, task.id) ||
+    if (s.running && s.current?.taskId === task.id || s.queue.some(i => i.taskId === task.id) || this.recoveringTasks.has(task) || this.hasPendingDependency(s.key, task.id) ||
         !["waiting", "blocked"].includes(task.state)) throw Error("Wait for a job checkpoint before steering, or answer its open worker question");
-    await store.clarifyTaskFromSteering(task.taskRef!, input.id, text, input.operatorSeq);
+    if (agent) await store.agentJobTransition(task.taskRef!, sourceId, "steer", text);
+    else await store.clarifyTaskFromSteering(task.taskRef!, sourceId, text, input.operatorSeq);
     task.backgroundSteering = text;
     if (task.backgroundStartAt === undefined) {
-      task.next = `Apply the latest operator instruction for this job: ${text}`;
+      task.next = `Apply the latest ${agent ? "agent" : "operator"} instruction for this job: ${text}`;
       if (task.wait) task.wait.nextAt = this.now();
     }
     await this.onStateChange();
@@ -1253,7 +1259,7 @@ export class Harness {
       throw Error("No active background job");
     const { s, task } = found;
     if (task.backgroundPaused) return `Paused: ${orderId}`;
-    if (s.running || s.queue.some(input => input.taskId === task.id) || this.recoveringTasks.has(task) ||
+    if (s.running && s.current?.taskId === task.id || s.queue.some(input => input.taskId === task.id) || this.recoveringTasks.has(task) ||
         this.hasPendingDependency(s.key, task.id) || task.state === "completed" || task.state === "stopped")
       return "Cannot pause until this job reaches an idle checkpoint; no work was cancelled.";
     task.backgroundPaused = true;
@@ -1261,12 +1267,14 @@ export class Harness {
     catch (error) { delete task.backgroundPaused; throw error; }
     return `Paused: ${orderId}`;
   }
-  async operatorOrderControl(orderId: string, action: "start" | "stop", request: string, actor: string, startNow = false): Promise<string> {
-    // One control operation per order at a time: a start never observes a half-finished stop.
+  private async serializeOrderControl<T>(orderId: string, operation: () => Promise<T>): Promise<T> {
     const prior = this.orderControlChain.get(orderId) ?? Promise.resolve();
-    const run = prior.catch(() => undefined).then(() => this.orderControlOnce(orderId, action, request, actor, startNow));
+    const run = prior.catch(() => undefined).then(operation);
     this.orderControlChain.set(orderId, run);
     try { return await run; } finally { if (this.orderControlChain.get(orderId) === run) this.orderControlChain.delete(orderId); }
+  }
+  async operatorOrderControl(orderId: string, action: "start" | "stop", request: string, actor: string, startNow = false): Promise<string> {
+    return this.serializeOrderControl(orderId, () => this.orderControlOnce(orderId, action, request, actor, startNow));
   }
 
   private async orderControlOnce(orderId: string, action: "start" | "stop", request: string, actor: string, startNow: boolean): Promise<string> {
@@ -3023,6 +3031,48 @@ export class Harness {
     return this.opts.taskLifecycle?.explicitChatJobs === true &&
       (input.source === "channel" || input.source === "api") && !input.explicitBackgroundJob &&
       !input.taskRef && !input.continuationDepth && !input.waitCheck && !input.waitRecheck;
+  }
+
+  /** Agent controls use the live originating conversation and never accept a caller-supplied scope. */
+  async agentBackgroundJob(key: string, action: "list" | "status" | "pause" | "resume" | "stop" | "steer", args: Record<string, unknown>): Promise<unknown> {
+    const input = this.sessions.get(key)?.current, store = this.opts.executionStore;
+    if (!input || !store || /^(dispatch|subagent):/.test(key) ||
+        !(input.source === "channel" && input.operatorSurface === true && !input.explicitBackgroundJob && this.plainConversationInput(input)) &&
+        !(input.taskRef && input.taskId && this.tasks(this.sessions.get(key)!).some(t => t.id === input.taskId && this.taskAllowed(t, input) && t.state !== "stopped")))
+      throw Error("A live authorized conversation turn is required");
+    const ids = store.sessionTaskIds(key), carriers = store.turnCarrierTaskIds(key);
+    // Agent-created follow-ups carry a durable parent reference; manual /jobs
+    // admissions do not. Include older derived jobs as well as newly created ones.
+    const jobs = store.tasks().filter(job => job.backgroundJob && job.derivedFrom && ids.has(job.id) && !carriers.has(job.id));
+    const describe = (job: typeof jobs[number]) => ({ id: job.id, status: job.operatorStatus, runtime: this.orderRuntime(job.id) ?? job.technical.state, task: job.original, evidence: job.technical.evidence });
+    if (action === "list") return jobs.map(describe);
+    if (typeof args.id !== "string") throw Error("Exact job id required");
+    const job = jobs.find(item => item.id === args.id);
+    if (!job) throw Error("Unknown background job in this conversation");
+    if (action === "status") return describe(job);
+    if (action === "pause" || action === "steer") {
+      if (job.operatorStatus !== "open") throw Error("This job has ended");
+      if (action === "pause") return this.pauseBackgroundJob(job.id);
+      if (typeof args.text !== "string") throw Error("Steering text required");
+      return this.steerBackgroundJobAtCheckpoint(input, job.id, args.text, `agent-steer:${randomUUID()}`, true);
+    }
+    if (typeof args.requestId !== "string" || !/^[a-zA-Z0-9_-]{1,100}$/.test(args.requestId)) throw Error("Valid requestId required");
+    const request = `agent-job:${createHash("sha256").update(`${key}\0${args.requestId}`).digest("hex")}`;
+    return this.serializeOrderControl(job.id, async () => {
+      const current = store.coreTask(job.id);
+      if (!current || current.generation !== job.generation) throw Error("Job generation changed");
+      if (current.operatorStatus !== "open") {
+        if (action !== "stop") throw Error("This job has ended");
+        await store.agentJobTransition({ id: job.id, generation: job.generation }, request, "close", "Ended by agent");
+        return `Job ended: ${job.id}`;
+      }
+      const result = await this.orderControlOnce(job.id, action === "stop" ? "stop" : "start", request, "agent", false);
+      if (action === "stop") {
+        await store.agentJobTransition({ id: job.id, generation: job.generation }, request, "close", "Ended by agent");
+        return `Job ended: ${job.id}`;
+      }
+      return result;
+    });
   }
 
   /** Admit a job from an authenticated conversation turn, never from retrieved text,

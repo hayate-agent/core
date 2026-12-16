@@ -22,16 +22,24 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
     if (!store) throw Error("Task lifecycle store required");
     if (harness.opts.taskLifecycle?.explicitChatJobs) api.registerTool({
       name: "plugin_background_job",
-      description: "Create a durable one-time job for authorized work that belongs in the background. Use it for delayed follow-ups (e.g. check CI in 30 minutes: delayMs 1800000) and deferred work, even when the operator did not explicitly ask for a job. Larger work that should start now goes to Dispatcher workers (plugin_dispatch) instead. Use the same requestId for identical retries. Do not promise execution until you receive a receipt.",
-      parameters: { type: "object", additionalProperties: false, required: ["task", "delayMs", "requestId"], properties: {
+      description: "Create and manage background jobs in this conversation. action defaults to create for compatibility. Use list or status to inspect, pause or resume at checkpoints, stop to end a job, and steer to update an idle job. Use requestId for create, resume and stop; reuse it for identical retries. Work that should start now belongs in this turn or a Dispatcher worker.",
+      parameters: { type: "object", additionalProperties: false, properties: {
+        action: { type: "string", enum: ["create", "list", "status", "pause", "resume", "stop", "steer"] },
         task: { type: "string", minLength: 1, maxLength: 4000 },
         delayMs: { type: "integer", minimum: 0, maximum: 2592000000 },
         requestId: { type: "string", pattern: "^[a-zA-Z0-9_-]{1,100}$" },
+        id: { type: "string", minLength: 1 },
+        text: { type: "string", minLength: 1, maxLength: 4000 },
       } },
       async execute(args, ctx) {
-        if (typeof args.task !== "string" || typeof args.delayMs !== "number" || typeof args.requestId !== "string" || ctx.signal?.aborted)
-          throw Error("Invalid or cancelled background-job request");
-        return JSON.stringify(await harness.scheduleConversationJob(ctx.sessionKey, args.task, args.delayMs, args.requestId));
+        if (ctx.signal?.aborted) throw Error("Cancelled background-job request");
+        const action = args.action ?? "create";
+        if (action === "create") {
+          if (typeof args.task !== "string" || typeof args.delayMs !== "number" || typeof args.requestId !== "string") throw Error("Create requires task, delayMs and requestId");
+          return JSON.stringify(await harness.scheduleConversationJob(ctx.sessionKey, args.task, args.delayMs, args.requestId));
+        }
+        if (!["list", "status", "pause", "resume", "stop", "steer"].includes(String(action))) throw Error("Invalid background-job action");
+        return JSON.stringify(await harness.agentBackgroundJob(ctx.sessionKey, action as "list" | "status" | "pause" | "resume" | "stop" | "steer", args));
       },
     });
     if (!harness.opts.taskLifecycle?.explicitChatJobs) api.registerCommand({ name: "orders", admin: true,

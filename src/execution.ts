@@ -1,4 +1,4 @@
-import { TaskPlanError, retireTasks as retireBookTasks, retirableTaskIds, archiveChatOrders as archiveBookChatOrders, isChatOrder, enrollTask, sourceSeqOf, operatorTransition, commitTaskOutcome, expireInactiveTasks, parkableJobIds, parkJobs, validateTaskBook, taskOpen, type TaskBook, type TaskRef, type TaskOutcome, type CoreTask, type TaskReceipt, taskDigest, renderTask, evidenceClose, laterOperatorInput } from "./task-lifecycle.js";
+import { TaskPlanError, retireTasks as retireBookTasks, retirableTaskIds, archiveChatOrders as archiveBookChatOrders, isChatOrder, enrollTask, sourceSeqOf, operatorTransition, agentJobTransition, commitTaskOutcome, expireInactiveTasks, parkableJobIds, parkJobs, validateTaskBook, taskOpen, type TaskBook, type TaskRef, type TaskOutcome, type CoreTask, type TaskReceipt, taskDigest, renderTask, evidenceClose, laterOperatorInput } from "./task-lifecycle.js";
 import { validCronCheckpoint } from "./cron-checkpoint.js";
 import { executionMetadata, type ExecutionMetadata } from "./builtin-plugins/execution-metadata.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -1182,6 +1182,21 @@ export class ExecutionStore {
       const result = operatorTransition(draft.taskBook, ref, order.revision, eventId, "clarify", text, this.now(), reservedSeq);
       validateTaskBook(draft.taskBook);
       return result;
+    });
+  }
+  agentJobTransition(ref: TaskRef, eventId: string, action: "steer" | "close", text: string): Promise<TaskRef> {
+    return this.mutate(async draft => {
+      if (!draft.taskBook) throw Error("Task book unavailable");
+      const task = draft.taskBook.tasks.find(t => t.id === ref.id);
+      if (!task) throw Error("Task not found");
+      const archived = await this.archivedTaskReceipt(task.id, eventId);
+      if (archived) {
+        if (archived.digest !== taskDigest([ref.id, `agent-${action}`, text])) throw Error("Archived agent receipt identity conflict");
+        return { id: ref.id, generation: archived.generation };
+      }
+      await this.archiveTaskReceipts(task);
+      const result = agentJobTransition(draft.taskBook, ref, eventId, action, text, this.now());
+      validateTaskBook(draft.taskBook); return result;
     });
   }
   decideTask(ref: TaskRef, revision: number, eventId: string, action: "close" | "reopen" | "clarify", text: string, supersedes?: TaskRef, reservedSeq?: number): Promise<TaskRef> {
