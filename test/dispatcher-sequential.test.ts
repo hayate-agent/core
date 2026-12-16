@@ -159,18 +159,24 @@ test('ordinary dispatch graph overlaps independent workers and joins only after 
   let release!: () => void;
   const gate = new Promise<void>(r => { release = r; });
   const started = new Set<string>();
+  const finished: string[] = [];
   const f = await setup(t, { plan: JSON.stringify({ ...plan, dependencies: [[],[],[0,1]] }), worker: async prompt => {
     const name = prompt.split('STEP 1/1:\n')[1]?.split('\n')[0] ?? '';
     if (name.startsWith('ssh ')) {
       started.add(name); if (started.size === 2) release(); await gate;
     }
+    finished.push(name);
     return `report for ${name}\nSTEP-STATUS: complete`;
   } }, { capacity: 2 });
   f.bridge.swarmEligible = () => true;
   f.bridge.swarmPolicy = () => ({ enabled: true, approval: 'dispatcher', maxSize: 4 });
   await f.dispatcher.start();
   const root = await f.dispatcher.submitScheduled('parent', 'graph', 'inspect both hosts', { taskId:'t', depth:0, original:'inspect both hosts' });
-  await t.waitFor(() => assert.equal(f.store.list().find(row => row.id === root.id)?.status, 'completed', JSON.stringify([f.errors, f.store.list().map(r => [r.status,r.diagnosticCode]), f.calls.worker.length])), { timeout: 10000 });
+  await t.waitFor(() => {
+    const rows = f.store.list();
+    const current = rows.find(row => row.id === root.id);
+    assert.equal(current?.status, 'completed', JSON.stringify({ errors: f.errors, rows: rows.map(r => ({ id: r.id, status: r.status, diagnostic: r.diagnosticCode, checkpoint: r.checkpoint })), workerCalls: f.calls.worker.length, finished, assessments: f.calls.review.length }));
+  }, { timeout: 10000 });
   assert.equal(started.size,2);
   assert.equal(f.calls.plan.length,1);
   assert.equal(f.calls.worker.length,4);

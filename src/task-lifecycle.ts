@@ -9,7 +9,7 @@ export interface TaskTodo {
   sourceId: string; outcome?: string;
 }
 export interface TaskReceipt {
-  id: string; kind: "created" | "legacy-held" | "operator-close" | "operator-reopen" | "clarification" | "outcome" | "inactivity" | "scheduled-silence" | "evidence-close";
+  id: string; kind: "created" | "legacy-held" | "operator-close" | "operator-reopen" | "clarification" | "outcome" | "inactivity" | "scheduled-silence" | "evidence-close" | "agent-steer" | "agent-close";
   at: number; sourceId: string; generation: number; revision: number; digest: string; reason?: string;
 }
 export interface CoreTask {
@@ -73,7 +73,7 @@ export function validateTaskBook(book: TaskBook): void {
         t.receipts.some(r => !nonempty(r.id, 256) || !nonempty(r.sourceId, 256) || !Number.isSafeInteger(r.at) ||
           !Number.isSafeInteger(r.generation) || r.generation < 1 || r.generation > t.generation ||
           !Number.isSafeInteger(r.revision) || r.revision < 1 || r.revision > t.revision || !/^[a-f0-9]{64}$/.test(r.digest) || r.reason !== undefined && !nonempty(r.reason, 8000) ||
-          !["created", "legacy-held", "operator-close", "operator-reopen", "clarification", "outcome", "inactivity", "scheduled-silence", "evidence-close"].includes(r.kind))) throw Error("Invalid core task");
+          !["created", "legacy-held", "operator-close", "operator-reopen", "clarification", "outcome", "inactivity", "scheduled-silence", "evidence-close", "agent-steer", "agent-close"].includes(r.kind))) throw Error("Invalid core task");
     if (t.receiptArchive && (!/^[a-f0-9]{64}$/.test(t.receiptArchive.head) || !Number.isSafeInteger(t.receiptArchive.count) || t.receiptArchive.count < 1)) throw Error("Invalid task receipt archive");
     ids.add(t.id); if (t.plan) validatePlan(t, t.plan);
   }
@@ -236,6 +236,23 @@ export function operatorTransition(book: TaskBook, ref: TaskRef, expected: numbe
   if (action !== "close") task.technical = { state: "open", ...(task.technical.evidence ? { evidence: `Historical outcome before this operator change:\n${task.technical.evidence}`.slice(0, 8000) } : {}) };
   task.revision++; task.lastOperatorAt = now;
   receipt(task, eventId, action === "close" ? "operator-close" : action === "reopen" ? "operator-reopen" : "clarification", eventId, now, digest, text);
+  return { id: task.id, generation: task.generation };
+}
+/** Agent actions on a derived job are not authentic operator input. */
+export function agentJobTransition(book: TaskBook, ref: TaskRef, eventId: string, action: "steer" | "close", text: string, now: number): TaskRef {
+  const task = book.tasks.find(t => t.id === ref.id);
+  if (!task || !task.backgroundJob || !task.derivedFrom || !nonempty(eventId, 256) || !nonempty(text, 8000)) throw Error("Derived job and agent action required");
+  const digest = taskDigest([ref.id, `agent-${action}`, text]);
+  const old = task.receipts.find(r => r.id === eventId);
+  if (old) { if (old.digest !== digest) throw Error("Agent receipt identity conflict"); return { id: task.id, generation: old.generation }; }
+  taskFor(book, ref);
+  if (task.operatorStatus !== "open") throw Error("This job has ended");
+  if (action === "steer") {
+    if (task.sources.length >= 64) throw Error("Task source limit reached");
+    task.sources.push({ id: eventId, text, at: now, kind: "derived", seq: nextSourceSeq(book) });
+  } else task.operatorStatus = "done";
+  task.revision++;
+  receipt(task, eventId, action === "steer" ? "agent-steer" : "agent-close", eventId, now, digest, text);
   return { id: task.id, generation: task.generation };
 }
 /** Operator-delegated self-closure (operator decision 2026-11-23): only an independently

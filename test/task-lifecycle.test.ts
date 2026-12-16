@@ -533,6 +533,70 @@ test("the agent schedules a follow-up without model approval, and only the due t
   assert.equal(store.tasks().length, 2);
 });
 
+test('agent controls its conversation jobs and a stopped scheduled job never runs after recovery', async t => {
+  const { store, file } = await storeFixture(t);
+  let now = 10_000;
+  const seen: string[] = [];
+  const runtime = new FakeRuntime(text => { seen.push(text); return 'OK'; });
+  const h = new Harness({ runtime, executionStore: store, now: () => now, taskLifecycle: { enabled: true, explicitChatJobs: true } });
+  h.addChannel(new MemoryChannel()); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  let tool: import('../src/plugins.js').PluginTool | undefined;
+  await taskLifecyclePlugin(h, async () => true).activate({ registerCommand() {}, registerTool(value: import('../src/plugins.js').PluginTool) { if (value.name === 'plugin_background_job') tool = value; } } as any);
+  const key = msg('').sessionKey, session = await h.sessionFor(key) as import('./fakes.js').FakeSession;
+  const held = holdNextPrompt(session);
+  const otherKey = 'mem:other', otherSession = await h.sessionFor(otherKey) as import('./fakes.js').FakeSession;
+  const otherHeld = holdNextPrompt(otherSession);
+  await h.accept({ ...msg('Other conversation', 'other'), sessionKey: otherKey, id: 'other-turn', operatorSurface: true }); await otherHeld.waitForStart();
+  await h.accept({ ...msg('Schedule a follow-up', 'owner'), id: 'control-turn', operatorSurface: true }); await held.waitForStart();
+  const manual = await store.enrollTask(key, 'manual-job', 'Operator job', 'manual-job', 'operator', undefined, true);
+  let id: string;
+  try {
+    const created = JSON.parse(String(await tool!.execute({ task: 'Never run this', delayMs: 1000, requestId: 'create' }, { sessionKey: key })));
+    id = created.id;
+    assert.deepEqual(JSON.parse(String(await tool!.execute({ action: 'list' }, { sessionKey: key }))).map((j: any) => j.id), [id]);
+    assert.equal(JSON.parse(String(await tool!.execute({ action: 'status', id }, { sessionKey: key }))).id, id);
+    await assert.rejects(() => tool!.execute({ action: 'status', id }, { sessionKey: otherKey }), /Unknown background job/);
+    await assert.rejects(() => tool!.execute({ action: 'stop', id: manual.id, requestId: 'manual-stop' }, { sessionKey: key }), /Unknown background job/);
+    assert.equal(store.coreTask(manual.id)!.operatorStatus, 'open');
+    assert.match(String(await tool!.execute({ action: 'pause', id }, { sessionKey: key })), /Paused/);
+    const before = store.coreTask(id)!;
+    assert.match(String(await tool!.execute({ action: 'steer', id, text: 'Updated follow-up' }, { sessionKey: key })), /Steering saved/);
+    const steered = store.coreTask(id)!;
+    assert.equal(steered.sources.at(-1)?.kind, 'derived');
+    assert.equal(steered.receipts.at(-1)?.kind, 'agent-steer');
+    assert.equal(steered.lastOperatorAt, before.lastOperatorAt);
+    assert.match(String(await tool!.execute({ action: 'resume', id, requestId: 'resume' }, { sessionKey: key })), /Resumed/);
+    // Hold durable closure after stop has fenced the runtime; a concurrent resume must not
+    // restart the job in the gap between the two persisted operations.
+    const transition = store.agentJobTransition.bind(store);
+    let entered!: () => void, releaseClose!: () => void;
+    const atClose = new Promise<void>(resolve => { entered = resolve; });
+    const closeGate = new Promise<void>(resolve => { releaseClose = resolve; });
+    store.agentJobTransition = async (...args) => { if (args[2] === 'close') { entered(); await closeGate; } return transition(...args); };
+    const stopping = tool!.execute({ action: 'stop', id, requestId: 'stop' }, { sessionKey: key });
+    await atClose;
+    const resuming = tool!.execute({ action: 'resume', id, requestId: 'racing-resume' }, { sessionKey: key }).then(() => 'resumed', () => 'rejected');
+    await new Promise(resolve => setTimeout(resolve, 25));
+    releaseClose();
+    assert.match(String(await stopping), /Job ended/);
+    assert.equal(await resuming, 'rejected');
+    store.agentJobTransition = transition;
+    assert.match(String(await tool!.execute({ action: 'stop', id, requestId: 'stop' }, { sessionKey: key })), /Job ended/);
+    await assert.rejects(() => tool!.execute({ action: 'stop', id, requestId: 'different-stop' }, { sessionKey: key }), /ended/);
+    assert.equal(store.coreTask(id)!.operatorStatus, 'done');
+    assert.equal(store.coreTask(id)!.receipts.at(-1)?.kind, 'agent-close');
+    assert.equal(store.coreTask(id)!.lastOperatorAt, before.lastOperatorAt);
+  } finally { held.release(); otherHeld.release(); }
+  await h.drained();
+  const snapshot = structuredClone(h.snapshotSessions());
+  const reloaded = new ExecutionStore(file, { now: () => now }); await reloaded.load();
+  const restored = new Harness({ runtime, executionStore: reloaded, now: () => now, taskLifecycle: { enabled: true, explicitChatJobs: true } });
+  restored.addChannel(new MemoryChannel()); restored.onStateChange = async () => {}; t.after(() => restored.stop(0));
+  restored.restoreSessions(snapshot); now += 2000; await restored.recoverTasks(); restored.releaseRestored(); await restored.tick(); await restored.drained();
+  assert.equal(reloaded.coreTask(id!)!.operatorStatus, 'done');
+  assert.ok(!seen.includes('Never run this'));
+});
+
 test('active derived turn and its dispatcher worker lose tool authority when the parent closes', async t => {
   const {store}=await storeFixture(t), key=msg('').sessionKey;
   const parent=await store.enrollTask(key,'order','approved inspection','op','operator');
