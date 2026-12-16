@@ -72,6 +72,7 @@ import { IdleRestartGate, IDLE_RESTART_MAX_WAIT_MS, IDLE_RESTART_MAX_WAIT_LIMIT_
 import { containerRuntime } from "./software-updates.js";
 import { DispatcherRuntime } from "./dispatcher-runtime.js";
 import { dispatcherEventPresentation, workspaceCheckpointDelivery } from "./notification-routing.js";
+import { CoordinationGuard, allowsPlan, decideWork, decisionBinding, plannedRoute, routeJudge, routeWork, sameRoute, readScope, requireLocalEvidence } from './work-routing.js';
 import { dispatcherConfig } from "./dispatcher-config.js";
 import { dispatcherPlugin } from "./builtin-plugins/dispatcher-plugin.js";
 import { workerTasksPlugin } from "./worker-tasks-plugin.js";
@@ -422,9 +423,10 @@ async function main(argv: string[]): Promise<void> {
   const validatorSettings = () => ({ config: settings.effective().modelRoles,
     defaults: { model: effectiveModels().model, thinking: "low" },
     review: settings.effective().review?.model ? { model: settings.effective().review!.model, thinking: settings.effective().review?.thinking ?? "low" } : undefined });
-  const supervisorReviewer = (purpose: "supervisor" | "operator-intent" = "supervisor") => ({ admit: <T>(work: () => Promise<T>, signal: AbortSignal) => auxiliaryAdmission(runtime, work, signal), review: async (prompt: string, _model: string | undefined, _thinking: string, signal: AbortSignal) => {
+  const supervisorReviewer = (purpose: "supervisor" | "operator-intent" = "supervisor", expected?: string) => ({ admit: <T>(work: () => Promise<T>, signal: AbortSignal) => auxiliaryAdmission(runtime, work, signal), review: async (prompt: string, _model: string | undefined, _thinking: string, signal: AbortSignal) => {
     const pair = await validatorRole(runtime, validatorSettings());
     if (typeof pair === "string") throw Error(pair);
+    if (expected && pair.model !== expected) throw Error('Routing: validator selection changed');
     return runtimeReviewer(runtime, purpose).review(prompt, pair.model, pair.thinking ?? "low", signal);
   } });
   let contextParent: (key: string) => string | undefined = () => undefined;
@@ -459,6 +461,69 @@ async function main(argv: string[]): Promise<void> {
     log(`[session-query] explicit single-operator migration: ${migration.adopted} adopted, ${migration.conflicts} conflicts`);
     if (migration.conflicts) throw Error("Session history operator conflicts require explicit reconciliation");
   }
+  const routing = dispatchPolicy.routing;
+  if (routing?.mode === 'active' && !config.taskLifecycle?.explicitChatJobs) throw Error('Active routing requires explicit chat jobs');
+  const coordinator = new CoordinationGuard();
+  const chatModel = (input: Inbound) => input.turn?.model ?? harness.sessions.get(input.sessionKey)?.session?.status().model;
+  // Host results and automatic turn continuations inherit the original route,
+  // not the latest chat focus. A result cannot open a fresh worker or take over.
+  const ownerRoute = (input: Inbound) => {
+    if (input.hostEvent?.nativeSubagent || (!input.hostEvent && !input.taskId?.startsWith('turn:'))) return;
+    const owner = executions.findExecution(row => input.hostEvent ? row.id === input.hostEvent.executionId
+      : row.dependency?.taskId === input.taskId && !!(row.fixedRead || row.plannedRoute), input.sessionKey);
+    return owner?.fixedRead ?? owner?.plannedRoute;
+  };
+  const chatProfile = (input?: Inbound) => {
+    if (!input || routing?.mode !== 'active' || input.literal || input.explicitBackgroundJob) return;
+    const followUp = input.taskId?.startsWith('turn:');
+    if (!followUp && !(input.source === 'channel' && input.operatorSurface) && !ownerRoute(input)) return;
+    if (input.taskId && !followUp) return;
+    const main = chatModel(input);
+    return routing.profiles.find(p => p.main === main);
+  };
+  const coordinating = (input: Inbound) => {
+    const profile = chatProfile(input);
+    if (profile && ownerRoute(input)) return true;
+    return !!profile?.coordinate && decideWork(routing,settings.effective().modelRoles,profile.main,input.text).kind !== 'main';
+  };
+  const decisionsFor = (main: string) => {
+    const profile = routing?.profiles.find(p => p.main === main);
+    return profile && decisionBinding(profile, plugins.dispatchDecisions.selected, plugins.validators.selected, config.typeSafeDecisions);
+  };
+  const profileReady = (main: string) => !!routing && approvals.mode !== 'manual' && !!decisionsFor(main) &&
+    !!routeJudge(routing, settings.effective().modelRoles, main);
+  const planFor = (main: string) => {
+    const plan = plannedRoute(routing, settings.effective().modelRoles, main);
+    return plan && { ...plan, decisions: decisionsFor(main) };
+  };
+  const guardCoordinator = (key: string, tool: string, args: unknown) => {
+    if (routing?.mode !== 'active') return;
+    const current = harness.sessions.get(key)?.current;
+    if (!current) return;
+    const profile = chatProfile(current);
+    if (profile?.coordinate && !ownerRoute(current)) {
+      const local = decideWork(routing, settings.effective().modelRoles, profile.main, current.text);
+      if (local.kind === 'main') {
+        if (readScope(cwdFor(key), local.file, tool, args)) return;
+        throw new ToolGuardError('fixed_read', 'Local routine is limited to the requested file');
+      }
+    }
+    if (coordinating(current)) {
+      const existing = ownerRoute(current);
+      if (existing && tool === 'plugin_dispatch') {
+        const request = args as { action?: string; id?: string } | undefined;
+        if (request?.action === 'submit') throw new ToolGuardError('routing_denied', 'This turn already has an owner');
+        if (current.hostEvent && request?.id === current.hostEvent.executionId &&
+            (request.action === 'answer' && current.hostEvent.question || request.action === 'decide' && current.hostEvent.assessmentStalled)) return;
+      }
+      coordinator.guard(current,tool,args,!!dispatcher?.ready && profileReady(chatModel(current)!));
+      if (tool === 'plugin_dispatch' && (args as {action?:unknown})?.action === 'submit' &&
+          ((args as {task?:unknown}).task !== current.text || current.taskId && executions.findExecution(row => row.dependency?.taskId === current.taskId,key)))
+        throw new ToolGuardError('routing_denied','Only the original, unassigned mandate can be submitted');
+    }
+  };
+  const skipMemory = (key: string) => routing?.mode === 'active' &&
+    (!!dispatchRuntime?.profiledWorker(key) || !!chatProfile(harness.sessions.get(key)?.current));
   const runtime = new PiRuntime({
     historyOperator,
     modelWorkKeyFile: path.join(config.home, "model-work-key.pem"),
@@ -478,6 +543,9 @@ async function main(argv: string[]): Promise<void> {
     model: config.model,
     thinking: config.thinking,
     beforeRequest: reloadRuntimeSettings,
+    beforeModel: routing?.mode === 'active' ? (key, model) => {
+      if (dispatchRuntime?.profiledWorker(key)) dispatchRuntime.guardWorkerModel(key, model);
+    } : undefined,
     operatorSelection,
     reasoningEffortNoneModels: () => [...settings.effective().reasoningEffortNoneModels ?? [],
       ...reasoningEffortNoneModels()],
@@ -489,10 +557,10 @@ async function main(argv: string[]): Promise<void> {
       const tools = workflow?.length ? [...new Set([...workflow, ...(reviewModule?.modelTools ?? [])])] : workflow;
       return dispatchPolicy.enabled && tools?.length ? [...new Set([...tools, "plugin_dispatch", "plugin_dispatch_decisions", "plugin_dispatch_plan_history", "plugin_dispatch_progress", "plugin_dispatch_recovery", "plugin_worker_tasks"])] : tools;
     })(),
-    recallStep: key => workingMemory.recallWorking(key, harness.sessions.get(key)?.current?.text ?? ""),
+    recallStep: key => skipMemory(key) ? Promise.resolve('') : workingMemory.recallWorking(key, harness.sessions.get(key)?.current?.text ?? ""),
     captureStep: async (key, step) => {
       const state = harness.sessions.get(key), input = state?.current;
-      if (!input || state?.stopPending || state?.resetPending || state?.cancelling === input) return;
+      if (!input || state?.stopPending || state?.resetPending || state?.cancelling === input || skipMemory(key)) return;
       await workingMemory.captureWorking({ sessionKey: key, id: `step:${step.id}`, text: input.text, reply: step.reply,
         tools: step.tools, outcome: step.failed ? "failed" : "completed" });
     },
@@ -519,6 +587,7 @@ async function main(argv: string[]): Promise<void> {
     },
     toolGuard: async (key, tool, input) => {
       guardExternalMcpTool(plugins.services, contextParent, key, tool);
+      guardCoordinator(key,tool,input);
       guardShellWait(key, tool, input, config.waits?.maxShellSleepSeconds ?? 60);
       if (sudoSecretAccess(tool, input, sudoStore.protectedPaths)) throw new ToolGuardError("sudo_secret", "Sudo secret is not accessible to agent tools");
       if (tool === "plugin_review") await reloadRuntimeSettings();
@@ -541,6 +610,7 @@ async function main(argv: string[]): Promise<void> {
     },
     // Swarm write confinement is re-checked after every awaited guard and approval.
     finalToolGuard: (key, tool, input) => {
+      guardCoordinator(key,tool,input);
       dispatchRuntime?.guardSwarmScope(key, tool, input);
       if (subagents.isChild(key)) subagents.beforeTurn(key);
       else harness.guardDerivedTool(key);
@@ -600,7 +670,45 @@ async function main(argv: string[]): Promise<void> {
   };
   const hashtag = createHashtagStartup(runtime, settings, plugins);
   harness = new Harness({
+    coordinating,
+    checkRouteEvidence: routing?.mode === 'active' ? (input, tools) => {
+      const profile = chatProfile(input);
+      if (profile?.coordinate && !ownerRoute(input))
+        requireLocalEvidence(decideWork(routing, settings.effective().modelRoles, profile.main, input.text), tools);
+    } : undefined,
+    routingBoundary: routing?.mode === 'active' || executions.findExecution(row => !!(row.fixedRead || row.plannedRoute)) ? (input, main) => {
+      const binding = ownerRoute(input);
+      if (binding && (main !== binding.main || routing?.mode !== 'active' || !profileReady(binding.main) ||
+          (binding.decisions ?? 'legacy') !== decisionsFor(binding.main) ||
+          routeJudge(routing, settings.effective().modelRoles, binding.main) !== binding.validator))
+        throw Error('Routing: original Main or validator no longer approved for this handoff');
+      const profile = chatProfile(input);
+      if (profile && !profileReady(profile.main)) throw Error('Routing: approved validator unavailable');
+    } : undefined,
+    routeWork: dispatchPolicy.routing && dispatchPolicy.routing.mode !== 'off' ? async (input, main, signal) => {
+      if (!dispatcher || !isOperatorInput(input, admins)) return;
+      if (routing?.mode === 'active' && config.tools && !config.tools.includes('read') &&
+          decideWork(routing, settings.effective().modelRoles, main, input.text).kind === 'worker')
+        throw Error('Routing: approved read tool or independent validator unavailable');
+      return routeWork(input, main, signal, {
+        decisions: routing?.mode === 'active' && main ? decisionsFor(main) : undefined,
+        policy: dispatchPolicy.routing!, roles: () => settings.effective().modelRoles, harness, dispatcher,
+        cwd: () => cwdFor(input.sessionKey),
+        observe: (kind, role) => { if (kind !== 'regular') log('[routing] ' + dispatchPolicy.routing!.mode + ': ' + kind + (role ? ':' + role : '')); },
+        guard: async requestId => {
+          const args = { action:'submit', requestId, task:input.text };
+          await harness.guardWaitTool(input.sessionKey, 'plugin_dispatch', args);
+          await plugins.policies.beforeTool(cwdFor(input.sessionKey), 'plugin_dispatch', args);
+        },
+      });
+    } : undefined,
     routeInspection: async (input, signal) => {
+      const profile = chatProfile(input);
+      if (profile) {
+        // No unapproved inspection classifier. For profiled multi-target work
+        // submit to the ordinary planner only through the guarded Main path.
+        return;
+      }
       if (!dispatcher || dispatchPolicy.strategy !== 'sequential' || dispatchPolicy.swarm?.approval !== 'dispatcher' || !dispatchPolicy.swarm.enabled || approvals.mode === 'manual' || !isOperatorInput(input, admins)) return;
       return routeInspection(input, signal, harness, dispatcher, runtime, settings.effective().modelRoles, async requestId => {
         const args = { action:'submit', requestId, task:input.text };
@@ -627,7 +735,7 @@ async function main(argv: string[]): Promise<void> {
     operatorNotices: deliver => operatorRules.flushNotices(notice => deliver({ id: `rule-${notice.id.slice(0, 32)}`, sessionKey: notice.sessionKey, to: notice.to,
       text: message(harness.conversationLocale(notice.sessionKey), "rules.agentOverride", { key: notice.key,
         change: notice.removed ? `"${notice.text}" ✗` : `"${notice.text}" → "${notice.replacement ?? ""}"` }) })),
-    memory: workingMemory,
+    memory: workingMemory, skipMemory,
     approvalTarget: key => dispatchRuntime?.isWorker(key) ? dispatchRuntime.approvalTarget(key) : subagents.approvalTarget(key),
     conversationSourcesReset: async (key, reset) => { await scheduler.resetConversation(key, reset); },
     conversationStopping: async key => {
@@ -671,6 +779,7 @@ async function main(argv: string[]): Promise<void> {
         return dispatchPolicy.enabled && tools?.length ? [...new Set([...tools, "plugin_dispatch", "plugin_dispatch_decisions", "plugin_dispatch_plan_history", "plugin_dispatch_progress", "plugin_dispatch_recovery", "plugin_worker_tasks"])] : tools;
       })(),
       registeredTools: composeToolCatalog(plugins.tools, initialReloadableTools, reloadableTools?.tools ?? new Map()).map(tool => tool.name),
+      coordinator: coordinating(input),
       dispatcherEnabled: dispatchPolicy.enabled, dispatcherReady: dispatcher?.ready === true,
       dispatcherWorkers: dispatcher?.workers,
       messagingGateways: gatewayManager?.messagingCapabilities(),
@@ -706,8 +815,13 @@ async function main(argv: string[]): Promise<void> {
       const configured = config.completionCheck?.authorizations?.[input.sessionKey] ??
         (input.completionAnchor ? { task: input.completionAnchor.task } : undefined);
       const grant = configured && { ...configured, timezone: config.timezone };
-      return assessCompletion(supervisorReviewer(), input, reply, grant, signal, effectiveModels().reviewModel, Date.now, completion.current, diagnostic, completionTimeout(config.completionCheck?.timeoutMs), plugins.validators,
-        async () => { const judge = await crossCheckRole(runtime, validatorSettings()); return judge ? { backend: supervisorReviewer(), model: judge.model } : undefined; },
+      const profile = chatProfile(input);
+      const expected = profile && routeJudge(routing!, settings.effective().modelRoles, profile.main);
+      if (profile && (!expected || !profileReady(profile.main) || (ownerRoute(input)?.validator ?? expected) !== expected))
+        throw Error('Routing: validator no longer authorized');
+      const reviewer = supervisorReviewer('supervisor', expected);
+      return assessCompletion(reviewer, input, reply, grant, signal, expected ?? effectiveModels().reviewModel, Date.now, completion.current, diagnostic, completionTimeout(config.completionCheck?.timeoutMs), plugins.validators,
+        async () => { const judge = await crossCheckRole(runtime, validatorSettings()); return judge ? { backend: reviewer, model: judge.model } : undefined; },
         repetitions(harness.state(input.sessionKey).tasks?.find(task => task.id === input.taskId) ?? { depth: 0 }) >= 10);
     },
     afterTurn: async (input, reply, session, options, signal) => {
@@ -962,6 +1076,7 @@ async function main(argv: string[]): Promise<void> {
     setUpdateIdleWaitSeconds: value => updateIdleWait.set(value),
   }, orders: { ...orderViews(executions, id => harness.orderRuntime(id), id => harness.orderUnresolvedActions(id), config.taskLifecycle?.explicitChatJobs,
     (key, id, generation) => harness.backgroundJobQuestions(key, id, generation).map(e => ({ id: e.question!.id, text: e.question!.text }))),
+    dispatchViews: (key, ids) => executions.dispatchViews(key, ids),
     workerQuestions: key => executions.list(key).flatMap(e => {
       const ref = e.dependency?.taskRef;
       return ref && e.question?.worker && e.status === 'paused' && e.question.answer === undefined && !e.parentStopped && !e.ownershipHold && executions.taskIsOpen(ref)
@@ -1043,6 +1158,19 @@ async function main(argv: string[]): Promise<void> {
       registeredValidators: plugins.validators.versions(),
     }));
     harness.addChannel(dispatchRuntime.channel);
+    dispatchRuntime.fixedAllowed = task => {
+      const read = task.fixedRead;
+      return !!read && cwdFor(task.parent) === read.root && dispatchPolicy.routing?.mode === 'active' && profileReady(read.main) &&
+        (read.decisions ?? 'legacy') === decisionsFor(read.main) &&
+        routeJudge(dispatchPolicy.routing,settings.effective().modelRoles,read.main) === read.validator &&
+        sameRoute(read, decideWork(dispatchPolicy.routing, settings.effective().modelRoles, read.main, task.input));
+    };
+    dispatchRuntime.planAllowed = (task, model) => {
+      const binding = task.plannedRoute;
+      if (!binding || !profileReady(binding.main)) return false;
+      try { return allowsPlan(binding, planFor(binding.main), model); }
+      catch { return false; }
+    };
     dispatchRuntime.swarmPolicy = () => dispatchPolicy.swarm?.enabled ? dispatchPolicy.swarm : undefined;
     // Only interactive operator conversations can approve a proposal.
     dispatchRuntime.swarmWorkspace = task => cwdFor(task.parent);
@@ -1133,6 +1261,12 @@ async function main(argv: string[]): Promise<void> {
     task => harness.taskPriority(task.parent, task.dependency?.taskId),
     // Main may delegate larger work out of a plain conversation turn; the host binds the turn.
     parent => harness.admitDelegation(parent));
+    dispatcher.plannedRoute = key => {
+      const profile = chatProfile(harness.sessions.get(key)?.current);
+      if (!profile) return;
+      if (!profileReady(profile.main)) throw new ToolGuardError('routing_denied','No approved dispatcher');
+      return planFor(profile.main);
+    };
   }
   plugins.memoryOrchestration.select(config.memory.enabled ? config.memory.orchestration ?? "default" : "none");
   const memoryProvider = new MemoryProviderLifecycle(async () => {

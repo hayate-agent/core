@@ -268,6 +268,8 @@ export interface RuntimeSessionStatus {
 
 /** One live conversation inside an agent runtime. */
 export interface RuntimeSession {
+  /** Refresh scoped/operator defaults before an opt-in host routing decision. No prompt. */
+  refreshRoutingSelection?(): Promise<void>;
   /** Emits a per-prompt execution observation after setup, before productive execution. */
   readonly executionObservation?: boolean;
   readonly busy: boolean;

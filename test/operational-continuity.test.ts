@@ -42,6 +42,8 @@ test('graph restart retains predecessors, protects live results from compaction 
   await store.control(a.id,'pause');
   assert.equal(store.list()[0].status,'blocked');
   assert.equal(store.list()[3].graph?.waitingOn,a.id);
+  assert.deepEqual(store.dispatchViews('workspace',[root.id])[root.id],{phase:'paused',causeStep:1});
+  assert.equal(store.dispatchViews('other',[root.id])[root.id],undefined);
   assert.ok(store.events().some(e => e.executionId === root.id && e.requiresAttention && e.text.includes(a.id)));
   await store.control(a.id,'resume');
   assert.equal(store.list()[0].status,'ready');

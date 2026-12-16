@@ -18,4 +18,10 @@ test("local dispatcher overlay activates and preserves inherited fields", async 
  await writeFile(file,"dispatcher:\n  enabled: false\n  unexpected: true\n");
  const mixed = new SettingsService(file,{}); await mixed.load(); assert.equal(mixed.effective().dispatcher?.enabled,false);
  assert.ok(mixed.diagnostics.length);
+ const routing = {mode:'observe',profiles:[{main:'p/main',routine:'simple',analysis:'high',workers:['p/worker']}]};
+ await writeFile(file,JSON.stringify({dispatcher:{enabled:true,concurrentRequests:true,strategy:'sequential',routing}}));
+ const pilot = new SettingsService(file,{}); await pilot.load();
+ assert.deepEqual(pilot.effective().dispatcher?.routing,routing);
+ await writeFile(file,JSON.stringify({dispatcher:{enabled:true,concurrentRequests:true,strategy:'sequential',routing:{...routing,mode:'typo'}}}));
+ const bad = new SettingsService(file,{}); await bad.load();assert.ok(bad.diagnostics.length);assert.equal(bad.effective().dispatcher?.routing,undefined);
 });

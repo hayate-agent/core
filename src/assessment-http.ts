@@ -1,3 +1,4 @@
+import { trace as routeTrace } from './benchmark/route-trace.js';
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/compat";
 import type { Context } from "@earendil-works/pi-ai";
@@ -55,9 +56,11 @@ export async function assessmentHttpAttempt(runtime: ModelRuntime,
   const release = await admit?.(selected.model, signal);
   try {
     check();
+    const receipt=routeTrace()?.request(selected.actual.model);
     const result = await runtime.streamSimple(selected.model, context, {
       signal, reasoning: selected.actual.thinking as never, maxRetries: 0, fetch: intercepted,
     }).result();
+    receipt?.(result.stopReason === 'error' || result.stopReason === 'aborted' ? undefined : result.usage);
     check();
     return { result, eligible: attempts === 1 && rejected && result.stopReason === "error" };
   } finally { release?.(); }

@@ -81,7 +81,7 @@ try {
  const s=wrapped.session;
  const toolCall={type:'toolCall',name:'plugin_probe',id:'probe',arguments:{}};
  const call=()=>runToolCall(toolCall,{tools:[{...tool,execute:async()=>{executions++;return {content:[{type:'text',text:'executed'}]};}}],context:{messages:[]},assistantMessage:{role:'assistant',content:[toolCall]},beforeToolCall:s.agent.beforeToolCall});
- for(const code of ['review_required','worker_orchestration_denied','authority_revoked','result_not_ready','dispatcher_unavailable','deadline_expired','execution_cancelled','ownership_lost','parent_mandate_missing']) {
+ for(const code of ['routing_denied','fixed_read','review_required','worker_orchestration_denied','authority_revoked','result_not_ready','dispatcher_unavailable','deadline_expired','execution_cancelled','ownership_lost','parent_mandate_missing']) {
   failure=new ToolGuardError(code,'SECRET arbitrary internal detail');
   const result=await call();
   assert.equal(result.isError,true);

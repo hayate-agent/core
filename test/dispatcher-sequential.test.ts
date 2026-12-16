@@ -30,6 +30,8 @@ const roles: ModelRoles = { enabled: true, roles: {
 const defaults = { model: "p/default", thinking: "high" };
 const steps = (...list: Array<[string, string]>) => JSON.stringify({ steps: list.map(([task, role]) => ({ task, role, reason: `${role} suffices`, evidence: `evidence of ${task}` })) });
 
+import { RouteTrace } from '../src/benchmark/route-trace.js';
+import { fixedStep, fixedRequestId, decideWork, type FixedRead } from '../src/work-routing.js';
 interface Script { rawAcceptance?: boolean; ready?: string | (() => Promise<string>); verdictDelayMs?: number; verdict?: string | ((prompt: string) => string | Promise<string>); toolEvents?: (prompt: string) => Array<{ name: string; detail: string; result: string }>; plan?: string | (() => string); worker?: (prompt: string, model?: string, key?: string) => string | Promise<string>; tools?: (prompt: string) => number }
 const fixtureCleanup = new WeakMap<import("node:test").TestContext, Array<{ home: string; stop(): Promise<void> }>>();
 function retainFixture(t: import("node:test").TestContext, fixture: { home: string; stop(): Promise<void> }): void {
@@ -117,7 +119,7 @@ async function setup(t: import("node:test").TestContext, script: Script, opts: {
   const dispatcher = new Dispatcher(store, opts.direct ? bridge.strategy : bridge.sequential, opts.capacity ?? 1, async event => {
     events.push(event);
     if (event.type === "result" || (event.type === "status" && ["blocked", "paused"].includes(event.status ?? ""))) settle();
-  }, error => errors.push(String(error)));
+  }, error => errors.push(String(error)), opts.backgroundJobs ? key => harness.dependencyCheckpoint(key) : undefined);
   retainFixture(t, { home, stop: async () => { await dispatcher.stop(); await harness.stop(1000); } });
   return { home, file, store, dispatcher, harness, bridge, runtime, calls, events, errors, http,
     async tickAt(at: number) { now = at; await dispatcher.kick(); },
@@ -153,6 +155,165 @@ async function setup(t: import("node:test").TestContext, script: Script, opts: {
     } };
 }
 const state = (checkpoint?: string) => JSON.parse(checkpoint!) as SequentialState;
+
+test('paired planner and host read: same evidence, role and final validation, no additional classifier', {timeout:30000}, async t=>{
+  const original = 'check config.json for DEBUG';
+  const script = { plan:steps([original,'simple']),toolEvents:()=>[{name:'read',detail:'config.json',result:'DEBUG=true'}],
+    worker:()=> 'Line 1: DEBUG=true\nSTEP-STATUS: complete' };
+  for(let pair=0;pair<3;pair++) for(const fixed of pair%2 ? [true,false] : [false,true]) {
+    const f = await setup(t,script,{backgroundJobs:true});
+    f.bridge.fixedAllowed=()=>true;
+    const taskId = 'turn:' + 'b'.repeat(64), request = fixed ? fixedRequestId(taskId) : 'ordinary';
+    const taskRef = await f.store.enrollTask('parent',taskId,original,taskId,'operator',1,true);
+    const clock=new RouteTrace();
+    await clock.run(async()=>{
+      const task=await f.store.submit('parent',request,original,'sequential',1,{taskId,taskRef,original,depth:0},undefined,undefined,
+        fixed?{version:1,root:f.home,main:'p/main',validator:'p/review',file:'config.json',role:'simple',worker:{model:'p/cheap',thinking:'off'}}:undefined);
+      clock.mark('accepted',task.id);
+      await f.dispatcher.start();await f.dispatcher.waitForExecution(task.id);await f.dispatcher.flushEvents();
+    });
+    const report=clock.report();
+    assert.equal(f.store.list()[0].status,'completed');
+    assert.equal(f.calls.plan.length,fixed?0:1);assert.equal(f.calls.review.length,1);
+    assert.deepEqual(f.calls.worker.map(w=>w.model),['p/cheap']);
+    assert.equal(report.events.filter(e=>e.phase==='classifier').length,0);
+    assert.equal(report.events.filter(e=>e.phase==='plan').length,fixed?0:1);
+    assert.ok(report.firstToolMs!==null && report.firstToolMs>=0);
+    assert.equal(f.events.filter(e=>e.type==='result' && e.text.includes('DEBUG=true')).length,1);
+    t.diagnostic(JSON.stringify({pair,fixed,firstToolMs:report.firstToolMs,planMs:report.phaseMs.plan}));
+    assert.equal(report.phaseMs.plan === 0, fixed);
+    await f.dispatcher.stop();
+  }
+});
+
+for (const [main, original, model] of [['p/premium', 'Prüfe config.json auf DEBUG', 'p/cheap'], ['p/local','Analysiere config.json','p/top']]) {
+  for (const proof of [true,false]) test('fixed read ' + main + ' evidence=' + proof, async t => {
+    const f = await setup(t,{ toolEvents: () => proof ? [{name:'read',detail:'config.json',result:'DEBUG=true'}] : [],
+      worker: () => 'Line 1: DEBUG=true\nSTEP-STATUS: complete' },{backgroundJobs:true});
+    const policy: import('../src/work-routing.js').RoutingPolicy = {mode:'active', profiles:[{main, routine:'simple', analysis:'high', workers:[model]}]};
+    const route = decideWork(policy, roles, main, original);
+    assert.equal(route.kind, 'worker'); if(route.kind !== 'worker') return;
+    const read:FixedRead = {version:1,root:f.home, main, validator:'p/review', file:route.file, role:route.role,worker:route.worker};
+    const taskId = 'turn:' + 'b'.repeat(64), request = fixedRequestId(taskId);
+    const taskRef = await f.store.enrollTask('parent',taskId,original,taskId,'operator',1,true);
+    const dep = {taskId, taskRef, original, depth:0};
+    const submit = () => f.store.submit('parent',request,original,'sequential',f.bridge.sequential.version,dep,undefined,undefined,read);
+    const task = await submit(); assert.equal((await submit()).id,task.id);
+    f.bridge.fixedAllowed = () => true;
+    await f.dispatcher.start(); await f.dispatcher.waitForExecution(task.id); await f.dispatcher.flushEvents();
+    const result = f.store.list()[0];
+    assert.equal(result.status, proof ? 'completed' : 'paused', JSON.stringify([result.diagnosticCode,f.errors,f.events.slice(-2)]));
+    if (!proof) assert.equal(result.diagnosticCode,'assessment-blocked');
+    assert.deepEqual(f.calls.worker.map(call=>call.model),[model]);
+    assert.equal(f.calls.plan.length,0); assert.equal(f.http.length,0);
+    assert.ok(f.calls.review.length); assert.match(f.calls.review[0],/HOST ACCEPTANCE CONTRACT/);
+    assert.equal(state(result.checkpoint).planner.source,'host-read');
+    await f.dispatcher.stop();
+    const reopened = new ExecutionStore(f.file); await reopened.load();
+    assert.equal(reopened.list()[0].fixedRead?.worker.model,model);
+    assert.equal(reopened.list().length,1);
+  });
+}
+
+for (const approved of [false,true]) test('fixed read TypeSafe and exact validator cross-check: '+approved,async t=>{
+  const validators = new ValidatorRegistry();let reviews = 0;
+  validators.register({apiVersion:1,name:'typesafe-dispatch',version:1,requiresModel:false,
+    async assess(){reviews++;return {state:'uncertain',reason:'below threshold'}}});
+  validators.select('typesafe-dispatch');
+  const f = await setup(t,{toolEvents:()=>[{name:'read',detail:'config.json',result:'DEBUG=true'}]}, {validators,backgroundJobs:true});
+  const original='check config.json for DEBUG', taskId='turn:'+'a'.repeat(64), request=fixedRequestId(taskId);
+  const taskRef=await f.store.enrollTask('parent',taskId,original,taskId,'operator',1,true);
+  const task = await f.store.submit('parent',request,original,'sequential',1,{taskId,taskRef,original,depth:0},undefined,undefined,{
+    version:1,root:f.home,main:'p/main',validator:'p/review',file:'config.json',role:'simple',worker:{model:'p/cheap',thinking:'off'},
+    decisions:approved?'c'.repeat(64):'legacy'});
+  f.bridge.fixedAllowed=()=>true;
+  await f.dispatcher.start();await f.dispatcher.waitForExecution(task.id);await f.dispatcher.flushEvents();
+  assert.equal(f.store.list()[0].status,approved?'completed':'paused',JSON.stringify(f.errors));
+  assert.equal(reviews,approved?1:0);assert.equal(f.calls.plan.length,0);
+  assert.deepEqual(f.calls.reviewModels,approved?['p/review']:[]);
+  assert.equal(f.calls.worker.length,approved?1:0);
+});
+
+for (const stage of ['admission','intent','assessment','validated','outbox','acked','policy','malformed','archived'] as const) {
+  test('fixed read restart: '+stage, {timeout:15000}, async t=>{
+    const home=await mkdtemp(path.join(os.tmpdir(),'fixed-crash-'));
+    retainFixture(t,{home,stop:async()=>{}});
+    const file=path.join(home,'executions.json'), store=new ExecutionStore(file); await store.load();
+    const original='Prüfe config.json auf DEBUG', taskId='turn:'+'a'.repeat(64), request=fixedRequestId(taskId);
+    const taskRef=await store.enrollTask('parent',taskId,original,taskId,'operator',1,true);
+    const dep={taskId,taskRef,original,depth:0};
+    const worker={model:'p/cheap',thinking:'off'};
+    const read:FixedRead={version:1,root:home,main:'p/main',validator:'p/review',file:'config.json',role:'simple',worker};
+    const submit=(s:ExecutionStore)=>s.submit('parent',request,original,'sequential',1,dep,undefined,undefined,read);
+    const task=await submit(store), key='step:'+task.id+':0:simple';
+    const {token}=await store.claim(task.id);
+    const bridge = new DispatcherRuntime({} as Harness, store);
+    const keyForGuard = 'dispatch:' + task.id + ':' + token;
+    bridge.fixedAllowed = () => true;
+    bridge.guardWorkerModel(keyForGuard, 'p/cheap');
+    assert.throws(() => bridge.guardWorkerModel(keyForGuard, 'p/other'));
+    assert.throws(() => bridge.guardTool(keyForGuard, 'bash', {command:'pwd'}));
+    assert.throws(() => bridge.guardSwarmScope(keyForGuard, 'read', {path:'wrong.json'}));
+    const snapshot:SequentialState={v:1,readyStepPolicy:1,planner:{requested:{},source:'host-read'},plan:[fixedStep(original,read)],outcomes:[]};
+    const reply='line 1 DEBUG=true\nSTEP-STATUS: complete';
+    if(stage==='malformed') snapshot.plan[0].task='wrong';
+    if(stage!=='admission' && stage!=='policy') {
+      await store.checkpoint(task.id,token!,JSON.stringify(snapshot));
+      await store.intent(task.id,token!,key,'unsafe',worker);
+      if(stage==='assessment') {
+        snapshot.assessment={index:0,reply,tools:1,evidence:[{name:'read',error:false,result:'DEBUG=true'}],observed:worker,route:worker,attempts:0};
+        await store.checkpoint(task.id,token!,JSON.stringify(snapshot));
+      }
+      if(['validated','outbox','acked','archived'].includes(stage)){
+        snapshot.outcomes=[{role:'simple',requested:worker,observed:worker,result:reply}];
+        await store.settleIntent(task.id,token!,key,reply,JSON.stringify(snapshot));
+        if(stage!=='validated') await store.complete(task.id,token!,reply);
+        if(stage==='acked'||stage==='archived') for(const event of store.events())await store.ack(event.id);
+        if(stage==='archived')assert.equal(await store.compact(undefined,0),1);
+      }
+    }
+    const f=await setup(t,{toolEvents:()=>[{name:'read',detail:'config.json',result:'DEBUG=true'}],worker:()=>reply},{home,file,backgroundJobs:true});
+    f.bridge.fixedAllowed=()=>stage!=='policy';
+    assert.equal((await submit(f.store)).id,task.id);
+    await f.dispatcher.start();await f.dispatcher.waitForExecution(task.id);await f.dispatcher.flushEvents();
+    assert.equal(f.calls.plan.length,0);assert.equal(f.calls.worker.length,stage==='admission'?1:0);
+    const row=await f.store.findRequest('parent',request);
+    assert.equal(row!.status==='completed',!['policy','malformed','intent'].includes(stage),JSON.stringify([row!.status,f.errors]));
+    assert.equal(f.calls.review.length,stage==='assessment'||stage==='admission'?1:0);
+    assert.equal(f.events.filter(event=>event.type==='result').length,['admission','assessment','validated','outbox'].includes(stage)?1:0);
+  });
+}
+for(const allowed of [true,false]) test('profiled free text uses ordinary planner exactly once; disallowed role never runs '+allowed,async t=>{
+  const original='Find the cause of the flaky parser tests';
+  const f=await setup(t,{plan:steps(['diagnose','high'])},{backgroundJobs:true});
+  const taskId='turn:'+'e'.repeat(64),taskRef=await f.store.enrollTask('parent',taskId,original,taskId,'operator',1,true);
+  const workers=allowed?['p/disp','p/top']:['p/disp'];
+  f.bridge.planAllowed=(_,model)=>!model||workers.includes(model);
+  const route={version:1 as const,main:'p/local',planner:'p/disp',validator:'p/review',workers};
+  const task=await f.store.submit('parent','first',original,'sequential',1,{taskId,taskRef,original,depth:0},undefined,undefined,undefined,route);
+  await f.dispatcher.start();await f.dispatcher.waitForExecution(task.id);await f.dispatcher.flushEvents();
+  assert.equal(f.calls.plan.length,1);assert.deepEqual(f.calls.worker.map(w=>w.model),allowed?['p/top']:[]);
+  assert.equal(f.store.list()[0].status,allowed?'completed':'paused');
+});
+
+test('coordinator preserves a regular graph, checks join role and propagates bindings', { timeout: 15000 }, async t => {
+  const original = 'Check both hosts';
+  const plan = JSON.stringify({ ...JSON.parse(steps(['alpha','simple'], ['beta','simple'])), dependencies: [[],[]] });
+  const f = await setup(t, { plan }, { capacity: 2, backgroundJobs: true });
+  f.bridge.swarmEligible = () => true;
+  f.bridge.swarmPolicy = () => ({enabled:true, approval:'dispatcher', maxSize:4});
+  const route = { version:1 as const, main:'p/local', planner:'p/disp', validator:'p/review', workers:['p/disp','p/cheap','p/mid'] };
+  f.bridge.planAllowed = (_,model) => !model || route.workers.includes(model);
+  const taskId = 'turn:' + 'f'.repeat(64);
+  const taskRef = await f.store.enrollTask('parent',taskId,original,taskId,'operator',1,true);
+  const root = await f.store.submit('parent','parallel',original,'sequential',1,{taskId,taskRef,original,depth:0},undefined,undefined,undefined,route);
+  await f.dispatcher.start();
+  await t.waitFor(() => assert.equal(f.store.list().find(row => row.id === root.id)?.status, 'completed', JSON.stringify([f.errors,f.store.list().map(r=>[r.status,r.diagnosticCode])])), {timeout: 8000});
+  assert.equal(f.calls.plan.length,1);
+  assert.deepEqual(f.calls.worker.map(w=>w.model),['p/cheap','p/cheap','p/mid']);
+  assert.equal(f.store.list().length,3);
+  for (const row of f.store.list()) assert.deepEqual(row.plannedRoute,route);
+});
 
 test('ordinary dispatch graph overlaps independent workers and joins only after evidence', { timeout: 15000 }, async t => {
   const plan = JSON.parse(steps(['ssh alpha','simple'], ['ssh beta','simple'], ['compare results','medium']));

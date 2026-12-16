@@ -1,3 +1,4 @@
+import { trace as routeTrace } from './benchmark/route-trace.js';
 import { graphReady } from './work-graph.js';
 import { recoveryBlock, type ExecutionRecoveryPolicy } from "./execution-recovery.js";
 import { validateWorkerPin } from "./model-roles.js";
@@ -147,6 +148,7 @@ export class Dispatcher {
     this.submitting++;
     try {
       const task = await this.store.submit(parent, requestId, input, this.strategy.name, this.strategy.version, mandate, pinned, this.origin?.(parent));
+      routeTrace()?.mark('accepted',task.id);
       await this.kick();
       return task;
     } finally { this.submitting--; }
@@ -164,10 +166,12 @@ export class Dispatcher {
     if (!delegated?.taskId) throw Error("parent-mandate-missing: no active host task for delegation");
     return this.submitBound(parent, requestId, input, delegated.taskId);
   }
-  submitBound(parent: string, requestId: string, input: string, expectedTaskId: string): Promise<Execution> {
-    return this.submit(parent, requestId, input, expectedTaskId);
+  /** Trusted chat profile, not a model-facing submit option. */
+  plannedRoute?: (parent: string) => Execution['plannedRoute'];
+  submitBound(parent: string, requestId: string, input: string, expectedTaskId: string, fixedRead?: Execution['fixedRead']): Promise<Execution> {
+    return this.submit(parent, requestId, input, expectedTaskId, fixedRead);
   }
-  async submit(parent: string, requestId: string, input: string, expectedTaskId?: string): Promise<Execution> {
+  async submit(parent: string, requestId: string, input: string, expectedTaskId?: string, fixedRead?: Execution['fixedRead']): Promise<Execution> {
     if (!this.recovered || this.stopped || this.admissionFenced()) throw Error("Dispatcher unavailable");
     this.submitting++;
     try {
@@ -177,9 +181,11 @@ export class Dispatcher {
         throw Error("execution-context-mismatch: delegation must match the active host task");
       if (mandate?.expiresAt !== undefined && mandate.expiresAt <= Date.now())
         throw Error("deadline-expired: delegation deadline has elapsed");
-      const task = await this.store.submit(parent, requestId, input, this.strategy.name, this.strategy.version, mandate, undefined, this.origin?.(parent));
+      const task = await this.store.submit(parent, requestId, input, this.strategy.name, this.strategy.version, mandate, undefined, this.origin?.(parent), fixedRead,
+        fixedRead ? undefined : this.plannedRoute?.(parent));
       if (expectedTaskId !== undefined && task.dependency?.taskId !== expectedTaskId)
         throw Error("execution-context-mismatch: requestId already belongs to another task");
+      routeTrace()?.mark('accepted',task.id);
       await this.kick();
       return task;
     } finally { this.submitting--; }
@@ -288,6 +294,8 @@ export class Dispatcher {
       }
       if (task.dependency?.expiresAt !== undefined && task.dependency.expiresAt <= Date.now())
         throw new ExecutionDeadlineExpired();
+      routeTrace()?.mark('slot',task.id);
+      if (task.restarts) routeTrace()?.mark('gap', task.id);
       const execute = () => strategy.execute(task, {
         signal: abort.signal,
         status: async text => {
@@ -308,6 +316,7 @@ export class Dispatcher {
           throw new ExecutionClaimConflict("Execution waiting for answer");
         },
         deferAssessment: async nextAt => {
+          routeTrace()?.mark('backoff',task.id);
           check(); await this.store.deferAssessment(task.id, token, nextAt, decisionRevision);
           throw new ExecutionClaimConflict("Assessment deferred");
         },
@@ -471,6 +480,7 @@ export class Dispatcher {
           // Receiver must durably deduplicate by event.id before acknowledging.
           // Failures leave the event pending and reject; never spin on failure.
           await this.deliver(event);
+          if(event.type==='result') routeTrace()?.mark('handoff',event.executionId);
           await this.store.ack(event.id);
         }
         // Commits during delivery must not depend on another external tick.
