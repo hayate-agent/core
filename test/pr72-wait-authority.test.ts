@@ -19,7 +19,7 @@ for (const revoke of ["none", "stop", "expiry"] as const) {
     const key = "mem:room1";
     let now = 1793268789658;
     const deadline = 1793350024703;
-    const store = new ExecutionStore(path.join(dir, "executions.json")); await store.load();
+    const store = new ExecutionStore(path.join(dir, "executions.json"), { now: () => now }); await store.load();
     const runtime = new FakeRuntime();
     const h = new Harness({ completionCheck: confirmNonproductive, runtime, executionStore: store, now: () => now,
       hostEventAllowed: input => bridge.resultAllowed(key, input.hostEvent!.executionId) });

@@ -444,11 +444,15 @@ for (const mode of ["sequential", "direct", "concurrent parent decision", "chat 
   assert.equal(f.harness.backgroundJobQuestions("parent", ref.id, ref.generation)[0]?.question?.id, questionId);
   const answer = { id: "webui-answer", source: "channel" as const, sessionKey: "parent", sender: "webui",
     replyTo: { channel: webui.name, target: "parent" }, text: `/jobs answer ${ref.id} ${questionId} staging` };
+  await send!({ ...answer, id: 'foreign', sessionKey:'other', replyTo:{channel:webui.name,target:'other'} });
+  await assert.rejects(f.store.answer('parent',execution.id,questionId,'stale',true,undefined,{...ref,generation:ref.generation+1}));
   await send!({ ...answer, id: "impostor-answer", sender: "guest", operatorSurface: true });
   await send!({ ...answer, id: "stale-answer", text: `/jobs answer ${ref.id} stale staging` });
   assert.equal(f.store.list("parent")[0]?.question?.answer, undefined);
   await send!(answer);
   assert.equal(f.store.list("parent")[0]?.question?.answer, "staging");
+  await send!({...answer,id:'duplicate-answer',text:answer.text.replace('staging','production')});
+  assert.equal(f.store.list('parent')[0]?.question?.answer,'staging');
   await f.dispatcher.kick();
   await f.dispatcher.waitForExecution(execution.id);
   const completed = f.store.list("parent")[0]!;
@@ -708,6 +712,7 @@ for (const gate of ["current", "manual-pause", "held-legacy", "expired", "opaque
   const saved = await readExecutionLedgerFixture(old.file);
   const task = saved.executions[0], checkpoint = state(task.checkpoint);
   delete checkpoint.readyStepPolicy;
+  delete checkpoint.assessment!.receipt; // Pre-policy releases had no scoped assessment receipts.
   checkpoint.assessment!.attempts = 15; checkpoint.assessment!.nextAt = Date.now() + 3600_000;
   task.checkpoint = JSON.stringify(checkpoint); task.assessmentRetryAt = checkpoint.assessment!.nextAt;
   if (gate === "manual-pause") { task.status = "paused"; task.diagnosticCode = "manual-pause"; }
@@ -892,6 +897,8 @@ for (const manual of [false, true]) {
     if (manual) await env.dispatcher.control("parent", task.id, "pause");
     broken = false;
     await env.dispatcher.decide("parent", task.id, "source-only-v1", "Source-only path accepted; required tests and original authority fences remain binding");
+    assert.equal(env.calls.review.length,1);
+    if (!manual) await env.tickAt(task.assessmentRetryAt!);
     await env.dispatcher.waitForExecution(task.id);
     const current = env.store.list()[0]!;
     assert.equal(env.calls.worker.length, 1, "never replay settled effects");
@@ -1852,7 +1859,20 @@ test("no-progress pacing survives restart; due continuation executes once and ma
   assert.equal(second.calls.worker.length, 0); assert.equal(second.calls.review.length, 1);
 });
 
-test("six technical failures ask Main after bounded backoff, never replaying the worker effect", async t => {
+test('two format errors switch to a configured independent reviewer inside the same budget',async t=>{
+  let calls=0;
+  const env=await setup(t,{verdict:()=>++calls<3?'invalid':'{"state":"completed"}'},{roles:{enabled:true,roles:{...roles.roles,validator:{model:'p/primary'}}}});
+  let task=await env.run('create exactly once');
+  task=await env.retry(task.id); task=await env.retry(task.id);
+  assert.equal(task.status,'completed'); assert.equal(env.calls.worker.length,1);
+  assert.deepEqual(env.calls.reviewModels,['p/primary','p/primary','p/review']);
+  const saved=state(task.checkpoint);
+  assert.equal(saved.outcomes[0]?.assessmentReceipt?.attempts,3);
+  assert.equal(saved.outcomes[0]?.assessmentReceipt?.result,'completed');
+  for(const prompt of env.calls.review) { assert.ok(prompt.includes(saved.contracts!['0'].version)); assert.match(prompt,/content/); }
+});
+
+test("six technical failures persist a technical blocker even if Main never receives it", async t => {
   let checks = 0;
   const env = await setup(t, { verdict: () => ++checks <= 6 ? 'invalid' : '{"state":"completed"}' });
   let task = await env.run("create exactly once");
@@ -1867,19 +1887,20 @@ test("six technical failures ask Main after bounded backoff, never replaying the
     assert.equal(reloaded.list()[0]!.assessmentRetryAt, task.assessmentRetryAt);
     task = await env.retry(task.id);
   }
-  assert.equal(task.status, "paused");
-  assert.ok(task.question);
-  assert.equal(task.assessmentRetryAt, undefined);
-  assert.equal(checks, 6);
-  await env.dispatcher.waitForExecution(task.id);
-  await new Promise(resolve => setTimeout(resolve, 30));
-  assert.equal(checks, 6, "exhausted retries never spin while waiting for Main");
-  await env.dispatcher.answer("parent", task.id, task.question!.id, "Reassess retained evidence once; no effect replay");
-  await env.dispatcher.waitForExecution(task.id);
-  task = env.store.list()[0]!;
-  assert.equal(task.status, "completed");
-  assert.equal(checks, 7);
-  assert.equal(env.calls.worker.length, 1);
+  assert.equal(task.status,'blocked'); assert.equal(task.diagnosticCode,'assessment-stalled');
+  assert.equal(task.result,undefined); assert.equal(task.question,undefined);
+  assert.equal(state(task.checkpoint).assessment?.receipt?.owner,'runtime-operator');
+  assert.equal(env.store.admission(task),'technical_blocker');
+  assert.equal(task.assessmentStalledEventId,undefined);
+  await assert.rejects(env.store.resolve('parent',task.id,'parent','retry','no new evidence'));
+  await env.dispatcher.decide('parent',task.id,'late','same criteria');
+  assert.equal(env.store.list()[0].status,'blocked');
+  assert.equal(env.calls.worker.length,1); assert.equal(checks,6);
+  await env.dispatcher.stop();
+  const restored=await setup(t,{},{home:env.home,file:env.file}); await restored.dispatcher.start();
+  await restored.tickAt(Date.now()+86400000);
+  assert.equal(restored.calls.review.length+restored.calls.worker.length,0);
+  assert.equal(restored.store.list()[0].status,'blocked');
   assert.equal(env.events.filter(e => /erneute Prüfung mit Backoff/.test(e.text)).length, 1);
 });
 
@@ -2152,6 +2173,11 @@ for (const initial of ["semantic-block", "technical-backoff"] as const) {
       decision: "accept documented temporary-file deviation; retain CI and no activation",
     }, { sessionKey: "parent" }));
     assert.equal(receipt.state, "pending", "acceptance is not consumption");
+    if (initial==='technical-backoff') {
+      assert.equal(second.store.list()[0].assessmentRetryAt,task.assessmentRetryAt);
+      assert.equal(second.calls.review.length,0,'a decision is not permission to bypass backoff');
+      await second.tickAt(task.assessmentRetryAt!);
+    }
     await second.dispatcher.waitForExecution(task.id);
     for (const deadline = Date.now() + 20_000; Date.now() < deadline && (second.store.list()[0]!.status !== "completed");) await new Promise(r => setTimeout(r, 10));
     const done = second.store.list()[0]!;
@@ -2531,6 +2557,7 @@ test(`upgrade holds stalled progress report despite novel review (${rounds}/${st
   old.correction!.rounds = rounds;
   old.correction!.admissionRounds = stalls;
   delete old.assessment!.outcomeDigest;
+  delete old.assessment!.receipt;
   delete old.correction!.previousReport;
   await env.store.checkpoint(task.id, claim.token!, JSON.stringify(old));
   const restored = await setup(t, {

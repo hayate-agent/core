@@ -28,14 +28,18 @@ import { parseSwarm, validSwarmState, validSwarmRejection, swarmPlanAddendum, sw
 const stepRoles = ["simple", "medium", "high"] as const;
 type StepRole = typeof stepRoles[number];
 export interface PlanStep { task: string; role: StepRole; reason: string; evidence: string }
-export interface StepOutcome { role: StepRole; requested: ModelPair; observed?: ModelPair; result: string; escalatedFrom?: StepRole }
+export interface StepOutcome { assessmentReceipt?: AssessmentReceipt; role: StepRole; requested: ModelPair; observed?: ModelPair; result: string; escalatedFrom?: StepRole }
 type StepEvidence = NonNullable<NonNullable<import("./types.js").Inbound["completionContext"]>["tools"]>;
 // Bind assessment credit to this turn, not the growing cumulative tool history.
 function outcomeDigest(reply: string, evidence: StepEvidence): string {
   return createHash("sha256").update(JSON.stringify([reply.trim(),
     evidence.map(({ name, error, result }) => [name, error, result])])).digest("hex");
 }
-interface StepAssessment { outcomeDigest?: string; mainClarification?: boolean; effectsUnknown?: boolean; reopenedReviewOnly?: boolean; route?: ModelPair; session?: string; decisionRevision?: number; index: number; reply: string; tools: number; evidence: StepEvidence; observed?: ModelPair; attempts: number; nextAt?: number; diagnostic?: CompletionDiagnostic; failure?: CompletionFailureDetail }
+interface AssessmentReceipt {
+  report: string; criteria: string; attempts: number; invalid: number;
+  alternate?: string; result?: string; owner?: 'runtime-operator';
+}
+interface StepAssessment { receipt?: AssessmentReceipt; outcomeDigest?: string; mainClarification?: boolean; effectsUnknown?: boolean; reopenedReviewOnly?: boolean; route?: ModelPair; session?: string; decisionRevision?: number; index: number; reply: string; tools: number; evidence: StepEvidence; observed?: ModelPair; attempts: number; nextAt?: number; diagnostic?: CompletionDiagnostic; failure?: CompletionFailureDetail }
 /** Persisted in Execution.checkpoint before any worker turn. Prior outcomes are data, not authority. */
 export interface SequentialState {
   v: 1;
@@ -261,6 +265,9 @@ function readState(task: Readonly<Execution>): SequentialState | undefined | "in
     if (p?.reviewFilter !== undefined && !validReviewFilter(p.reviewFilter)) return 'invalid';
     const a = state.assessment;
     if (a !== undefined && (!a || typeof a !== "object" || a.index !== state.outcomes.length ||
+        a.receipt !== undefined && (!a.receipt || a.receipt.report !== a.outcomeDigest || typeof a.receipt.criteria !== 'string' ||
+          a.receipt.attempts !== a.attempts || !Number.isSafeInteger(a.receipt.invalid) || a.receipt.invalid < 0 || a.receipt.invalid > a.attempts ||
+          a.receipt.alternate !== undefined && typeof a.receipt.alternate !== 'string') ||
         a.outcomeDigest !== undefined && (typeof a.outcomeDigest !== "string" || !/^[a-f0-9]{64}$/.test(a.outcomeDigest)) ||
         (a.effectsUnknown !== undefined && typeof a.effectsUnknown !== "boolean") || (a.reopenedReviewOnly !== undefined && typeof a.reopenedReviewOnly !== "boolean") || typeof a.reply !== "string" || a.reply.length > 64000 || !Number.isSafeInteger(a.tools) || a.tools < 0 ||
         !Number.isSafeInteger(a.attempts) || a.attempts < 0 ||
@@ -360,7 +367,7 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
     name: "sequential", version: 1, replaySafe: false, reconcile: true,
     refreshAssessment: (task, now) => {
       const state = readState(task);
-      if (!state || state === "invalid" || !state.assessment) return;
+      if (!state || state === "invalid" || !state.assessment || state.assessment.receipt?.owner) return;
       const stamp = assessmentPolicyStamp(deps.validators, deps.roles(), STEP_VALIDATION_TIMEOUT_MS);
       const changed = !!stamp && state.assessmentPolicy !== stamp;
       const oldReadyPolicy = state.readyStepPolicy !== 1 && state.outcomes.length + 1 < state.plan.length;
@@ -382,7 +389,7 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
     decisionBoundary: task => {
       try {
         const state = readState(task);
-        if (!state || state === "invalid" || !state.assessment || state.assessment.index !== state.outcomes.length) return false;
+        if (!state || state === "invalid" || !state.assessment || state.assessment.receipt?.owner || state.assessment.index !== state.outcomes.length) return false;
         const index = state.outcomes.length;
         const role = state.escalation?.index === index ? state.escalation.to : state.plan[index]?.role;
         const key = `step:${task.id}:${state.stepIds?.[index] ?? index}:${role}`;
@@ -905,6 +912,9 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
           }));
           const assessment: StepAssessment = { outcomeDigest: currentOutcome, ...((state as SequentialState).assessment?.mainClarification ? { mainClarification: true } : {}), ...((state as SequentialState).assessment?.effectsUnknown ? { effectsUnknown: true } : {}), ...((state as SequentialState).assessment?.reopenedReviewOnly ? { reopenedReviewOnly: true } : {}), route, session: assessmentRecovery ? (state as SequentialState).assessment?.session ?? task.recoverySession ?? sessionKey : sessionKey, decisionRevision, index, reply, tools, evidence: boundedEvidence, ...(observed ? { observed } : {}), attempts,
             ...(nextAt !== undefined ? { nextAt } : {}), ...(diagnostic ? { diagnostic } : {}), ...(failure ? { failure } : {}) };
+          const priorReceipt = retained.assessment?.receipt;
+          assessment.receipt = attempts && priorReceipt?.report === currentOutcome && priorReceipt.criteria === contract.version
+            ? {...priorReceipt,attempts} : {report:currentOutcome,criteria:contract.version,attempts,invalid:0};
           retained.assessment = assessment;
           // Reserve 3K below the 64K cap for a full bounded correction note and
           // result/provenance metadata; a projected assessment must remain settleable.
@@ -954,7 +964,7 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
           const claimed = status;
           decisions = await context.decisions?.() ?? [];
           decisionRevision = executionDecisionRevision(decisions);
-          const reviewer = deps.validators?.current?.requiresModel === false ? { model: undefined } : await validatorRole(runtime, deps.roles());
+          let reviewer = deps.validators?.current?.requiresModel === false ? { model: undefined } : await validatorRole(runtime, deps.roles());
           if (typeof reviewer === "string") return block(reviewer);
           requireProfile(route.model);
           if (binding && deps.validators?.current?.requiresModel !== false && reviewer.model !== binding.validator) throw new ExecutionAssessmentHold('blocked',index,'Validator binding changed');
@@ -963,6 +973,28 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
           validation = state.assessment?.diagnostic;
           // One read-only assessment per due claim; failures yield their slot.
           const priorAssessment = state.assessment;
+          const receipt = priorAssessment?.receipt;
+          if (receipt && (receipt.criteria !== contract.version || receipt.report !== currentOutcome)) throw new ExecutionAssessmentStalled('Assessment scope changed');
+          const exhaust = async (): Promise<never> => {
+            const a = (state as SequentialState).assessment!;
+            delete a.nextAt;
+            a.outcomeDigest ??= currentOutcome;
+            a.receipt = {...(a.receipt ?? {report:currentOutcome,criteria:contract.version,attempts:a.attempts,invalid:0}),result:'technical',owner:'runtime-operator'};
+            await context.checkpoint(JSON.stringify(state), {key:'assessment-budget:'+stepId, text:'Technischer Prüfblocker: Budget erschöpft. Zuständig: Runtime-Operator. Bericht erhalten; keine Wiederholung.'});
+            throw new ExecutionAssessmentStalled('Technical assessment exhausted; runtime operator must reconcile');
+          };
+          const exhaustedLegacyFormat = !receipt && (priorAssessment?.attempts ?? 0)>=6 &&
+            (priorAssessment?.failure?.cause==='invalid_shape' || priorAssessment?.diagnostic==='invalid_response');
+          if (exhaustedLegacyFormat || receipt?.owner || receipt && receipt.attempts >= 6 && !receipt.result && priorAssessment?.diagnostic !== 'inconclusive') return exhaust();
+          if (receipt && (receipt.alternate || receipt.invalid >= 2) && !binding && reviewer.model) {
+            const settings = deps.roles();
+            const candidates = [settings?.config?.enabled ? settings.config.roles?.reviewer : undefined,settings?.review];
+            const primary = reviewer.model;
+            const alternate = candidates.find(pair=>pair?.model && pair.model !== primary && pair.model !== route.model && pair.model !== observed?.model && (!receipt.alternate || receipt.alternate === pair.model));
+            const verified = alternate && await exactRole(runtime,{enabled:true,roles:{reviewer:alternate}},'reviewer');
+            if (verified && typeof verified !== 'string') { reviewer = verified; receipt.alternate = verified.model; }
+            else if (receipt.alternate) return block('Authorized alternate reviewer unavailable');
+          }
           // Explicitly reopened contradictory reports may be restated ONCE
           // after fresh parent facts. This is reporting only (host disables ALL
           // tools), never permission to replay effects or waive final judgment.
@@ -982,8 +1014,9 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
             await retain(attempt, validation, nextAt);
             validation = undefined;
             failure = undefined;
+            const selected = reviewer;
             verdict = await assessCompletion({ admit: backend.admit?.bind(backend), review: (text, _model, _thinking, signal) =>
-              backend.review(text, reviewer.model!, reviewer.thinking ?? "off", signal) }, {
+              backend.review(text, selected.model!, selected.thinking ?? "off", signal) }, {
               id: `validate:${task.id}:${index}`, sessionKey, source: "host", text: prompt, doneContract: contract,
               completionContext: { recent: [], tasks: [], tools: evidence, retained: { original: task.plannedRoute ? mandate : task.input,
                 savedNext: state.correction?.note, priorReply: state.correction?.previousReport, parentReconciliation: task.parentContinuation ? JSON.stringify(task.parentContinuation) : undefined,
@@ -1002,6 +1035,12 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
             }, (state.correction?.admissionRounds ?? 0) >= 3 || (state.progress?.stalls ?? 0) >= 2);
             await authorize();
             if (!verdict) nextAt = Date.now() + assessmentRetryDelay(attempt);
+            const audit = state.assessment!.receipt!;
+            if (verdict) audit.result = verdict.state;
+            else {
+              delete audit.result;
+              if ((failure as CompletionFailureDetail | undefined)?.cause === 'invalid_shape' || validation === 'invalid_response') audit.invalid++;
+            }
             // Commit the diagnostic event and dedup receipt together with the
             // failed assessment; no crash gap before a separate status call.
             await retain(attempt, validation, verdict ? undefined : nextAt, !verdict ? {
@@ -1027,6 +1066,7 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
                   await context.deferAssessment(nextAt);
                   return key;
                 }
+                if (validation !== 'inconclusive' && attempt >= 6) return exhaust();
                 delete assessment.nextAt;
                 if (assessment.mainClarification) {
                   await context.checkpoint(JSON.stringify(state));
@@ -1213,7 +1253,7 @@ ${answerContext}${STEP_STATUS_CONTRACT}${reportOnly ? "" : questionContract}`, r
         if (status === "complete") delete next.assessment;
         let limit: string | undefined;
         if (status === "complete") {
-          next.outcomes.push({ role, requested: route, ...(observed ? { observed } : {}), result, ...(role !== step.role ? { escalatedFrom: step.role } : {}) });
+          next.outcomes.push({ ...(state.assessment?.receipt ? {assessmentReceipt:state.assessment.receipt} : {}), role, requested: route, ...(observed ? { observed } : {}), result, ...(role !== step.role ? { escalatedFrom: step.role } : {}) });
           delete next.escalation; delete next.correction;
         } else {
           next.prior = { index, result: next.assessment ? "[settled worker report retained in assessment]" : result,

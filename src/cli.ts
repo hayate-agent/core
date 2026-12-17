@@ -756,6 +756,7 @@ async function main(argv: string[]): Promise<void> {
       ? !!subagents.resultExecution(input) : !!dispatchRuntime?.hostEventAllowed(input)),
     nativeSubagentExecution: input => subagents.resultExecution(input),
     pendingNativeSubagent: (key, taskId) => subagents.pending(key, taskId),
+    dispatchAdmission: row => dispatcher ? dispatcher.admission(row) : 'unavailable',
     nativeSubagentActivity: (key, taskId) => subagents.activity(key, taskId),
     // Reserve this namespace even with dispatch disabled: stale opaque turns
     // must be reconciled through the ledger, not replayed by Harness startup.
@@ -1071,8 +1072,20 @@ async function main(argv: string[]): Promise<void> {
     setUpdateIdleWaitSeconds: value => updateIdleWait.set(value),
   }, orders: { ...orderViews(executions, id => harness.orderRuntime(id), id => harness.orderUnresolvedActions(id), config.taskLifecycle?.explicitChatJobs,
     (key, id, generation) => harness.backgroundJobQuestions(key, id, generation).map(e => ({ id: e.question!.id, text: e.question!.text }))),
-    assignmentState: (key, messageId) => assignmentState(key, messageId, executions.list(key)),
-    dispatchViews: (key, ids) => executions.dispatchViews(key, ids),
+    assignmentVersion: 2,
+    answerReceipt: (key,messageId) => executions.answerReceipt(key,messageId),
+    assignmentState: (key, messageId,version=1) => assignmentState(key,messageId,executions.list(key),
+      row=>dispatcher ? dispatcher.admission(row) : executions.admission(row) ?? 'unavailable',version,executions.directReceipt(key,messageId)),
+    reviewRequirement: key => {
+      if (!key) throw Error('Review session identity required');
+      const current=harness.sessions.get(key)?.current;
+      const ref=key.startsWith('dispatch:') ? executions.findExecution(row=>ownsWorkerSession(row,key))?.dependency?.taskRef : current?.taskRef;
+      const a=current?.assignment ?? (ref && executions.coreTask(ref.id)?.assignment);
+      if (!a?.requirement) return;
+      if (ref && !executions.taskIsOpen(ref)) throw Error('Assignment no longer active');
+      return {requirement:structuredClone(a.requirement),report:state=>executions.recordCapability(a.input,state)};
+    },
+    dispatchViews: (key, ids) => executions.dispatchViews(key, ids, row=>dispatcher ? dispatcher.admission(row) : executions.admission(row) ?? 'unavailable'),
     workerQuestions: key => executions.list(key).flatMap(e => {
       const ref = e.dependency?.taskRef;
       return ref && e.question?.worker && e.status === 'paused' && e.question.answer === undefined && !e.parentStopped && !e.ownershipHold && executions.taskIsOpen(ref)

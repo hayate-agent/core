@@ -15,9 +15,12 @@ export function graphEdges(value: unknown, length: number): number[][] | undefin
 export function graphReady(task: Execution, all: readonly Execution[]): boolean {
   if (!task.graph) return true;
   const { group, after } = task.graph;
-  const root = all.find(t => t.id === group && t.parent === task.parent);
+  const sameOrder = (t: Execution) => t.parent === task.parent && t.graph?.group === group &&
+    t.graph.size === task.graph!.size && t.dependency?.taskId === task.dependency?.taskId &&
+    t.dependency?.taskRef?.id === task.dependency?.taskRef?.id && t.dependency?.taskRef?.generation === task.dependency?.taskRef?.generation;
+  const root = all.find(t => t.id === group && sameOrder(t));
   if (!root || root.graph?.group !== group || root.parentStopped || root.ownershipHold || (!['ready','running'].includes(root.status) && !(root.status === 'blocked' && root.graph.waitingOn))) return false;
-  return after.every(id => all.some(t => t.id === id && t.graph?.group === group && t.parent === task.parent && t.status === 'completed' && !!t.result?.trim()));
+  return after.every(id => all.some(t => t.id === id && sameOrder(t) && t.graph!.index < task.graph!.index && !t.parentStopped && !t.ownershipHold && !t.intent && t.status === 'completed' && !!t.result?.trim()));
 }
 
 export function prerequisiteEvidence(task: Execution, all: readonly Execution[]): string {

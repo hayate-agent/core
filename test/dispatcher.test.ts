@@ -67,7 +67,7 @@ test("worker capacity bounds execution, not submission or independent completion
   assert.deepEqual(errors, []);
 });
 
-test("full worker pool still accepts queued tasks and starts them on settlement without ticks", async t => {
+test("full worker pool retains capacity holds and starts them on settlement without ticks", async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "dispatcher-pool-"));
   const store = new ExecutionStore(path.join(home, "ledger.json"));
   await store.load();
@@ -80,10 +80,13 @@ test("full worker pool still accepts queued tasks and starts them on settlement 
   await dispatcher.start();
   for (let i = 0; i < releases.length; i++) await dispatcher.submit("p", String(i), String(i));
   await until(() => started.length === 4);
-  assert.deepEqual(dispatcher.workers, { capacity: 4, active: 4, queued: 2 });
+  const waiting = () => store.list().filter(row => dispatcher.admission(row) === 'capacity');
+  assert.equal(waiting().length,2);
+  assert.deepEqual(dispatcher.workers, { capacity: 4, active: 4, queued: 0 });
   releases[2].resolve();
   await until(() => started.includes(4));
-  assert.deepEqual(dispatcher.workers, { capacity: 4, active: 4, queued: 1 });
+  assert.equal(waiting().length,1);
+  assert.deepEqual(dispatcher.workers, { capacity: 4, active: 4, queued: 0 });
   assert.equal(store.list().filter(task => task.status === "running").length, 4);
   releases[0].resolve();
   await until(() => started.includes(5));

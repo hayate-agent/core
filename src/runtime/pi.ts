@@ -501,6 +501,7 @@ function archiveBranch(manager: SessionManager): import("../session-archive.js")
 
 export class PiSession implements RuntimeSession {
   readonly executionObservation = true;
+  readonly dispatchFenced = true;
   /** The prompt in progress; abort() during its setup (before generation) cancels it. */
   private turn?: { aborted: boolean; nativeStarted?: boolean; nativeEnded?: boolean };
   /** Native queue entries removed after their run settled unconsumed (never seen by the model). */
@@ -689,11 +690,13 @@ export class PiSession implements RuntimeSession {
     if (turn.aborted) return "";
     if (last?.stopReason === "error") {
       if (isModelRefusal(last)) throw new ModelRefusalError(last.errorMessage || "The model refused to complete the request");
-      throw new Error(last.errorMessage || "model request failed");
+      // Only a provider error envelope, never worker/chat text, can identify HTTP 503.
+      const message = last.errorMessage || 'model request failed';
+      throw Object.assign(new Error(message), /^(?:HTTP(?:\/\d(?:\.\d)?)?\s+)?503(?:\s|:|$)/i.test(message) ? {providerStatus:503} : {});
     }
     // An SDK/provider interruption is not an explicit host cancellation and
     // must not settle as a successful empty turn (including nightly accounting).
-    if (last?.stopReason === "aborted") throw new Error("Model request interrupted without host cancellation");
+    if (last?.stopReason === "aborted") throw Object.assign(new Error("Model request interrupted without host cancellation"),{providerInterrupted:true});
     if (!last) return "";
     return last.content.filter(c => c.type === "text").map(c => c.text).join("").trim();
   }

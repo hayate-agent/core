@@ -28,8 +28,10 @@ export interface PluginPanel {
   render(context: { agent: string }): string[];
 }
 
+import { validAssignment } from './task-lifecycle.js';
 /** Remote transport input; routing/source fields are owned by the host. */
 export interface PluginMessage {
+  assignment?: Omit<import('./task-lifecycle.js').AssignmentBinding,'input'>;
   session: string;
   target: string;
   text: string;
@@ -109,6 +111,13 @@ function wrapChannel(channel: PluginChannel): Channel {
         replyTo: { channel: name, target: message.target, thread: message.thread },
         ...(typeof message.sentAt === "number" && Number.isSafeInteger(message.sentAt) && message.sentAt > 0 ? { sentAt: message.sentAt } : {}),
       };
+      if (message.assignment !== undefined) {
+        if (name !== 'workspaces' || message.sender !== 'operator' || message.target !== message.session || !input.id ||
+            !input.id.startsWith(input.sessionKey+':')) throw Error('Invalid assignment ingress');
+        const {event,task,requirement,expiresAt} = message.assignment;
+        input.assignment = {event,task,input:input.id,...(requirement ? {requirement:structuredClone(requirement)} : {}),...(expiresAt !== undefined ? {expiresAt} : {})};
+        if (!validAssignment(input.assignment)) throw Error('Invalid assignment binding');
+      }
       await deliver(input);
     }, control ? Object.freeze({
       ...(control.finalReplies === 1 ? { finalReplies: 1 as const } : {}),
@@ -198,7 +207,10 @@ export interface OrderView {
   steps: Array<{ id: string; title: string; status: "open" | "running" | "waiting" | "done" | "omitted" }>;
 }
 export interface HostOrders { list(sessionKey: string): OrderView[]; backgroundJobs?: true;
-  assignmentState?(sessionKey:string, messageId:string): ReturnType<typeof import('./assignment-state.js').assignmentState>;
+  assignmentVersion?: 2;
+  answerReceipt?(sessionKey: string, messageId: string): import('./execution.js').Execution['status'] | undefined;
+  reviewRequirement?(sessionKey:string): {requirement:NonNullable<import('./task-lifecycle.js').AssignmentBinding['requirement']>; report(value:import('./assignment-state.js').Capability):Promise<void>} | undefined;
+  assignmentState?(sessionKey:string, messageId:string, version?:1|2): ReturnType<typeof import('./assignment-state.js').assignmentState>;
   dispatchViews?(sessionKey: string, ids: readonly string[]): Record<string, import('./dispatch-view.js').DispatchView>;
   /** Includes delegated chat turns intentionally absent from the job list. */
   workerQuestions?(sessionKey: string): Array<{ jobId: string; questionId: string }>;
