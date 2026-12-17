@@ -18,7 +18,7 @@ export function dispatchRecoveryPlugin(get: () => Dispatcher | undefined, read: 
       async execute(input, context) {
         const dispatcher = get(), parent = context.sessionKey;
         if (!dispatcher || /^(dispatch|subagent):/.test(parent) || typeof input.id !== "string") throw Error("Parent execution ownership required");
-        const task = dispatcher.store.list(parent).find(row => row.id === input.id);
+        const task = dispatcher.store.findExecution(row => row.id === input.id, parent);
         if (!task || task.parentStopped || task.ownershipHold || task.dependency?.expiresAt !== undefined && task.dependency.expiresAt <= Date.now()) throw Error("Execution unavailable or authority held");
         const continuing = input.action === "continue" || input.action === "resume-paused", resumePaused = input.action === "resume-paused";
         if (continuing && task.parentContinuation && task.parentContinuation.requestId === input.requestId) {
@@ -28,7 +28,7 @@ export function dispatchRecoveryPlugin(get: () => Dispatcher | undefined, read: 
         const executionHash = executionRecoveryHash(task), session = task.recoverySession;
         if (session && !session.startsWith(`dispatch:${task.id}:`)) throw Error("Retained worker identity mismatch");
         const history = session ? await read(session) : undefined;
-        const current = dispatcher.store.list(parent).find(row => row.id === task.id);
+        const current = dispatcher.store.findExecution(row => row.id === task.id, parent);
         if (!current || executionRecoveryHash(current) !== executionHash || context.signal?.aborted) throw Error("Execution changed while reading evidence");
         const hash = createHash("sha256").update(executionHash).update(JSON.stringify([session, history?.sessionId, history?.incomplete]));
         const pending = new Set<string>(), seen = new Set<string>(); let complete = !!history?.entries.length && !history.incomplete;

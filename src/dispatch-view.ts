@@ -3,6 +3,7 @@ import type { Execution } from './execution.js';
 // Host state only. No exception/worker text, paths, prompts, checkpoint contents or inferred activity times.
 export interface DispatchView {
   phase:
+    | 'executing'
     | 'checking'
     | 'held'
     | 'waiting'
@@ -16,6 +17,10 @@ export interface DispatchView {
     | 'unresolved';
   reason?: import('./execution.js').AdmissionReason;
   causeStep?: number;
+  lastWorkerReportAt?: number;
+  lastMilestoneAt?: number;
+  stalledTool?: string;
+  previousReportHistorical?: true;
   nextAt?: number;
   hostRead?: true;
 }
@@ -30,6 +35,8 @@ export function dispatchView(
   let row = task;
   const view = (phase: DispatchView['phase'], nextAt?: number): DispatchView => ({
     phase,
+    ...(row.lastWorkerReportAt !== undefined && { lastWorkerReportAt: row.lastWorkerReportAt }),
+    ...(row.lastMilestoneAt !== undefined && { lastMilestoneAt: row.lastMilestoneAt }),
     ...(reason && reason !== 'dependency' && reason !== 'not_ready' && reason !== 'claimed' ? {reason} : {}),
     ...(task.fixedRead ? { hostRead: true as const } : {}),
     ...(row !== task && row.graph && phase !== 'unresolved' ? { causeStep: row.graph.index + 1 } : {}),
@@ -90,23 +97,30 @@ export function dispatchView(
   }
   if (row === task && row.status === 'ready' && reason === 'dependency') return {...view('waiting'), reason};
   if (row === task && row.status === 'ready' && reason && !row.workerRetry && !row.assessmentRetryAt) return view('held');
+  if (row.status === 'running' && (!row.token || reason === 'effects_unknown')) return view('unresolved');
+  if (row.diagnosticCode === 'worker-stalled' && row.status === 'blocked')
+    return { ...view('blocked'), stalledTool: row.stalledTool, previousReportHistorical: true };
   if (row.diagnosticCode === 'manual-pause') return view('paused');
   if (row.diagnosticCode === 'assessment-stalled') return view('held');
   if (row.assessmentHold) return view(row.assessmentHold.state, row.workerRetry?.nextAt);
   if (row.workerRetry || row.assessmentRetryAt) return view('retry', row.workerRetry?.nextAt ?? row.assessmentRetryAt);
   if (row.status === 'blocked' || row.status === 'paused') return view(row.status);
-  if (row.status === 'running' && row.strategy === 'sequential' && row.checkpoint) {
+  if (row.status !== 'running') return;
+  const active = view('executing');
+  if (row.strategy === 'sequential' && row.checkpoint) {
     try {
       const s = JSON.parse(row.checkpoint);
+      if (s?.correction?.previousReport) active.previousReportHistorical = true;
       if (
         s?.assessment &&
         Array.isArray(s.outcomes) &&
         s.assessment.index === s.outcomes.length &&
         typeof s.assessment.reply === 'string'
       )
-        return view('checking');
+        return { ...active, phase: 'checking' };
     } catch {
       /* No display evidence. */
     }
   }
+  return active;
 }

@@ -67,7 +67,7 @@ test("actual results and important blockers retain normal durable delivery", asy
 
 
 test("delayed semantic attention is not rewritten as no-user-action after the hold clears", () => {
-  const bridge = new DispatcherRuntime({} as never, { list: () => [] } as never);
+  const bridge = new DispatcherRuntime({} as never, { findExecution: () => undefined } as never);
   const text = bridge.eventText({ id: "e", executionId: "x", parent: "p", type: "status", status: "paused",
     text: "Verified external prerequisite is missing", automaticRetryAt: 123456, requiresAttention: true });
   assert.match(text, /Verified external prerequisite is missing/);

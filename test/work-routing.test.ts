@@ -361,8 +361,8 @@ test('coordinator can clarify and inspect its execution without taking over or r
   assert.throws(() => guard.guard(current, 'plugin_dispatch', call, false));
   assert.throws(() => guard.guard({ ...current, text: 'x'.repeat(8001) }, 'plugin_dispatch', call, true));
   const plannedRoute = { version: 1 as const, main: 'p/main', validator: 'p/check', planner: 'p/work', workers: ['p/work'] };
-  const owned = (tool: string, action: string, id = 'mine') => guard.guard(current, tool, { action, id }, true, { id: 'mine', plannedRoute });
-  assert.throws(() => guard.guard(current, 'plugin_dispatch', { action: 'decide', id: 'fixed' }, true, { id: 'fixed' }));
+  const owned = (tool: string, action: string, id = 'mine') => guard.guard({ ...current, source: 'host' }, tool, { action, id }, true, { id: 'mine', plannedRoute });
+  assert.throws(() => guard.guard({ ...current, source: 'host' }, 'plugin_dispatch', { action: 'decide', id: 'fixed' }, true, { id: 'fixed' }));
   owned('plugin_dispatch', 'decide');
   owned('plugin_dispatch_recovery', 'evidence');
   assert.throws(() => owned('plugin_dispatch', 'decide', 'other'));
@@ -370,6 +370,20 @@ test('coordinator can clarify and inspect its execution without taking over or r
   assert.throws(() => owned('plugin_dispatch_recovery', 'continue'));
   assert.throws(() => owned('plugin_dispatch', 'submit'));
   assert.throws(() => owned('bash', 'run'));
+});
+test('a later operator turn can control prior dispatches via the parent-scoped tools without a planner', () => {
+  const guard = new CoordinationGuard();
+  const next = { ...msg('Warum nicht weiter?'), operatorSurface: true as const, id: 'later' };
+  for (const [tool, actions] of [
+    ['plugin_dispatch', ['decide', 'pause', 'resume', 'cancel', 'answer']],
+    ['plugin_dispatch_recovery', ['evidence', 'continue', 'resume-paused']],
+  ] as const) for (const action of actions) {
+    guard.guard(next, tool, { action, id: 'previous' }, false);
+    guard.guard(next, tool, { action, id: 'previous' }, false, { id: 'other-in-same-chat' });
+    assert.throws(() => guard.guard(next, tool, { action }, false));
+    assert.throws(() => guard.guard({ ...next, source: 'host' }, tool, { action, id: 'previous' }, false));
+  }
+  assert.throws(() => guard.guard(next, 'plugin_dispatch', { action: 'submit' }, false));
 });
 test('coordinator permits checklist and scoped settlement, not another owner or arbitrary control', () => {
   const guard = new CoordinationGuard();

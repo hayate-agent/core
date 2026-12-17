@@ -8,7 +8,7 @@ import { PriorityScheduler, type TaskPriority } from "./task-priority.js";
 
 export interface DispatchContext {
   readonly signal: AbortSignal;
-  checkpoint(value: string, notice?: { key: string; text: string }, decisionRevision?: number): Promise<void>;
+  checkpoint(value: string, notice?: { key: string; text: string }, decisionRevision?: number, observation?: "report" | "milestone"): Promise<void>;
   archiveCompletedPlan?(segment: import("./execution.js").PlanHistorySegment, decisionRevision: number): Promise<import("./execution.js").PlanHistoryRef>;
   /** Release the slot until a persisted assessment retry is due. No worker replay. */
   deferAssessment?(nextAt: number): Promise<never>;
@@ -102,6 +102,9 @@ export class Dispatcher {
     if (reason) return reason;
     if (!strategy || !this.ready || this.admissionFenced() || !this.parentEnabled(task.parent)) return 'unavailable';
     if (this.active.has(task.id)) return 'capacity';
+  }
+  dispatchViews(parent: string, ids: string[]) {
+    return this.store.dispatchViews(parent, ids, row => this.admission(row));
   }
   get ready(): boolean { return this.recovered && !this.stopped; }
   /** Instance-wide worker occupancy; scheduler/submission and Main have no worker slot. */
@@ -285,7 +288,7 @@ export class Dispatcher {
       }
       // stop() can arrive while the durable claim is committing.
       if (this.stopped) return;
-      const current = this.store.list().find(item => item.id === claimed.id);
+      const current = this.store.findExecution(item => item.id === claimed.id);
       if (current?.status !== "running" || current.token !== claimed.token) continue;
       if (this.admissionFenced() || !this.parentEnabled(claimed.parent) || !this.store.executionTaskAllowed(current)) {
         await this.store.releaseUnstartedClaim(claimed.id, claimed.token!, claimed.claimedRecoveryAction);
@@ -300,7 +303,7 @@ export class Dispatcher {
     const token = task.token!;
     let decisionRevision = strategy.decisionBoundary ? 0 : undefined;
     const check = (): void => {
-      const current = this.store.list().find(item => item.id === task.id);
+      const current = this.store.findExecution(item => item.id === task.id);
       if (abort.signal.aborted || current?.status !== "running" || current.token !== token || !this.store.executionTaskAllowed(current))
         throw new ExecutionClaimConflict("Dispatcher execution interrupted");
     };
@@ -345,10 +348,10 @@ export class Dispatcher {
           await this.store.yieldStep(task.id, token);
           throw new ExecutionClaimConflict("Settled step yielded to queued work");
         },
-        checkpoint: async (value, notice, revision) => {
-          check(); await this.store.checkpoint(task.id, token, value, notice, revision);
+        checkpoint: async (value, notice, revision, observation) => {
+          check(); await this.store.checkpoint(task.id, token, value, notice, revision, observation);
           if (this.admissionFenced()) {
-            const current = this.store.list().find(item => item.id === task.id)!;
+            const current = this.store.findExecution(item => item.id === task.id)!;
             if (!current.intent) await this.store.yieldStep(task.id, token);
             else if (strategy.reconcile && strategy.decisionBoundary?.(current))
               await this.store.deferAssessment(task.id, token, Date.now() + 1, decisionRevision);
@@ -384,18 +387,19 @@ export class Dispatcher {
       check();
       await this.store.complete(task.id, token, result, decisionRevision);
     } catch (error) {
-      const current = this.store.list().find(row => row.id === task.id);
+      const current = this.store.findExecution(row => row.id === task.id);
       if (error instanceof ExecutionDecisionConflict || (current?.status === "running" && current.token === token &&
           executionDecisionRevision(current.decisions) !== decisionRevision && strategy.decisionBoundary?.(current))) {
         await this.store.deferDecision(task.id, token).catch(this.report);
         return;
       }
       // Preserve partial state, but do not automatically spin on a failing plugin.
-      if (!this.stopped && this.store.list().find(item => item.id === task.id)?.status === "running") {
+      if (!this.stopped && current?.status === "running") {
         await this.store.fail(task.id, token, error instanceof ExecutionDeadlineExpired || toolGuardDenialReason(error).startsWith("deadline_expired:")
           ? "deadline-expired" : error instanceof ExecutionAssessmentStalled ? "assessment-stalled"
           : error instanceof ExecutionWorkerFailure ? error.diagnosticCode : "runtime-failure",
           { strategy, policy: this.recoveryPolicy,
+            ...(error instanceof ExecutionWorkerFailure ? { stalledTool: error.tool } : {}),
             ...(error instanceof ExecutionAssessmentHold ? { assessmentHold: { state: error.state, step: error.step } } : {}) }).catch(this.report);
       }
       if (!abort.signal.aborted && !(error instanceof ExecutionClaimConflict)) this.report(error);
@@ -490,7 +494,7 @@ export class Dispatcher {
     this.delivering = (async () => {
       while (!this.stopped) {
         const events = this.store.events().filter(event => this.parentEnabled(event.parent) &&
-          !this.store.list(event.parent).find(task => task.id === event.executionId)?.ownershipHold);
+          !this.store.findExecution(task => task.id === event.executionId, event.parent)?.ownershipHold);
         if (!events.length) return;
         for (const event of events) {
           if (this.stopped || this.admissionFenced()) return;

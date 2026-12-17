@@ -245,6 +245,32 @@ test("harness forwards validated input and blocks when the ledger save fails", a
   assert.deepEqual(reopened.turn("turn", "main")?.toolEvidence?.calls, [{ id: "ok", name: "write", state: "pending", input: { exact: [1, "two"] } }]);
 });
 
+test("fenced Pi calls retain both durable barriers without duplicate telemetry writes", async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "turn-fenced-"));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const file = path.join(dir, "ledger.json");
+  const store = new ExecutionStore(file); await store.load(); await store.beginTurn("turn", "main");
+  const harness = new Harness({runtime: new FakeRuntime(), executionStore: store});
+  const storage = (store as any).storage;
+  const saves = t.mock.method(storage, 'save');
+  const host = harness as any;
+  host.runTurn = async (_s: unknown, current: object) => {
+    const observe = host.mainTurnToolEvidence.get(current);
+    const call = {name:'read', callId:'one'};
+    observe({...call, phase:'start'});
+    await host.mainTurnToolDispatch.get(current)({...call,input:{path:'a'}});
+    assert.equal(store.turn('turn','main')!.toolEvidence!.calls[0].state,'pending');
+    await host.mainTurnToolResult.get(current)({...call,result:['answer'],isError:false});
+    observe({...call,phase:'end'});
+  };
+  await store.markTurnEffectsBegun('turn', 'main');
+  assert.deepEqual(store.turn('turn', 'main')?.toolEvidence, { coverage:'unknown', calls:[] });
+  await host.runMonitoredMainTurn({key:'main',session:{dispatchFenced:true}},{executionTurnId:'turn'},'');
+  assert.equal(saves.mock.callCount(),3, 'phase transition + dispatch + result');
+  const fresh = new ExecutionStore(file); await fresh.load();
+  assert.deepEqual(fresh.turn('turn','main')!.toolEvidence!.calls, [{name:'read',id:'one',state:'settled',input:{path:'a'},result:{content:['answer'],isError:false}}]);
+});
+
 test("legacy observed identity cannot be claimed after reopening", async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "turn-legacy-input-"));
   t.after(() => rm(dir, { recursive: true, force: true }));

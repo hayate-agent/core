@@ -5908,14 +5908,17 @@ export class Harness {
     this.mainTurnProgress.set(input, progress);
     const ledger = this.opts.executionStore, durableId = input.executionTurnId;
     let evidenceWrites: Promise<void> = Promise.resolve();
-    const record = (event?: Extract<TurnEvent, { type: "tool" }>) => {
+    const record = (event: Extract<TurnEvent, { type: "tool" }>) => {
       if (!ledger || !durableId) return;
+      // Pi persists the validated input before dispatch and the actual result
+      // before continuing. Do not write two extra telemetry rows for the same
+      // top-level call. Nested tools need their end marker for parent coverage.
+      if (event.callId && !event.parentToolCallId && s.session?.dispatchFenced) return;
       evidenceWrites = evidenceWrites.then(() => ledger.recordTurnToolEvent(durableId, s.key, event)).catch(error => {
         this.log(`turn tool evidence save failed: ${error instanceof Error ? error.message : error}`);
       });
     };
-    record();
-    await evidenceWrites;
+    // Coverage is initialized atomically in markTurnEffectsBegun.
     this.mainTurnToolEvidence.set(input, record);
     if (ledger && durableId) this.mainTurnToolDispatch.set(input, async ({ callId, name, input, parentToolCallId }) => {
       await evidenceWrites;

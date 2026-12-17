@@ -119,6 +119,23 @@ test("stalled runtime execution stops but retains ownership until the pump settl
   idle.resolve(); await checked;
 });
 
+test("successful pages and different failures interrupt error streaks even in long turns", async () => {
+  let stops = 0;
+  const harness = { accept: async () => {}, stopConversation: async () => { stops++; }, waitForSessionIdle: async () => {} } as unknown as Harness;
+  const bridge = new DispatcherRuntime(harness, {} as ExecutionStore);
+  const key = "task:token", to = { channel: "dispatch", target: key };
+  const run = bridge.runTurn({ signal: new AbortController().signal } as never, key, "input", "work", {});
+  for (let i = 0; i < 1000; i++) {
+    for (const phase of ["start", "end"] as const) bridge.channel.turnEvent!(to, {
+      type: "tool", phase, callId: String(i), name: "read", error: i % 8 !== 0,
+      detail: i % 4 === 0 ? "another outcome" : "not found",
+    }, {sessionKey: "dispatch:" + key} as never);
+  }
+  await bridge.channel.send(to, "verified");
+  assert.equal(await run, "verified");
+  assert.equal(stops, 0);
+});
+
 test("completed worker disarms the stall timer", async () => {
   let stops = 0;
   let bridge!: DispatcherRuntime;

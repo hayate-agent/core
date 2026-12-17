@@ -10,7 +10,7 @@ import type { AgentRuntime } from "./types.js";
 import { assessCompletion, assessmentPolicyStamp, type CompletionDiagnostic } from "./completion-check.js";
 import type { CompletionFailureDetail } from "./validator.js";
 import { runtimeReviewer } from "./runtime/reviewer.js";
-import { validExecutionFollowUp, executionDecisionRevision, ExecutionDeadlineExpired, ExecutionAssessmentHold, ExecutionAssessmentStalled } from "./execution.js";
+import { validExecutionFollowUp, executionDecisionRevision, ExecutionDeadlineExpired, ExecutionAssessmentHold, ExecutionAssessmentStalled, ExecutionWorkerFailure } from "./execution.js";
 import { operatorContext } from './operational-continuity.js';
 import { delegatedResultContract, derivedPlanBoundary, stepCompletionPrompt, parentDecisionContext } from "./dispatcher-step-prompt.js";
 import { losslessMandate } from "./completion-budget.js";
@@ -594,7 +594,7 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
           try {
             reply = await deps.runTurn(context, memberKey, `dispatch:${memberKey}:run`, `${renderDoneContract(current.swarmContracts![`${swarm.revision}:${member.id}`]!)}\n${memberPrompt(task.input, swarm, member, recovering.has(member.id), derivedPlanBoundary, STEP_STATUS_CONTRACT)}`, route);
           } catch (error) {
-            if (context.signal.aborted) throw error;
+            if (context.signal.aborted || error instanceof ExecutionWorkerFailure && error.diagnosticCode === "worker-stalled") throw error;
             await save(() => { results[member.id] = { reply: "", route, tools: 0, verdict: "gap", gap: "Worker fehlgeschlagen; Effekte unbekannt, nicht wiederholt." }; });
             return;
           }
@@ -926,7 +926,7 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
             const size = Math.floor(assessment.reply.length / 2);
             assessment.reply = assessment.reply.slice(0, size - 256) + "\n[worker report truncated for checkpoint budget]\n" + assessment.reply.slice(-256);
           }
-          await context.checkpoint(JSON.stringify(retained), notice);
+          await context.checkpoint(JSON.stringify(retained), notice, undefined, (state as SequentialState).assessment ? undefined : "report");
           state = retained;
         };
         // A successful read/test is an observation, not an accepted outcome.
@@ -1189,7 +1189,7 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
             correction.correction!.previousReport = `${old.slice(0, Math.floor(old.length / 2) - 180)}\n[earlier report projected; original transcript retained]\n${old.slice(-128)}`;
           }
           if (JSON.stringify(correction).length > 64000) return block("Correction checkpoint cannot preserve exact authority within storage budget; settled assessment retained, no worker replay.");
-          await context.checkpoint(JSON.stringify(correction));
+          await context.checkpoint(JSON.stringify(correction), undefined, undefined, milestoneAdvanced ? "milestone" : undefined);
           state = correction;
           await context.status?.(`Schritt ${index + 1}/${state.plan.length}: Validator verlangt Fortsetzung desselben Schritts (Runde ${round + 1}).`).catch(() => {});
           await authorize();
