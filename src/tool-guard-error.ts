@@ -1,7 +1,7 @@
 /** Only host-created guard denials receive a specific, model-visible reason.
  * Never forward an arbitrary exception's message, properties or string conversion.
  */
-export type ToolGuardCode = "routing_denied" | "fixed_read" | "operator_task_closed" | "report_only" | "dispatcher_required" | "review_required" | "worker_orchestration_denied" | "authority_revoked" | "result_not_ready" | "deadline_expired" | "execution_cancelled" | "ownership_lost" | "parent_mandate_missing" | "dispatcher_unavailable" | "continuation_budget_exhausted" | "continuation_assessment_required" | "swarm_scope" | "sudo_secret" | "external_tool_denied" | "wait_polling";
+export type ToolGuardCode = "routing_denied" | "routing_owned" | "routing_mandate_mismatch" | "fixed_read" | "operator_task_closed" | "report_only" | "dispatcher_required" | "review_required" | "worker_orchestration_denied" | "authority_revoked" | "result_not_ready" | "deadline_expired" | "execution_cancelled" | "ownership_lost" | "parent_mandate_missing" | "dispatcher_unavailable" | "continuation_budget_exhausted" | "continuation_assessment_required" | "swarm_scope" | "sudo_secret" | "external_tool_denied" | "wait_polling";
 
 const codes = new WeakMap<object, ToolGuardCode>();
 
@@ -29,7 +29,9 @@ export function toolGuardDenialReason(error: unknown): string {
     case "continuation_assessment_required": return "continuation_assessment_required: Independent evidence-bound review must settle before productive effects. The mandate remains open; retain results and monitoring, do not replay work or invent an operator stop.";
     case "continuation_budget_exhausted": return "continuation_budget_exhausted: Productive follow-up budget exhausted; no work tool was executed. Status-only dependency rechecks remain allowed until the fixed deadline. Record waiting or a blocked next step; do not disguise productive work as waiting.";
     case "dispatcher_required": return "dispatcher_required: Dispatcher is enabled and available. Delegate shell and implementation work through plugin_dispatch; worker failure does not permit Main takeover. The dispatcher retains and reconciles the interrupted execution.";
-    case 'routing_denied': return 'routing_denied: This profile cannot execute this tool or use an unapproved route. Do not retry or bypass it. Report the missing permitted capability.';
+    case 'routing_owned': return 'routing_owned: An execution already owns this turn. Inspect plugin_dispatch status; do not resubmit or take over.';
+    case 'routing_mandate_mismatch': return 'routing_mandate_mismatch: No submission. The operator message exceeds the 8000-character turn limit. Do not truncate it or infer a general permission denial.';
+    case 'routing_denied': return 'routing_denied: This specific tool or route is not allowed. Do not retry or bypass it. This does not imply a general prohibition on delegation.';
     case 'fixed_read': return 'fixed_read: only read of the single assigned relative path is allowed. No other tools or effects.';
     case "swarm_scope": return "swarm_scope: Parallel swarm members may only use read/grep/find/ls and write/edit inside their operator-approved targets. Do not touch other targets; report what remains as a gap.";
     case "external_tool_denied": return "external_tool_denied: This tool is not allowed for the requesting MCP identity. Do not use another tool to bypass the restriction.";

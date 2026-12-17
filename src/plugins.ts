@@ -198,6 +198,7 @@ export interface OrderView {
   steps: Array<{ id: string; title: string; status: "open" | "running" | "waiting" | "done" | "omitted" }>;
 }
 export interface HostOrders { list(sessionKey: string): OrderView[]; backgroundJobs?: true;
+  assignmentState?(sessionKey:string, messageId:string): ReturnType<typeof import('./assignment-state.js').assignmentState>;
   dispatchViews?(sessionKey: string, ids: readonly string[]): Record<string, import('./dispatch-view.js').DispatchView>;
   /** Includes delegated chat turns intentionally absent from the job list. */
   workerQuestions?(sessionKey: string): Array<{ jobId: string; questionId: string }>;

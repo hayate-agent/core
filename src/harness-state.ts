@@ -54,6 +54,8 @@ export interface DurableTask {
   backgroundGeneration?: number;
   /** Carrier of open work left by a plain conversation turn (delegation or validated next step). */
   turnCarrier?: true;
+  priorOperator?: string[];
+  steering?: string[];
   /** Host-only recovery enrollment. Missing on pre-boundary history; models cannot enroll it. */
   recoveryEnrollment?: "current" | "held-legacy";
   /** Original checkpoint retained when automatic execution is held. */
@@ -194,6 +196,8 @@ export interface SessionObservation {
 }
 
 export interface SessionState {
+  /** Full authenticated chat messages, not the truncated completion preview. */
+  operatorTurns?: { sender?: string; channel?: string; messages: Array<{ id: string; text: string }> };
   key: string;
   task?: DurableTask;
   /** Retained mandates, independent of the most recent channel message. */

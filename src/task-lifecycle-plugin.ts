@@ -81,6 +81,9 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
         if (/^(dispatch|subagent):/.test(ctx.sessionKey)) throw Error("Task lifecycle is parent-owned");
         if (args.execution === 'dispatch') {
           const input = harness.sessions.get(ctx.sessionKey)?.current;
+          if (input && harness.opts.coordinating?.(input) && args.action === 'propose-plan' &&
+              Array.isArray(args.plan) && args.plan.some(p => p.status !== 'open'))
+            throw Error('No dispatch submitted. Only all-open new plans can start work. Use execution=checklist for updates. Check prior work before delegating authorized outstanding work once via plugin_dispatch.');
           if (!routePlan || args.action !== 'propose-plan' || !input?.id || input.source !== 'channel' || !input.operatorSurface || !harness.chatPlanTurn(ctx.sessionKey) ||
               !Array.isArray(args.plan) || args.plan.length < 2 || args.plan.some(p => p.status !== 'open') || input.attachments?.length || input.literal || input.replyOptional)
             throw Error('Immediate plan routing requires a new authenticated multi-step chat request; inspect existing work before submitting.');
@@ -88,7 +91,8 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
           await harness.proposeChatPlan(ctx.sessionKey, args.plan);
           ctx.signal?.throwIfAborted();
           if (harness.sessions.get(ctx.sessionKey)?.current !== input) throw Error('Operator turn changed');
-          const receipt = await routePlan(ctx.sessionKey, requestId, input.text, ctx.signal);
+          const assignment = harness.opts.coordinating?.(input) ? args.plan.map(item => item.title).join("\n") : input.text;
+          const receipt = await routePlan(ctx.sessionKey, requestId, assignment, ctx.signal);
           return JSON.stringify({ dispatch: receipt.id, status: receipt.status, note: 'Host owns execution. Do not duplicate. Results return to Main.' });
         }
         // Jobs mode: a plain chat turn has no stored order. Its plan is the chat's own working checklist

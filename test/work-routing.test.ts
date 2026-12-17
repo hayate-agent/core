@@ -340,7 +340,7 @@ test('coordinator redirects once, denies unknown tools and forbidden changes wit
   assert.throws(() => guard.guard(input, 'codemode', {}, true), /cannot perform/);
   assert.throws(() => guard.guard(input, 'plugin_unknown', {}, true), /cannot perform/);
   guard.guard(input, 'plugin_dispatch', { action: 'status' }, false);
-  guard.guard(input, 'plugin_dispatch', { action: 'submit' }, true);
+  guard.guard(input, 'plugin_dispatch', { action: 'submit', task: input.text }, true);
   assert.throws(() => plannedRoute(active, roles, 'p/premium'), /planner/);
   const route = plannedRoute(
     active,
@@ -352,6 +352,40 @@ test('coordinator redirects once, denies unknown tools and forbidden changes wit
   assert.ok(!allowsPlan(route, { ...route, validator: 'p/other' }));
   assert.ok(!allowsPlan(route, { ...route, roleModels: { simple: 'p/strong' } }, 'p/cheap'));
   assert.ok(!allowsPlan(route, { ...route, decisions: 'a'.repeat(64) }));
+});
+test('coordinator can clarify and inspect its execution without taking over or replacing it', () => {
+  const guard = new CoordinationGuard();
+  const current = { ...msg('Nochmal!'), id: 'auth', operatorSurface: true as const };
+  const call = { action: 'submit', requestId: 'one', task: 'Verify release 7ad1cc4' };
+  guard.guard(current, 'plugin_dispatch', call, true);
+  assert.throws(() => guard.guard(current, 'plugin_dispatch', call, false));
+  assert.throws(() => guard.guard({ ...current, text: 'x'.repeat(8001) }, 'plugin_dispatch', call, true));
+  const plannedRoute = { version: 1 as const, main: 'p/main', validator: 'p/check', planner: 'p/work', workers: ['p/work'] };
+  const owned = (tool: string, action: string, id = 'mine') => guard.guard(current, tool, { action, id }, true, { id: 'mine', plannedRoute });
+  assert.throws(() => guard.guard(current, 'plugin_dispatch', { action: 'decide', id: 'fixed' }, true, { id: 'fixed' }));
+  owned('plugin_dispatch', 'decide');
+  owned('plugin_dispatch_recovery', 'evidence');
+  assert.throws(() => owned('plugin_dispatch', 'decide', 'other'));
+  assert.throws(() => owned('plugin_dispatch_recovery', 'evidence', 'other'));
+  assert.throws(() => owned('plugin_dispatch_recovery', 'continue'));
+  assert.throws(() => owned('plugin_dispatch', 'submit'));
+  assert.throws(() => owned('bash', 'run'));
+});
+test('coordinator permits checklist and scoped settlement, not another owner or arbitrary control', () => {
+  const guard = new CoordinationGuard();
+  const input = { ...msg('inspect'), id: 'chat', operatorSurface: true as const };
+  const plan = { action: 'propose-plan', execution: 'dispatch' };
+  guard.guard(input, 'plugin_tasks', plan, true);
+  const auto = { ...input, source: 'cron' as const, taskId: 'turn:1', taskRef: { id: 'order', generation: 1 } };
+  guard.guard(auto, 'plugin_tasks', { action: 'propose-plan', id: 'order' }, true);
+  guard.guard(auto, 'plugin_tasks', { action: 'close', id: 'order', evidence: 'verified' }, true);
+  guard.guard(auto, 'plugin_task_continuation', { state: 'completed' }, true);
+  assert.throws(() => guard.guard(auto, 'plugin_tasks', plan, true));
+  assert.throws(() => guard.guard(input, 'plugin_tasks', plan, false));
+  assert.throws(() => guard.guard(auto, 'plugin_tasks', { action: 'close', id: 'other', evidence: 'claim' }, true));
+  assert.throws(() => guard.guard(auto, 'plugin_task_continuation', { state: 'completed', taskId: 'other' }, true));
+  assert.throws(() => guard.guard(auto, 'plugin_task_continuation', { state: 'continue' }, true));
+  assert.throws(() => guard.guard(auto, 'plugin_tasks', { action: 'reopen' }, true));
 });
 test('one regular file only; reject other tools, paths and symlink substitutions', (t) => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'fixed-step-'));

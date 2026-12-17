@@ -180,8 +180,9 @@ export class DispatcherRuntime {
             task.dependency?.expiresAt !== undefined && task.dependency.expiresAt <= Date.now())
           throw new ToolGuardError('fixed_read', 'Only the bound workspace file may be read');
       }
-      if (task?.graph && task.decisions?.some(d => d.state === 'pending'))
-        throw new ToolGuardError('ownership_lost', 'New graph decision pending: stop tool use and reconcile this step at the next decision boundary');
+      if (task.plannedRoute && task.dependency && this.harness.routedHandoffPending?.(task.parent, task.dependency.taskId) ||
+          (task.graph || task.plannedRoute) && task.decisions?.some(d => d.state === 'pending'))
+        throw new ToolGuardError('ownership_lost', 'New parent decision pending: stop tool use and reconcile this step at the next decision boundary');
     }
     const member = /:swarm:(m\d{1,2})$/.exec(key)?.[1];
     if (member && this.isWorker(key)) {

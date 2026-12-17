@@ -61,6 +61,7 @@ import { sessionObserverPlugin, attachObserver } from "./builtin-plugins/session
 import { gatewayPlugin } from "./builtin-plugins/gateway-plugin.js";
 import { PluginHost } from "./plugins.js";
 import { defaultPluginFiles } from "./default-plugin-files.js";
+import { assignmentState } from './assignment-state.js';
 import { orderViews } from "./order-views.js";
 import { Subagents } from "./subagents.js";
 import { ExecutionStore, executionTarget, ownsWorkerSession } from "./execution.js";
@@ -467,10 +468,13 @@ async function main(argv: string[]): Promise<void> {
   const chatModel = (input: Inbound) => input.turn?.model ?? harness.sessions.get(input.sessionKey)?.session?.status().model;
   // Host results and automatic turn continuations inherit the original route,
   // not the latest chat focus. A result cannot open a fresh worker or take over.
-  const ownerRoute = (input: Inbound) => {
+  const ownerExecution = (input: Inbound) => {
     if (input.hostEvent?.nativeSubagent || (!input.hostEvent && !input.taskId?.startsWith('turn:'))) return;
-    const owner = executions.findExecution(row => input.hostEvent ? row.id === input.hostEvent.executionId
-      : row.dependency?.taskId === input.taskId && !!(row.fixedRead || row.plannedRoute), input.sessionKey);
+    return executions.findExecution(row => input.hostEvent ? row.id === input.hostEvent.executionId
+      : row.dependency?.taskId === input.taskId && (!row.graph || row.graph.group === row.id), input.sessionKey);
+  };
+  const ownerRoute = (input: Inbound) => {
+    const owner = ownerExecution(input);
     return owner?.fixedRead ?? owner?.plannedRoute;
   };
   const chatProfile = (input?: Inbound) => {
@@ -509,17 +513,8 @@ async function main(argv: string[]): Promise<void> {
       }
     }
     if (coordinating(current)) {
-      const existing = ownerRoute(current);
-      if (existing && tool === 'plugin_dispatch') {
-        const request = args as { action?: string; id?: string } | undefined;
-        if (request?.action === 'submit') throw new ToolGuardError('routing_denied', 'This turn already has an owner');
-        if (current.hostEvent && request?.id === current.hostEvent.executionId &&
-            (request.action === 'answer' && current.hostEvent.question || request.action === 'decide' && current.hostEvent.assessmentStalled)) return;
-      }
-      coordinator.guard(current,tool,args,!!dispatcher?.ready && profileReady(chatModel(current)!));
-      if (tool === 'plugin_dispatch' && (args as {action?:unknown})?.action === 'submit' &&
-          ((args as {task?:unknown}).task !== current.text || current.taskId && executions.findExecution(row => row.dependency?.taskId === current.taskId,key)))
-        throw new ToolGuardError('routing_denied','Only the original, unassigned mandate can be submitted');
+      const owner = ownerExecution(current);
+      coordinator.guard(current, tool, args, !!dispatcher?.ready && profileReady(chatModel(current)!), owner);
     }
   };
   const skipMemory = (key: string) => routing?.mode === 'active' &&
@@ -670,7 +665,7 @@ async function main(argv: string[]): Promise<void> {
   };
   const hashtag = createHashtagStartup(runtime, settings, plugins);
   harness = new Harness({
-    coordinating,
+    coordinating: routing?.mode === 'active' ? coordinating : undefined,
     checkRouteEvidence: routing?.mode === 'active' ? (input, tools) => {
       const profile = chatProfile(input);
       if (profile?.coordinate && !ownerRoute(input))
@@ -1076,6 +1071,7 @@ async function main(argv: string[]): Promise<void> {
     setUpdateIdleWaitSeconds: value => updateIdleWait.set(value),
   }, orders: { ...orderViews(executions, id => harness.orderRuntime(id), id => harness.orderUnresolvedActions(id), config.taskLifecycle?.explicitChatJobs,
     (key, id, generation) => harness.backgroundJobQuestions(key, id, generation).map(e => ({ id: e.question!.id, text: e.question!.text }))),
+    assignmentState: (key, messageId) => assignmentState(key, messageId, executions.list(key)),
     dispatchViews: (key, ids) => executions.dispatchViews(key, ids),
     workerQuestions: key => executions.list(key).flatMap(e => {
       const ref = e.dependency?.taskRef;
@@ -1103,11 +1099,13 @@ async function main(argv: string[]): Promise<void> {
     const current = harness.sessions.get(key)?.current;
     if (!current || !isOperatorInput(current, admins) || !dispatcher?.ready || approvals.mode === 'manual') throw Error('Dispatcher unavailable for this turn');
     const args = { action: 'submit', requestId, task };
+    guardCoordinator(key, 'plugin_dispatch', args);
     await harness.guardWaitTool(key, 'plugin_dispatch', args);
     await plugins.policies.beforeTool(cwdFor(key), 'plugin_dispatch', args);
     signal?.throwIfAborted();
     if (harness.sessions.get(key)?.current !== current) throw Error('Operator turn changed');
     harness.guardTaskAuthority(current);
+    guardCoordinator(key, 'plugin_dispatch', args);
     return dispatcher.submitCurrent(key, requestId, task);
   }), taskPriorityPlugin(harness, async (key, taskId, priority, signal) => {
     const session = harness.sessions.get(key), input = session?.current;

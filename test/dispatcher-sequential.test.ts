@@ -296,6 +296,34 @@ for(const allowed of [true,false]) test('profiled free text uses ordinary planne
   assert.equal(f.store.list()[0].status,allowed?'completed':'paused');
 });
 
+test('profiled handoff carries the actual assignment AND operator limits through planning, work and review', async t => {
+  const original = 'Nochmal!';
+  const restriction = 'Nur prüfen, nicht veröffentlichen.';
+  const assignment = 'Verify dashboard revision 7ad1cc4';
+  const f = await setup(t, {}, { backgroundJobs: true, http: async req => {
+    req.observe?.({ model: 'p/disp', thinking: 'low' });
+    return { status: 'ok', text: steps(['inspect status', 'simple']) };
+  } });
+  const taskId = 'turn:' + 'b'.repeat(64);
+  const taskRef = await f.store.enrollTask('parent', taskId, original, taskId, 'operator', 1, true);
+  f.bridge.planAllowed = () => true;
+  const route = { version: 1 as const, main: 'p/local', planner: 'p/disp', validator: 'p/review', workers: ['p/disp','p/cheap'] };
+  for (const [parent, claimed] of [['parent', 'Publish it'], ['other', original]]) {
+    await assert.rejects(f.store.submit(parent, 'bad', assignment, 'sequential', 1,
+      {taskId, taskRef, original: claimed, depth: 0}, undefined, undefined, undefined, route), /original operator mandate/);
+  }
+  const task = await f.store.submit('parent','context',assignment,'sequential',1,{taskId,taskRef,original,priorOperator:[restriction],steering:['No changes.'],depth:0},undefined,undefined,undefined,route);
+  await f.dispatcher.start(); await f.dispatcher.waitForExecution(task.id);
+  assert.equal(f.store.list()[0].status, 'completed');
+  assert.equal(f.http.length, 1); assert.equal(f.calls.worker.length, 1); assert.ok(f.calls.review.length);
+  for (const text of [f.http[0].prompt, f.calls.worker[0].prompt, f.calls.review[0]]) {
+    assert.ok(text.includes(original)); assert.ok(text.includes(assignment));
+    assert.ok(text.includes(restriction)); assert.ok(text.includes('No changes.'));
+    assert.ok(text.indexOf(original) < text.indexOf(restriction));
+    assert.ok(text.indexOf(restriction) < text.indexOf(assignment));
+  }
+});
+
 test('coordinator preserves a regular graph, checks join role and propagates bindings', { timeout: 15000 }, async t => {
   const original = 'Check both hosts';
   const plan = JSON.stringify({ ...JSON.parse(steps(['alpha','simple'], ['beta','simple'])), dependencies: [[],[]] });

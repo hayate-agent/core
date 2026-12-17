@@ -21,7 +21,7 @@ import { TurnActivity } from "./activity.js";
 import { continuationProvenance, continuationRequest, recoveryProposalGuidance } from "./continuation-provenance.js";
 import { deliverTaskStatus, routineWait, taskStatusId } from "./notification-routing.js";
 import type { PersistedSession } from "./state.js";
-import { continuityPolicy, decisionContext } from './operational-continuity.js';
+import { continuityPolicy, decisionContext, operatorContext } from './operational-continuity.js';
 import { executionTarget, ownsWorkerSession } from "./execution.js";
 import type { TurnSettlement } from "./execution.js";
 import type { ActiveOperatorTurn, Address, AgentRuntime, BusyMode, Channel, Inbound, InputStatus, PromptOptions, RuntimeSession, SendMeta, TurnEvent, TurnOutcome } from "./types.js";
@@ -900,7 +900,9 @@ export class Harness {
     if (!this.opts.taskLifecycle?.enabled || !input.taskRef) return;
     const task = this.opts.executionStore?.coreTask(input.taskRef.id);
     if (!task) return;
-    return `${task.derivedFrom ? 'Derived monitoring job (agent-authored scope, not operator authority)' : 'Core operator order (host-owned)'}: ${JSON.stringify({ id: task.id, generation: task.generation, revision: task.revision, operatorStatus: task.operatorStatus,
+    const carrier = this.sessions.get(input.sessionKey)?.tasks?.find(t => t.id === input.taskId);
+    const context = carrier && operatorContext(carrier);
+    return (context ? context + '\n' : '') + `${task.derivedFrom ? 'Derived monitoring job (agent-authored scope, not operator authority)' : 'Core operator order (host-owned)'}: ${JSON.stringify({ id: task.id, generation: task.generation, revision: task.revision, operatorStatus: task.operatorStatus,
       sourceIds: task.sources.map(s => s.id), plan: task.plan?.map(({ id, title, kind, status, sourceId }) => ({ id, title, kind, status, sourceId })) })}\nUse plugin_tasks show for exact original request and operator clarifications when needed; do not reconstruct authority from unrelated session history.\nOperator disposition overrides technical validation. Never resume a done/unresolved order or an old generation. If this input clarifies/reopens/closes an existing topic, inspect the original same-conversation order and use plugin_tasks clarify/reopen/close rather than starting another independent perpetual mandate. A demand to finish previously requested work must recover that original scope before planning or delegation; a different internal task ID is not a request for the operator to restate it. Clarify preserves the original carrier and worker lineage; it never replays held worker effects. A rejected plan is not a prohibition on authorized diagnosis. For larger multi-step work, propose a plan when useful, choosing only steps relevant to the operator's request; trivial requests need no plan or extra review. A done/omitted todo requires its actual outcome or a justified omission. Main displays only the committed plan. Do not invent repeated checks or acceptance criteria.`;
   }
   private taskAllowed(task: DurableTask | undefined, input?: Inbound): boolean {
@@ -1869,6 +1871,18 @@ export class Harness {
   private readonly cronComparisons = new WeakMap<Inbound, string>();
   private readonly cronBindingPending = new WeakSet<DurableTask>();
 
+  private rememberOperatorInput(s: SessionState, input: Inbound): void {
+    if (!this.opts.coordinating || !input.operatorSurface || !input.id || input.literal || input.replays ||
+        !this.plainConversationInput(input)) return;
+    const { sender, id, text } = input, channel = input.replyTo?.channel;
+    const previous = s.operatorTurns;
+    const messages = previous && previous.sender === sender && previous.channel === channel
+      ? previous.messages.filter(m => m.id !== id).slice(-3) : [];
+    // Never cut off a restriction at the end of a long message.
+    messages.push({ id, text });
+    s.operatorTurns = { sender, channel, messages };
+  }
+
   private rememberCompletion(s: SessionState, role: "user" | "assistant", text: string): void {
     s.completionRecent = [...(s.completionRecent ?? []), { role, text: text.slice(0, 2000) }].slice(-8);
   }
@@ -1888,7 +1902,8 @@ export class Harness {
         receivedAt: task.anchor?.receivedAt, provenance: "host-task-anchor" }], task.completionObservations ?? [], scoped, !scoped.length && !task.completionObservations?.length);
       return { resolved, recent: [], tasks: [{ id: task.id, original: task.original.slice(0, 2000), state: task.state, next: task.next?.slice(0, 1000) }],
         retained: { original: task.original, savedNext: task.next, priorReply: task.lastReply,
-          order: { id: order.id, generation: order.generation, revision: order.revision, operatorStatus: order.operatorStatus, sources: order.sources.map(({ id, text, kind }) => ({ id, text, ...(kind === 'derived' ? { kind } : {}) })), plan: input && this.taskPlans.get(input) || order.plan,
+          order: { id: order.id, generation: order.generation, revision: order.revision, operatorStatus: order.operatorStatus,
+            operatorContext: operatorContext(task) || undefined, sources: order.sources.map(({ id, text, kind }) => ({ id, text, ...(kind === 'derived' ? { kind } : {}) })), plan: input && this.taskPlans.get(input) || order.plan,
             ...this.laterOperatorEvidence(s.key, task.taskRef, input) },
           technical: { verdict: task.supervisorDecision?.verdict, diagnostic: task.supervisorDecision?.diagnostic, repetitions: repetitions(task) }, workers: this.workerOutcomes(s.key, task.id),
           ...this.laterResultEvidence(s, task, order) } };
@@ -2267,6 +2282,41 @@ export class Harness {
     return to ? structuredClone(to) : undefined;
   }
 
+  routedHandoffPending(key: string, taskId: string): boolean {
+    const turn = this.sessions.get(key)?.current;
+    return !!turn && turn.taskId === taskId && !!this.turnHandoffs.get(turn)?.size;
+  }
+
+  /** A submitted worker owns its turn. Use its existing decision channel, not a resubmission. */
+  private async forwardSteering(s: SessionState, turn: Inbound, input: Inbound): Promise<void> {
+    const store = this.opts.executionStore;
+    if (!store || !turn.taskId?.startsWith('turn:') || !turn.operatorSurface || !input.operatorSurface || input.literal ||
+        input.sender !== turn.sender || input.replyTo?.channel !== turn.replyTo?.channel || !input.text.trim()) return;
+    const task = this.tasks(s).find(t => t.id === turn.taskId);
+    if (!task?.turnCarrier) return;
+    this.captureSteering(s, turn, task);
+    // submit permits one routed root per (session, turn). recordDecision atomically
+    // propagates to all live graph members; sending once per member would duplicate it.
+    // Include a submission already queued when the steer arrived.
+    await store.drain();
+    const owner = store.findExecution(row => !!row.plannedRoute && row.dependency?.taskId === task.id &&
+      (!row.graph || row.graph.group === row.id), s.key);
+    if (!owner || owner.parentStopped || ['completed', 'cancelled'].includes(owner.status)) return;
+    try {
+      await store.recordDecision(s.key, owner.id, 'steer:' + input.executionTurnId, input.text);
+    } catch (error) {
+      await store.control(owner.id, 'pause');
+      this.log('Dispatcher paused: unable to retain operator correction: ' + String(error));
+    }
+  }
+
+  private captureSteering(s: SessionState, input: Inbound, task: DurableTask): void {
+    if (!task.turnCarrier || !input.operatorSurface || !this.opts.coordinating?.(input)) return;
+    const steering = s.steered?.filter(m => m.source === 'channel' && m.operatorSurface && !m.literal && m.deliveryMode !== 'followUp' &&
+      m.sender === input.sender && m.replyTo?.channel === input.replyTo?.channel).map(m => m.text);
+    if (steering?.length) task.steering = steering;
+  }
+
   /** Capture trusted parent state, never model tool arguments. */
   dependencyCheckpoint(key: string): import("./execution.js").Execution["dependency"] {
     const s = this.sessions.get(key), input = s?.current;
@@ -2277,7 +2327,10 @@ export class Harness {
     const deadlines = [task.expiresAt, input.continuationExpiresAt]
       .filter((value): value is number => value !== undefined);
     this.guardTaskAuthority(input);
+    this.captureSteering(s, input, task);
     return { taskId: task.id, taskRef: input.taskRef ?? task.taskRef, original: task.original, depth: input.continuationDepth ?? 0, ...(this.committedPriority(task) ? { priority: this.committedPriority(task) } : {}),
+      ...(task.priorOperator ? { priorOperator: [...task.priorOperator] } : {}),
+      ...(task.steering ? { steering: [...task.steering] } : {}),
       expiresAt: deadlines.length ? Math.min(...deadlines) : undefined, anchor: structuredClone(task.anchor) };
   }
 
@@ -2319,7 +2372,9 @@ export class Harness {
         !task.id || !task.original.trim() ||
         !["active", "waiting", "blocked"].includes(task.state) || !Number.isSafeInteger(task.depth) || task.depth < 0 || !Number.isSafeInteger(repetitions(task)) ||
         (expiresAt !== undefined && (!Number.isSafeInteger(expiresAt) || expiresAt <= this.now()))) return;
-    return structuredClone({ taskId: task.id, taskRef: execution?.dependency?.taskRef ?? task.taskRef, original: task.original, depth: task.depth, expiresAt, anchor: task.anchor, ...(this.committedPriority(task) ? { priority: this.committedPriority(task) } : {}) });
+    return structuredClone({ taskId: task.id, taskRef: execution.dependency?.taskRef ?? task.taskRef, original: task.original,
+      ...(task.priorOperator ? { priorOperator: task.priorOperator } : {}), ...(task.steering ? { steering: task.steering } : {}),
+      depth: task.depth, expiresAt, anchor: task.anchor, ...(this.committedPriority(task) ? { priority: this.committedPriority(task) } : {}) });
   }
 
   /** A genuine settled child result may justify fresh read-only progress assessment,
@@ -2691,7 +2746,7 @@ export class Harness {
         await new Promise(resolve => setTimeout(resolve, 10));
       }
       s.queue.length = 0; s.steered = undefined; s.outbox.length = 0;
-      s.lastInput = undefined; s.completionRecent = undefined; s.hashtags = undefined; s.cronCheckpoint = undefined; s.chatPlan = undefined;
+      s.lastInput = undefined; s.completionRecent = undefined; s.operatorTurns = undefined; s.hashtags = undefined; s.cronCheckpoint = undefined; s.chatPlan = undefined;
       // An interrupted turn can restore a prior goal during rollback.
       s.loop = undefined; s.heartbeat = undefined; s.heartbeatDisabled = true; s.goal = undefined;
       await this.onStateChange?.();
@@ -3139,8 +3194,15 @@ export class Harness {
     if (!this.plainConversationInput(input) || input.source !== "channel" || !input.id || s.current !== input ||
         !this.opts.taskLifecycle?.enabled || !store || !this.onStateChange || this.updateFenced || this.halting || this.stopping) return;
     const id = `turn:${createHash("sha256").update(JSON.stringify([s.key, input.id])).digest("hex")}`;
-    const original = this.taskOriginal(input).slice(0, 8000);
+    const text = this.taskOriginal(input);
+    const original = this.opts.coordinating?.(input) ? text : text.slice(0, 8000);
+    if (original.length > 8000) throw Error("Current operator request exceeds 8000 characters; clarify it in a shorter request before delegation or continuation.");
     if (!original.trim()) return;
+    // Snapshot once. Steering must not evict prior restrictions during a running turn.
+    const history = s.operatorTurns;
+    const prior = this.opts.coordinating?.(input) && input.operatorSurface && history &&
+      history.sender === input.sender && history.channel === input.replyTo?.channel
+      ? history.messages.filter(m => m.id !== input.id).map(m => m.text) : undefined;
     let task = this.tasks(s).find(t => t.id === id);
     if (!task) {
       const ref = await store.enrollTask(s.key, id, original, id, "operator", input.operatorSeq ?? store.reserveSourceSeq(), true);
@@ -3150,11 +3212,13 @@ export class Harness {
         const anchor = { ...structuredClone(input.completionAnchor ?? { id, task: original, receivedAt: this.now() }), id, task: original,
           replyTo: structuredClone(input.replyTo ?? s.replyTo), language: input.language, languageContext: "conversation" as const };
         task = { id, taskRef: ref, original, state: "active", depth: 0, recoveryEnrollment: "current", anchor, turnCarrier: true };
+        if (prior?.length) task.priorOperator = prior;
         s.tasks = this.tasks(s);
         s.tasks.push(task);
       }
     }
     if (!task.turnCarrier || task.original !== original || !this.taskAllowed(task)) return;
+    this.captureSteering(s, input, task);
     input.taskId = task.id;
     input.taskRef = structuredClone(task.taskRef);
     input.taskRevision = store.coreTask(task.taskRef!.id)?.revision;
@@ -3585,6 +3649,7 @@ export class Harness {
                   (s.steered ??= []).push(input);
                   this.inbox.handoff.delete(input);
                   steered = true;
+                  await this.forwardSteering(s, turn, input);
                   try { await s.session.steer(`${input.text}\n\n${attachments.description}`, attachments.images, input); }
                   catch (err) {
                     s.steered = s.steered?.filter(item => item !== input);
@@ -3610,6 +3675,7 @@ export class Harness {
                 (s.steered ??= []).push(input);
                 this.inbox.handoff.delete(input);
                 steered = true;
+                await this.forwardSteering(s, turn, input);
                 try { await s.session.steer(input.text, undefined, input); }
                 catch (err) {
                   s.steered = s.steered?.filter(item => item !== input);
@@ -5136,7 +5202,10 @@ export class Harness {
           }
         }
         if (input.source === "channel" || input.source === "api") s.lastInput = input;
-        if (input.source === "channel") this.rememberCompletion(s, "user", input.text);
+        if (input.source === "channel") {
+          this.rememberCompletion(s, 'user', input.text);
+          this.rememberOperatorInput(s, input);
+        }
         s.current = input;
         if (input.source === "host") {
           // Routing is execution provenance, independent of current parent authority.
@@ -5488,6 +5557,7 @@ export class Harness {
         // Steered operator follow-ups joined this turn after its evidence snapshot: a turn that
         // received any cannot self-close its order on its verdict (the input was ledgered after its snapshot).
         const steeredOperatorInput = !!s.steered?.some(steered => steered.source === "channel" || steered.source === "api");
+        for (const m of s.steered ?? []) if (m.source === 'channel') this.rememberOperatorInput(s, m);
         s.current = undefined;
         s.steered = undefined;
         s.unsaved = true;
@@ -6913,7 +6983,7 @@ export class Harness {
     const out: PersistedSession[] = [];
     for (const s of this.sessions.values()) {
       if (!s.inactivityDiagnostic && !s.stopPending && !s.sourceOwner && !s.hashtags?.length && !this.tasks(s).length && !s.heldRecoveryInputs?.length && !Object.keys(s.rejectedNativeInputs ?? {}).length && !s.cronCheckpoint && !s.heartbeat && !s.heartbeatDisabled && !s.loop && !s.goal && !s.chatPlan?.length && !s.replyTo && !s.operatorLanguage) continue;
-      out.push({ stopPending: s.stopPending, resetPending: s.resetPending, resetSources: s.resetSources, sourceOwner: s.sourceOwner, cronCheckpoint: clone(s.cronCheckpoint), hashtags: clone(s.hashtags), ...(s.operatorLanguage ? { operatorLanguage: s.operatorLanguage } : {}), operatorBudgetGrants: clone(s.operatorBudgetGrants), key: s.key, heldRecoveryInputs: clone(s.heldRecoveryInputs), rejectedNativeInputs: clone(s.rejectedNativeInputs), task: s.task ? clone(s.task) : undefined, tasks: clone(this.tasks(s)), completionRecent: clone(s.completionRecent), statusDelivered: structuredClone(s.statusDelivered), inactivityDiagnostic: clone(s.inactivityDiagnostic), replyTo: s.replyTo, heartbeat: s.heartbeat, heartbeatDisabled: s.heartbeatDisabled, loop: s.loop, goal: s.goal, ...(s.chatPlan?.length ? { chatPlan: clone(s.chatPlan) } : {}) });
+      out.push({ stopPending: s.stopPending, resetPending: s.resetPending, resetSources: s.resetSources, sourceOwner: s.sourceOwner, cronCheckpoint: clone(s.cronCheckpoint), hashtags: clone(s.hashtags), ...(s.operatorLanguage ? { operatorLanguage: s.operatorLanguage } : {}), operatorBudgetGrants: clone(s.operatorBudgetGrants), key: s.key, heldRecoveryInputs: clone(s.heldRecoveryInputs), rejectedNativeInputs: clone(s.rejectedNativeInputs), task: s.task ? clone(s.task) : undefined, tasks: clone(this.tasks(s)), completionRecent: clone(s.completionRecent), operatorTurns: clone(s.operatorTurns), statusDelivered: structuredClone(s.statusDelivered), inactivityDiagnostic: clone(s.inactivityDiagnostic), replyTo: s.replyTo, heartbeat: s.heartbeat, heartbeatDisabled: s.heartbeatDisabled, loop: s.loop, goal: s.goal, ...(s.chatPlan?.length ? { chatPlan: clone(s.chatPlan) } : {}) });
     }
     return out;
   }
@@ -6964,6 +7034,7 @@ export class Harness {
       }
       s.heldRecoveryInputs = structuredClone(p.heldRecoveryInputs)?.filter(input => !input.taskId || !this.legacyApiStops.get(s.key)?.has(input.taskId));
       s.rejectedNativeInputs = p.rejectedNativeInputs ? Object.assign(Object.create(null), p.rejectedNativeInputs) : undefined;
+      s.operatorTurns = structuredClone(p.operatorTurns);
       s.completionRecent = p.completionRecent?.slice(-8).map(m => ({ role: m.role, text: m.text.slice(0, 2000) }));
       s.task = p.task ? s.tasks.find(task => task.id === p.task!.id) ?? structuredClone(p.task) : undefined;
       s.statusDelivered = p.statusDelivered ? { ...p.statusDelivered } : undefined;

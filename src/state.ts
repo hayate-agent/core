@@ -12,6 +12,7 @@ import type { Address, BusyMode, Inbound } from "./types.js";
 
 export interface PersistedSession {
   key: string;
+  operatorTurns?: import('./harness-state.js').SessionState['operatorTurns'];
   hashtags?: import("./hashtags.js").HashtagReference[];
   operatorLanguage?: string;
   operatorBudgetGrants?: import("./natural-budget-reset.js").OperatorBudgetGrant[];

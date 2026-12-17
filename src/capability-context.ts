@@ -30,7 +30,7 @@ export function capabilityContext(input: {
       dispatcher: { ...dispatch, sessionAllowed: false }, subagent: { ...subagent, sessionAllowed: false },
       review: tool("plugin_review"), messaging: { tool: tool("plugin_message") } })}`].filter(Boolean).join("\n\n");
   const executionGuidance = input.coordinator
-    ? 'This Main model coordinates only. Answer conversational questions without tools. For new work, submit the unchanged mandate once via plugin_dispatch. For a returned dispatch report or question, reconcile only with its existing owner, never resubmit. No local work tools; if blocked report the precise gap. Do not retry under a new ID.'
+    ? 'Coordinate, do not perform local work. For delegation send plugin_dispatch a self-contained task: resolve references from this conversation, include constraints, prior results and remaining work. The host retains the operator message separately. Clarify an ambiguous target before submitting. Use decide on the same execution for corrections; never resubmit accepted work.'
     : "Main may use its tools directly; delegation is optional. Answer short questions and bounded lookups directly; delegate substantial or parallel work when useful. Tools and host facts grant no additional authority.";
   const dispatchAllowed = input.dispatcherEnabled && input.dispatcherReady && dispatch.exposed;
   const messagingGuidance = tool("plugin_message").exposed
@@ -43,11 +43,11 @@ export function capabilityContext(input: {
     dispatcher: { configured: input.dispatcherEnabled, ready: input.dispatcherReady, ...dispatch,
       sessionAllowed: dispatchAllowed,
       ...(input.dispatcherWorkers ? { workers: input.dispatcherWorkers } : {}) },
-    subagent: { ...subagent, sessionAllowed: !child && subagent.exposed },
+    subagent: { ...subagent, sessionAllowed: !input.coordinator && !child && subagent.exposed },
     recovery: tool("plugin_dispatch_recovery"),
     review: tool("plugin_review"),
     messaging: { tool: tool("plugin_message"), gateways: input.messagingGateways ?? [] },
-    delegationPolicy: "optional",
-    preferredDelegationRoute: dispatchAllowed ? "dispatcher-worker" : subagent.exposed ? "dedicated-subagent" : "unavailable",
+    delegationPolicy: input.coordinator ? "coordinate-only" : "optional",
+    preferredDelegationRoute: dispatchAllowed ? "dispatcher-worker" : !input.coordinator && subagent.exposed ? "dedicated-subagent" : "unavailable",
   })}`].filter(Boolean).join("\n\n");
 }

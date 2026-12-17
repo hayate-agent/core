@@ -60,6 +60,16 @@ test("195798 character evidence class: full mandate, final JSON, byte ceilings a
   assert.equal(renderCompletionPrompt(completionPrompt, input, "reply".repeat(40000), auth, () => 1000), captured);
 });
 
+test('routed operator context stays in required order evidence under prompt pressure', () => {
+  const input = msg('Again');
+  const operatorContext = 'x'.repeat(9000) + ' Do not publish.';
+  input.completionContext = { recent: [], tasks: [], retained: { original: input.text,
+    order: { id: 'turn', generation: 1, revision: 1, operatorStatus: 'open', operatorContext } } };
+  const render = (bytes: number) => renderCompletionPrompt(completionPrompt, input, '界'.repeat(20000), { task: input.text }, () => 1000, bytes);
+  assert.ok(render(36000)?.includes(operatorContext));
+  assert.equal(render(8000), undefined);
+});
+
 test("current settled report suffix survives oversized redundant retained history", () => {
   const input = msg('Read-only design');
   input.completionContext = { recent: [], tasks: [], retained: { original: 'Read-only design',
