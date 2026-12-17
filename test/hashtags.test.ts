@@ -8,7 +8,27 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { parseHashtags, hashtagReferences } from "../src/hashtags.js";
 
+import { Harness } from '../src/harness.js';
+import { FakeRuntime, MemoryChannel, msg } from './fakes.js';
+
 const exec = promisify(execFile);
+
+test('untagged chat exports history only for completion; tagged chat still indexes the new message', async t => {
+  const runtime = new FakeRuntime(() => 'done');
+  const host = new Harness({runtime});
+  t.after(() => host.stop(0));
+  host.addChannel(new MemoryChannel());
+  const session = await host.sessionFor('mem:room1');
+  let exports = 0;
+  session.archiveEntries = () => {
+    exports++;
+    return runtime.sessions.get('mem:room1')!.prompts.map((text, i) => ({id:String(i),role:'user',text}));
+  };
+  await host.submit(msg('plain question')); await host.drained();
+  assert.equal(exports, 1);
+  await host.submit(msg('#tag original')); await host.drained();
+  assert.deepEqual(host.state('mem:room1').hashtags?.map(r => [r.tag, r.messageId]), [['tag','1']]);
+});
 
 test("minimal hashtag parsing excludes quoted/code/linked/untrusted material", () => {
   assert.deepEqual(parseHashtags(`#One #two-3 #ONE\n> #quote\n    #indent\n\t#tab\n\`#inline\` "#quoted" '#single' [#link](https://x/#x)\n\`\`\`ts\n#code\n\`\`\`\n~~~\n#code\n~~~\n<untrusted>\n#injection\n</untrusted>\n#real, C#lang https://x/#fragment ##heading #bad--slug`), ["one", "real", "two-3"]);

@@ -159,6 +159,23 @@ test("partition directory symlinks are rejected on load and publication", async 
   assert.equal(await readFile(file, "utf8"), index);
 });
 
+test("an index cannot publish while staged rows are pending or after staging fails", async t => {
+  const file = await fixture(t), disk = new StateStore(file);
+  await disk.save(snapshot());
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const stage = disk["stageRows"].bind(disk);
+  t.mock.method(disk, "stageRows", async (rows: Map<string, string>) => {
+    await stage(rows); entered.resolve(); await release.promise; throw Error("staging failure");
+  }, { times: 1 });
+  const failure = assert.rejects(disk.save(snapshot("after")), /staging failure/);
+  await entered.promise;
+  assert.deepEqual(await new StateStore(file).load(), snapshot());
+  release.resolve(); await failure;
+  assert.deepEqual(await new StateStore(file).load(), snapshot());
+  await disk.save(snapshot("after"));
+  assert.deepEqual(await new StateStore(file).load(), snapshot("after"));
+});
+
 test("existing immutable candidates are checked, never overwritten, before index publication", async t => {
   const file = await fixture(t), disk = new StateStore(file); await disk.save(snapshot());
   const index = await readFile(file, "utf8"), changed = snapshot("after");

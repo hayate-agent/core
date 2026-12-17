@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,6 +35,32 @@ test('host Git evidence ignores arguments, untracked files and metadata, detects
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
+test('parallel tree reads preserve the legacy digest across batches, deletions and binary data', async t => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'tree-digest-'));
+  t.after(() => rm(cwd, {recursive:true,force:true}));
+  execFileSync('git',['init','-q'],{cwd});
+  const hash = createHash('sha256');
+  for (const name of ['a','b','c','d','e','f','g','h','i','j','k','l','m']) {
+    const bytes = Buffer.from([255,0,name.charCodeAt(0)]);
+    await writeFile(path.join(cwd,name),bytes);
+    hash.update(JSON.stringify(name));
+    if (name === 'd') hash.update('deleted');
+    else hash.update(String(bytes.length)).update(bytes);
+  }
+  execFileSync('git',['add','.'],{cwd});
+  await rm(path.join(cwd,'d'));
+  assert.equal(await workingTreeEvidence(cwd),hash.digest('hex'));
+});
+
+test('no second tree scan when the first cannot supply progress evidence', async t => {
+  let calls = 0;
+  const h = new Harness({runtime:new FakeRuntime(() => 'done'),progressEvidence:async () => { calls++; return undefined; }});
+  t.after(() => h.stop(0));
+  h.addChannel(new MemoryChannel());
+  await h.submit(msg('Question')); await h.drained();
+  assert.equal(calls,1);
+});
+
 test('serialized task beyond depth20 resumes once under original scope and retains evidence history', async () => {
   const task: DurableTask = { id: 't', original: 'original scope', state: 'active', depth: 35, next: 'check effect', expiresAt: 100000,
     repetition: { version: 1, repetitions: 0, attempts: 35, evidence: ['old'] },
@@ -55,12 +82,12 @@ test('serialized task beyond depth20 resumes once under original scope and retai
 });
 
 test('overlapping host turns cannot credit another task tree change', async () => {
-  let h: Harness; let tree = 0;
+  let h: Harness; let tree = 0, scans = 0;
   let entered!: () => void; const first = new Promise<void>(resolve => entered = resolve);
   let release!: () => void; const gate = new Promise<void>(resolve => release = resolve);
   const runtime = new FakeRuntime((_text, key) => { tree++; h.planContinuation(key, { state: 'completed' }); return 'done'; });
   h = new Harness({ runtime, now: () => 1000, progressEvidence: async () => {
-    if (tree === 0) { entered(); await gate; } return `tree${tree}`;
+    scans++; if (tree === 0) { entered(); await gate; } return `tree${tree}`;
   } });
   h.addChannel(new MemoryChannel()); h.onStateChange = async () => {};
   h.enqueue(msg('scope A', '@owner:x', 'mem:a'));
@@ -68,6 +95,7 @@ test('overlapping host turns cannot credit another task tree change', async () =
   h.enqueue(msg('scope B', '@owner:x', 'mem:b'));
   await new Promise(resolve => setImmediate(resolve)); release();
   await h.drained();
+  assert.equal(scans,1,'no redundant reads once turns overlap');
   for (const session of h.snapshotSessions()) {
     assert.equal(session.tasks![0]!.repetition?.repetitions, 1);
   }

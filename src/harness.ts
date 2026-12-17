@@ -2364,7 +2364,7 @@ export class Harness {
 
   private hostExecution(input: Inbound): import("./execution.js").Execution | undefined {
     return input.hostEvent?.nativeSubagent ? this.opts.nativeSubagentExecution?.(input)
-      : this.opts.executionStore?.list(input.sessionKey).find(e => e.id === input.hostEvent?.executionId);
+      : this.opts.executionStore?.findExecution(e => e.id === input.hostEvent?.executionId, input.sessionKey);
   }
 
   /** Resolve scope from the live parent, not a child's historical checkpoint.
@@ -5350,19 +5350,27 @@ export class Harness {
           this.syncCommittedDoneContract(acceptanceTask);
           input.doneContract = structuredClone(acceptanceTask.doneContract);
         }
+        // A fresh plain chat has no order, assignment or worker claim to acquire.
+        // Its new pre-effect row is inert until BOTH stores are durable. A crash
+        // with only that row leaves an unreferenced marker (startup reclaims it);
+        // with only the inbox, normal unrecorded-turn recovery still applies.
+        const parallelStart = conversationOnly && !input.executionTurnId && !input.taskId &&
+          !input.assignment && !input.completionAnchor?.hashtagSelection && !!this.opts.executionStore &&
+          !/^(dispatch|subagent):/.test(s.key) && !this.restoredTaskInputs.has(input);
         if (this.opts.executionStore) input.executionTurnId ??= randomUUID();
         if (replayable(input)) {
           // Durable before the turn runs, so a crash during it is charged to this input.
           input.started = true;
           input.memoryRecordedAt ??= Date.now();
           if (input.replyTo && this.channels.get(input.replyTo.channel)?.editableProgress && (this.channels.get(input.replyTo.channel)?.progressEnabled?.() ?? (gatewaySettings(this.opts.gateways, input.replyTo.channel).progress !== "off"))) input.progressId ??= input.waitRecheck ? taskStatusId(`wait:${s.key}:${input.taskId}`) : randomUUID();
-          let saved = true;
-          await Promise.resolve(this.onStateChange?.()).catch((err) => {
-            saved = false;
-            this.log(`state save failed, turn held: ${err instanceof Error ? err.message : err}`);
-          });
+          const [checkpoint, admission] = await Promise.allSettled([
+            (async () => this.onStateChange?.())(),
+            parallelStart ? this.opts.executionStore!.beginTurn(input.executionTurnId!, s.key) : undefined,
+          ]);
           // Not durable: do not run it (a crash would go uncounted); the tick retries.
-          if (!saved || this.halting) {
+          if (checkpoint.status === "rejected" || admission.status === "rejected" || this.halting) {
+            if (checkpoint.status === "rejected") this.log(`state save failed, turn held: ${checkpoint.reason}`);
+            if (admission.status === "rejected") this.log(`turn admission failed, turn held: ${admission.reason}`);
             input.started = undefined;
             s.current = undefined;
             s.queue.unshift(input);
@@ -5373,7 +5381,7 @@ export class Harness {
         // the current parent task (which may have changed since dispatch).
         const execution = input.source === "host"
           ? this.hostExecution(input)
-          : this.opts.executionStore?.list().find(task => ownsWorkerSession(task, s.key));
+          : s.key.startsWith('dispatch:') ? this.opts.executionStore?.findExecution(task => ownsWorkerSession(task, s.key)) : undefined;
         input.outputTags = (input.source === "host" || s.key.startsWith("dispatch:"))
           ? structuredClone(execution?.dependency?.anchor?.outputTags)
           : input.source === "api" ? undefined : structuredClone(input.completionAnchor?.outputTags ?? input.outputTags);
@@ -5422,7 +5430,7 @@ export class Harness {
               s.cancelling = input;
               for (const task of this.tasks(s)) if (task.id === input.taskId) task.state = "stopped";
             }
-            if (ledger && input.executionTurnId) await ledger.beginTurn(input.executionTurnId, s.key,
+            if (!parallelStart && ledger && input.executionTurnId) await ledger.beginTurn(input.executionTurnId, s.key,
               input.source === "cron" && s.key.startsWith("cron:") && input.taskId && input.taskRef &&
               input.continuationDepth === undefined && !input.waitCheck && !input.waitRecheck
                 ? { taskId: input.taskId, ref: input.taskRef } : undefined,
@@ -5443,13 +5451,26 @@ export class Harness {
               s.cancelling = input;
               for (const task of this.tasks(s)) if (task.id === input.taskId) task.state = "stopped";
             }
-            evidenceBefore = input.waitCheck ? undefined : await this.opts.progressEvidence?.(input).catch(() => undefined);
-            await this.runMonitoredMainTurn(s, input, selectedHistory);
+            // Concurrent turns cannot claim a shared working-tree change. An
+            // unpaired scan can never earn credit; don't read the tree for it.
+            const exclusive = () => evidenceExclusive && this.evidenceEpoch === evidenceEpoch;
+            const baseline = !input.waitCheck && exclusive() ? this.opts.progressEvidence?.(input).catch(() => undefined) : undefined;
+            // A plain chat has no task yet. Overlap the read-only snapshot with
+            // setup/inference, not tool execution. Existing tasks, recovery and
+            // runtimes without a durable dispatch hook keep the earlier fence.
+            if (parallelStart && baseline) {
+              try { await this.runMonitoredMainTurn(s, input, selectedHistory, baseline); }
+              finally { evidenceBefore = await baseline; }
+            } else {
+              evidenceBefore = await baseline;
+              await this.runMonitoredMainTurn(s, input, selectedHistory);
+            }
             const task = this.tasks(s).find(t => t.id === (input.continuation?.taskId ?? input.taskId));
-            const evidenceAfter = await this.opts.progressEvidence?.(input).catch(() => undefined);
+            const evidenceAfter = task && evidenceBefore && exclusive()
+              ? await this.opts.progressEvidence?.(input).catch(() => undefined) : undefined;
             if (task && (!input.waitCheck || input.waitCheck.productive) && task.state !== "stopped" && s.cancelling !== input &&
                 !(input.source === 'host' && (task.explicitBlocked || (task.refusal?.count ?? 0) >= 2)))
-              accountRepetition(task, evidenceExclusive && this.evidenceEpoch === evidenceEpoch ? evidenceBefore : undefined, evidenceAfter,
+              accountRepetition(task, exclusive() ? evidenceBefore : undefined, evidenceAfter,
                 this.assessedProgress.get(input), this.completedDependency(input), !!input.waitCheck?.productive);
             if (task && repetitions(task) === 0) { task.repetitionReviews = undefined; task.repetitionReviewFilter = undefined; } // verified advancement starts a new episode
             if (task?.termination === "productive_budget_exhausted" && this.completedDependency(input) && repetitions(task) < 20) {
@@ -5850,7 +5871,7 @@ export class Harness {
   private readonly mainTurnToolResult = new WeakMap<Inbound, NonNullable<PromptOptions["afterToolExecution"]>>();
 
   /** Diagnose silence; only escalate when no unresolved tool owns an effect. */
-  private async runMonitoredMainTurn(s: SessionState, input: Inbound, selectedHistory: string): Promise<void> {
+  private async runMonitoredMainTurn(s: SessionState, input: Inbound, selectedHistory: string, baseline?: Promise<string | undefined>): Promise<void> {
     if (s.key.startsWith("dispatch:")) return this.runTurn(s, input, selectedHistory);
     const turnId = input.executionTurnId ?? input.id ?? randomUUID();
     const delay = this.opts.mainTurnInactivityMs ?? 10 * 60_000;
@@ -5923,13 +5944,17 @@ export class Harness {
     if (ledger && durableId) this.mainTurnToolDispatch.set(input, async ({ callId, name, input, parentToolCallId }) => {
       await evidenceWrites;
       await ledger.recordTurnToolDispatch(durableId, s.key, callId, name, input, parentToolCallId);
+      if (baseline) {
+        await baseline;
+        if (s.cancelling || this.halting) throw Error("Turn cancelled before tool dispatch");
+      }
     });
     if (ledger && durableId) this.mainTurnToolResult.set(input, async ({ callId, name, result, isError }) => {
       await evidenceWrites;
       await ledger.recordTurnToolResult(durableId, s.key, callId, name, result, isError);
     });
     progress();
-    try { await this.runTurn(s, input, selectedHistory); }
+    try { await this.runTurn(s, input, selectedHistory, baseline); }
     catch (error) {
       // A rejected run is evidence, not proof that the pump has settled or
       // that any tool effect is safe to replay. Preserve the existing fences.
@@ -5956,7 +5981,7 @@ export class Harness {
     }
   }
 
-  private async runTurn(s: SessionState, input: Inbound, selectedHistory = ""): Promise<void> {
+  private async runTurn(s: SessionState, input: Inbound, selectedHistory = "", baseline?: Promise<string | undefined>): Promise<void> {
     this.completionDiagnostics.delete(input);
     this.completionFailureDetails.delete(input);
     this.supervisorDecisions.delete(input);
@@ -6266,9 +6291,15 @@ export class Harness {
         reply = ""; // stopped while the session was opening: never started
       } else {
         const operatorLifetime = new AbortController();
-        let previousMessageIds = new Set<string>();
-        try { previousMessageIds = new Set(session.archiveEntries?.().map(entry => entry.id)); }
-        catch { /* Missing evidence is reported by completionEvidence, not a failed worker turn. */ }
+        // Index only tagged conversation turns. Exporting a Pi branch serializes
+        // historical tool calls and results, even when no tag could reference it.
+        const tags = input.source === 'channel' && !input.continuationDepth && session.archiveEntries
+          ? input.completionAnchor?.outputTags ?? parseHashtags(input.text) : undefined;
+        let previousMessageIds: Set<string> | undefined;
+        if (tags?.length && session.archiveEntries) {
+          try { previousMessageIds = new Set(session.archiveEntries().map(entry => entry.id)); }
+          catch { /* Without a baseline we cannot distinguish historical user messages. */ }
+        }
         try {
           // Restored inboxes bypass fresh ingress, so recheck source and ownership here too.
           validateAttachmentAdmission(this.opts.attachmentRoot, input);
@@ -6307,6 +6338,13 @@ export class Harness {
               retained.recoverySession = bound;
               await this.onStateChange();
             }
+          }
+          // Routing can submit work outside the SDK tool barrier. Finish the
+          // snapshot before deciding eligibility when such a route is possible.
+          if (baseline && (!session.dispatchFenced || !promptOptions.beforeToolDispatch ||
+              (this.parallelWorkHint(input) ? this.opts.routeInspection : this.opts.routeWork))) {
+            await baseline;
+            if (s.cancelling === input || abort.signal.aborted) throw Error("Turn cancelled before prompt");
           }
           // Synchronously adjacent to the prompt (no await in between): operator input accepted
           // or ledgered during any preparation await still stops a stale continuation.
@@ -6369,11 +6407,11 @@ export class Harness {
             } catch { this.log("Automatic compaction handover incomplete; original context and task state retained"); }
           }
           s.prompted = input;
-          if (input.source === "channel" && !(input.continuationDepth ?? 0) && session.archiveEntries) {
+          if (previousMessageIds && session.archiveEntries) {
             const { hashtagReferences } = await import("./hashtags.js");
             let entries: import("./session-archive.js").ArchiveEntry[] = [];
             try { entries = session.archiveEntries(); } catch { /* completionEvidence records failed export. */ }
-            const refs = hashtagReferences(session.status().sessionId, input.text, entries, new Date(this.now()).toISOString(), previousMessageIds, input.completionAnchor?.outputTags);
+            const refs = hashtagReferences(session.status().sessionId, input.text, entries, new Date(this.now()).toISOString(), previousMessageIds, tags);
             const index = s.hashtags ??= [];
             for (const ref of refs) if (!index.some(old => old.tag === ref.tag && old.sessionId === ref.sessionId && old.messageId === ref.messageId)) index.push(ref);
           }

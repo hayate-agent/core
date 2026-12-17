@@ -182,6 +182,44 @@ export class PartitionedJson {
     }
   }
 
+  private async stageRows(payloads: Map<string, string>): Promise<void> {
+    // Re-verify every already published payload of this generation, concurrently: a
+    // deleted or replaced row is repaired or refused before the index names it again.
+    const identities = new Map<string, string | undefined>();
+    const hashes = [...payloads.keys()].filter(hash => this.known.has(hash));
+    for (let i = 0; i < hashes.length; i += 64) {
+      const batch = hashes.slice(i, i + 64);
+      const results = await Promise.all(batch.map(hash => this.identity(hash).then(id => id, (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return undefined; throw error;
+      })));
+      batch.forEach((hash, index) => identities.set(hash, results[index]));
+    }
+    for (const [hash, raw] of payloads) {
+      if (this.known.has(hash) && this.durable.get(hash) !== undefined && identities.get(hash) === this.durable.get(hash)) continue;
+      if (this.known.has(hash)) {
+        try {
+          const identity = await this.identity(hash);
+          if (this.durable.get(hash) !== identity) {
+            if (await this.readPrivate(this.blob(hash), true) !== raw) throw Error("Existing partition checksum mismatch");
+            await syncDirStrict(`${this.file}.parts`);
+            this.durable.set(hash, await this.identity(hash));
+          }
+          continue;
+        } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+      }
+      if (this.write !== writeFileDurable) { await this.write(this.blob(hash), raw); continue; }
+      try { await writeFileDurableExclusive(this.blob(hash), raw, undefined, syncDirStrict); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        // Re-establish durability after a possible prior link/fsync failure.
+        if (await this.readPrivate(this.blob(hash), true) !== raw) throw Error("Existing partition checksum mismatch");
+        await syncDirStrict(`${this.file}.parts`);
+      }
+      this.durable.set(hash, await this.identity(hash));
+    }
+    await this.preserveLegacy();
+  }
+
   async save(document: Record<string, unknown>, publishUnchanged = false): Promise<void> {
     this.assertWritable();
     // Build synchronously before any await: capture live state once, not mutable
@@ -235,43 +273,23 @@ export class PartitionedJson {
       await mkdirDurable(`${this.file}.parts`);
       await this.validateDirectory();
     }
-    // Re-verify every already published payload of this generation, concurrently: a
-    // deleted or replaced row is repaired or refused before the index names it again.
-    const identities = new Map<string, Promise<string | undefined>>();
-    const hashes = [...payloads.keys()].filter(hash => this.known.has(hash));
-    for (let i = 0; i < hashes.length; i += 64) {
-      const batch = hashes.slice(i, i + 64);
-      const results = await Promise.all(batch.map(hash => this.identity(hash).then(id => id, (error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return undefined; throw error;
-      })));
-      batch.forEach((hash, index) => identities.set(hash, Promise.resolve(results[index])));
-    }
-    for (const [hash, raw] of payloads) {
-      if (this.known.has(hash) && this.durable.get(hash) !== undefined && await identities.get(hash) === this.durable.get(hash)) continue;
-      if (this.known.has(hash)) {
-        try {
-          const identity = await this.identity(hash);
-          if (this.durable.get(hash) !== identity) {
-            if (await this.readPrivate(this.blob(hash), true) !== raw) throw Error("Existing partition checksum mismatch");
-            await syncDirStrict(`${this.file}.parts`);
-            this.durable.set(hash, await this.identity(hash));
-          }
-          continue;
-        } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-      }
-      if (this.write !== writeFileDurable) { await this.write(this.blob(hash), raw); continue; }
-      try { await writeFileDurableExclusive(this.blob(hash), raw, undefined, syncDirStrict); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        // Re-establish durability after a possible prior link/fsync failure.
-        if (await this.readPrivate(this.blob(hash), true) !== raw) throw Error("Existing partition checksum mismatch");
-        await syncDirStrict(`${this.file}.parts`);
-      }
-      this.durable.set(hash, await this.identity(hash));
-    }
-    await this.preserveLegacy();
+    // Only the built-in atomic writer guarantees the pre-rename hook.
+    // Prepare the index in parallel; the old index stays authoritative until
+    // all referenced rows and the legacy backup have crossed their barriers.
     let published = false;
-    try { await this.write(this.file, index, 0o600, undefined, syncDirStrict, () => { published = true; }); }
+    try {
+      const markPublished = () => { published = true; };
+      if (this.write === writeFileDurable) {
+        const staging = this.stageRows(payloads);
+        const publication = this.write(this.file, index, 0o600, () => staging, syncDirStrict, markPublished);
+        const [rows, manifest] = await Promise.allSettled([staging, publication]);
+        if (rows.status === "rejected") throw rows.reason;
+        if (manifest.status === "rejected") throw manifest.reason;
+      } else {
+        await this.stageRows(payloads);
+        await this.write(this.file, index, 0o600, undefined, syncDirStrict, markPublished);
+      }
+    }
     catch (error) {
       // rename may have committed even if directory fsync subsequently failed.
       // Never let a stale in-memory generation overwrite that uncertain commit.

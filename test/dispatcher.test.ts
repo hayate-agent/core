@@ -6,6 +6,27 @@ import { test } from "node:test";
 import { Dispatcher } from "../src/dispatcher.js";
 import { ExecutionStore } from "../src/execution.js";
 
+test('scheduler ticks and counts never copy unrelated history; candidates are isolated', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'scheduler-candidates-'));
+  const store = new ExecutionStore(path.join(home, 'ledger.json'));
+  await store.load();
+  const dispatcher = new Dispatcher(store, {name:'direct',version:1,replaySafe:false,
+    execute: async task => task.input}, 1, async () => {}, error => assert.fail(String(error)));
+  t.after(async () => { await dispatcher.stop(); await rm(home,{recursive:true,force:true}); });
+  await dispatcher.start({schedule:false});
+  const row = await store.submit('parent','one','original','direct');
+  const snapshot = store.schedulingCandidates();
+  snapshot[0]!.input = 'mutated';
+  store.list = () => assert.fail('copied full history');
+  assert.equal(dispatcher.workers.queued,1);
+  await dispatcher.kick();
+  await dispatcher.waitForExecution(row.id);
+  assert.equal(store.findExecution(e => e.id === row.id)?.result, 'original');
+  assert.deepEqual(store.schedulingCandidates(), []);
+  await dispatcher.kick();
+  assert.equal(dispatcher.workers.queued,0);
+});
+
 function gate() {
   let resolve!: () => void;
   const promise = new Promise<void>(done => { resolve = done; });

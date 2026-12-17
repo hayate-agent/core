@@ -156,13 +156,22 @@ export async function readRegular(file: string, privateFile = false, durable = f
     return raw;
   } finally { await handle.close(); }
 }
-async function directory(dir: string): Promise<void> {
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  const stat = await lstat(dir);
-  if (!stat.isDirectory() || stat.isSymbolicLink() || typeof process.getuid === "function" && stat.uid !== process.getuid())
+// Only the first use of a directory by this writer needs to establish the
+// durability of its parent entry. Never infer that from mkdir returning EEXIST:
+// a previous sync may have failed. Recheck type, owner and identity on reuse.
+async function directory(dir: string, synced: Map<string, string>): Promise<void> {
+  const stat = await lstat(dir, { bigint: true }).catch(async error => {
+    if (error.code !== 'ENOENT') throw error;
+    synced.delete(dir);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    return lstat(dir, { bigint: true });
+  });
+  if (!stat.isDirectory() || stat.isSymbolicLink() || typeof process.getuid === "function" && stat.uid !== BigInt(process.getuid()))
     throw Error("Unsafe session state directory");
-  // A durable child file alone does not persist its newly created parent entry.
+  const identity = [stat.dev, stat.ino, stat.birthtimeNs].join(':');
+  if (stat.birthtimeNs > 0n && synced.get(dir) === identity) return;
   await syncDir(path.dirname(dir));
+  synced.set(dir, identity);
 }
 async function parallel<T>(items: T[], work: (item: T) => Promise<void>): Promise<void> {
   let next = 0;
@@ -179,14 +188,15 @@ async function parallel<T>(items: T[], work: (item: T) => Promise<void>): Promis
  * A crash before publication leaves the previous complete checkpoint authoritative. */
 export class SessionStateStorage {
   private known = new Set<string>();
+  private readonly synced = new Map<string, string>();
   constructor(readonly directory: string) {}
   has(relative: string): boolean { return this.known.has(relative); }
   async stage(prepared: PreparedState): Promise<void> {
-    await directory(this.directory);
+    await directory(this.directory, this.synced);
     await parallel([...prepared.shards], async ([relative, raw]) => {
       if (this.known.has(relative)) return;
       const file = path.join(this.directory, relative);
-      await directory(path.dirname(file));
+      await directory(path.dirname(file), this.synced);
       try { await writeFileDurableExclusive(file, raw); }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST" || await readRegular(file, true, true) !== raw) throw error;
@@ -248,8 +258,11 @@ export class SessionStateStorage {
    * the current manifest, uncommitted transactions, legacy backup or transcripts. */
   async retire(current: StateManifest): Promise<void> {
     const keep = new Set(current.refs.map(ref => `${ref.scope}/${ref.revision}.json`));
-    await parallel([...this.known], async relative => {
-      if (keep.has(relative)) return;
+    const obsolete = [...this.known].filter(relative => !keep.has(relative));
+    const scopes = new Set(current.refs.map(ref => ref.scope));
+    await parallel(obsolete, async relative => {
+      const scope = path.dirname(relative);
+      if (!scopes.has(scope)) this.synced.delete(path.join(this.directory, scope));
       // An unlink failure can itself have an uncertain outcome. A later
       // return to this revision must re-establish existence and durability.
       this.known.delete(relative);

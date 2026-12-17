@@ -27,11 +27,27 @@ keep it small:
 
 ## Turn evidence writes
 
-Tool dispatch/result/event records and turn phase markers touch exactly one turn row. They copy
+Turn admission, tool dispatch/result/event records and phase markers touch one turn row. They copy
 only that row (the rest of the committed ledger is shared, never mutated in place) and
 consecutive ones, typically from several sessions running tools at the same time, are committed
 together in one storage write. A failing record rejects alone; any other ledger mutation closes
-the batch, so the write order stays exact.
+the batch, so the write order stays exact. A failed publication rejects the entire batch.
+
+For a new plain chat without an assignment or worker claim, the started-inbox checkpoint and
+pre-effect ledger admission can run concurrently. Neither alone authorizes execution. The host
+joins both before allowing the effect transition; a failed pair retains the input. The first
+Git snapshot can then overlap prompt preparation and, for runtimes with a mandatory pre-tool
+barrier, inference. Routing that could dispatch work and the tools themselves wait for the
+snapshot. Recovery, existing tasks and worker claims retain ordered admission.
+
+Dependency shards and task-book pages stage independently. The built-in engine can also write
+its temporary index while preparing rows. The index rename still waits for durable rows and
+legacy backup. On failure the writer joins pending staging before starting the next transaction.
+
+To measure locally, run `node --import tsx scripts/benchmark-dispatch-status.mjs <connector> --persist --chat --tree`.
+Omit `--tree` to isolate storage. The offline SDK exercise reports time to the in-memory channel
+(`delivery`) separately from full drain (`hayate`); it does not measure network, live inference,
+production routing or independent assessment. Inclusive phase times overlap and must not be added.
 
 | engine | per commit | notes |
 |---|---|---|

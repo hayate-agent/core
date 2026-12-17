@@ -123,11 +123,18 @@ export class StateStore {
           if ((error as NodeJS.ErrnoException).code !== "EEXIST" || await readRegular(`${this.file}.legacy-v1`, true, true) !== this.legacy) throw error;
         }
       }
-      await this.shards.stage(prepared);
-      // Rename may have succeeded even if its subsequent directory fsync
-      // fails. Never let a later return-to-A skip publication using cached A.
-      this.last = "";
-      await writeFileDurable(this.file, raw);
+      // Stage the manifest temp file concurrently with its immutable shards.
+      // Rename is still the sole commit point and must wait for ALL shards.
+      // Join both writes on failure before another writer can reuse/retire them.
+      const staging = this.shards.stage(prepared);
+      const publication = writeFileDurable(this.file, raw, 0o600, async () => {
+        await staging;
+        // Rename may succeed even if its subsequent directory fsync fails.
+        this.last = "";
+      });
+      const [shards, manifest] = await Promise.allSettled([staging, publication]);
+      if (shards.status === 'rejected') throw shards.reason;
+      if (manifest.status === 'rejected') throw manifest.reason;
       this.last = raw; this.legacy = undefined;
       await this.shards.retire(prepared.manifest);
     });

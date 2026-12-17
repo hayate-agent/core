@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs';
 import path from 'node:path';
 
 /** Versioned independently of queue depth. Missing legacy evidence is not a reset. */
@@ -71,6 +71,8 @@ export function accountRepetition(task: { depth: number; repetition?: Repetition
   budget.repetitions = novel || semanticNovel ? 0 : Math.min(Number.MAX_SAFE_INTEGER, budget.repetitions + (charged ? 0 : 1));
 }
 
+const readTracked = promisify(readFile);
+
 /** Host reads tracked working-tree bytes, never tool arguments, prose or result text.
  * Fail closed outside Git. Untracked files and metadata-only commits are not evidence.
  */
@@ -79,10 +81,23 @@ export async function workingTreeEvidence(cwd: string): Promise<string | undefin
     const { stdout } = await promisify(execFile)('git', ['ls-files', '-z', '--cached'], { cwd, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
     if (!stdout) return;
     const hash = createHash('sha256');
-    for (const file of [...new Set(stdout.split('\0').filter(Boolean))].sort()) {
-      hash.update(JSON.stringify(file));
-      try { const bytes = await readFile(path.join(cwd, file)); hash.update(String(bytes.length)); hash.update(bytes); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return; hash.update('deleted'); }
+    const files = [...new Set(stdout.split('\0').filter(Boolean))].sort();
+    // Overlap disk reads, not digest updates. Keep the exact existing byte
+    // stream (including deletions) so a rollout cannot award false progress.
+    const width = 8;
+    for (let i = 0; i < files.length; i += width) {
+      const batch = files.slice(i, i + width);
+      const results = await Promise.allSettled(batch.map(file => readTracked(path.join(cwd, file))));
+      for (const [index, result] of results.entries()) {
+        hash.update(JSON.stringify(batch[index]));
+        if (result.status === 'rejected') {
+          if (result.reason?.code !== 'ENOENT') return;
+          hash.update('deleted');
+        } else {
+          hash.update(String(result.value.length));
+          hash.update(result.value);
+        }
+      }
     }
     return hash.digest('hex');
   } catch { return; }
