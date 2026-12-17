@@ -14,6 +14,7 @@ export interface DispatchView {
     | 'expired'
     | 'stopped'
     | 'unresolved';
+  reason?: import('./execution.js').AdmissionReason;
   causeStep?: number;
   nextAt?: number;
   hostRead?: true;
@@ -23,16 +24,19 @@ export function dispatchView(
   rows: readonly Execution[],
   open: (row: Execution) => boolean,
   now: number,
+  reason?: import('./execution.js').AdmissionReason,
 ): DispatchView | undefined {
   const seen = new Set<string>();
   let row = task;
   const view = (phase: DispatchView['phase'], nextAt?: number): DispatchView => ({
     phase,
+    ...(reason && reason !== 'dependency' && reason !== 'not_ready' && reason !== 'claimed' ? {reason} : {}),
     ...(task.fixedRead ? { hostRead: true as const } : {}),
     ...(row !== task && row.graph && phase !== 'unresolved' ? { causeStep: row.graph.index + 1 } : {}),
     ...(nextAt !== undefined && Number.isSafeInteger(nextAt) && nextAt > now ? { nextAt } : {}),
   });
   for (;;) {
+    if (reason === 'binding_uncertain' || reason === 'binding_revoked') return view('held');
     if (row.parentStopped || row.ownershipHold || !open(row)) return view('stopped');
     if (row.status === 'cancelled') return view('cancelled');
     if (row.dependency?.expiresAt !== undefined && row.dependency.expiresAt <= now) return view('expired');
@@ -84,6 +88,8 @@ export function dispatchView(
     }
     return;
   }
+  if (row === task && row.status === 'ready' && reason === 'dependency') return {...view('waiting'), reason};
+  if (row === task && row.status === 'ready' && reason && !row.workerRetry && !row.assessmentRetryAt) return view('held');
   if (row.diagnosticCode === 'manual-pause') return view('paused');
   if (row.diagnosticCode === 'assessment-stalled') return view('held');
   if (row.assessmentHold) return view(row.assessmentHold.state, row.workerRetry?.nextAt);

@@ -6,7 +6,7 @@ import path from "node:path";
 import os from "node:os";
 import { ExecutionStore, ExecutionDecisionConflict } from "../src/execution.js";
 import { executionControlRequest, executionControlPlugin } from "../src/execution-control.js";
-import type { Dispatcher } from "../src/dispatcher.js";
+import { Dispatcher } from "../src/dispatcher.js";
 import type { PluginAPI } from "../src/plugins.js";
 
 async function fixture(t: { after(fn: () => unknown): void }) {
@@ -85,4 +85,38 @@ test("native control socket is owner-private, tool-free and drains/unlinks on sh
   const endpoint = path.join(f.dir, "control", pointer.socket); assert.equal((await lstat(endpoint)).mode & 0o777, 0o600);
   const reply = await new Promise<string>((resolve, reject) => { const socket = createConnection(endpoint); let data = ""; socket.on("connect", () => socket.write(JSON.stringify(f.frame) + "\n")); socket.on("data", x => data += x); socket.on("end", () => resolve(data)); socket.on("error", reject); });
   assert.equal(JSON.parse(reply).ok, true); await stop(); await assert.rejects(lstat(endpoint), /ENOENT/);
+});
+
+for (const closed of [true,false]) test('KG-005: a decision is not authority, and only a confirmed predecessor releases C; closed='+closed,async t=>{
+  const {store}=await fixture(t), parent='plugin:workspaces:kg', taskId='kg';
+  const ref=await store.enrollTask(parent,taskId,'inspect','src','operator',undefined,true);
+  const root=await store.submit(parent,'kg','inspect','sequential',1,{taskId,original:'inspect',depth:0,taskRef:ref});
+  const claim=await store.claim(root.id);
+  await store.splitGraph(root.id,claim.token!,{v:1,planner:{requested:{}},plan:['x','y','z','B','C'].map(task=>({task,role:'simple',reason:'inspect',evidence:'report'})),outcomes:[]},[[],[],[],[0,1,2],[3]]);
+  const [,x,y,z,b,c]=store.list(parent);
+  for(const a of [x,y,z])await store.complete(a.id,(await store.claim(a.id)).token!,'verified');
+  const run=await store.claim(b.id);
+  await store.intent(b.id,run.token!,'effect','unsafe');
+  await store.checkpoint(b.id,run.token!,JSON.stringify({outcomes:[],assessment:{index:0,reply:'report'}}));
+  await store.fail(b.id,run.token!,'assessment-stalled');
+  if(closed)await (store as any).mutate((d:any)=>{d.taskBook.tasks[0].operatorStatus='unresolved'});
+  for(let n=1;n<=4;n++)await store.recordDecision(parent,b.id,'r'+n,'facts',()=>true);
+  const strategy={strategy:'sequential',version:1,replaySafe:false,reconcile:true};
+  const eligible=()=>store.list(parent).filter(e=>!store.admission(e,strategy)).map(e=>e.id);
+  if(closed){
+    assert.equal(store.list(parent)[4].status,'blocked');
+    assert.equal(store.dispatchViews(parent,[b.id])[b.id].reason,'order_unresolved');
+    assert.deepEqual(eligible(),[]); await assert.rejects(store.claim(b.id,strategy));
+    const starts:string[]=[];
+    const dispatcher=new Dispatcher(store,{...strategy,name:'sequential',execute:async row=>{starts.push(row.id);return 'unexpected';}},2,async()=>{},err=>assert.fail(String(err)),undefined,undefined,undefined,[],key=>key===parent);
+    await dispatcher.start();await dispatcher.kick();await dispatcher.stop();
+    assert.deepEqual(starts,[]);assert.equal(dispatcher.workers.queued,0);return;
+  }
+  assert.deepEqual(eligible(),[b.id]); await assert.rejects(store.claim(c.id));
+  const token=(await store.claim(b.id,strategy)).token!;
+  await store.settleIntent(b.id,token,'effect','verified','{}',4);
+  await store.complete(b.id,token,'verified',4);
+  assert.deepEqual(eligible(),[c.id]);
+  await store.decideTask(ref,1,'reopen','reopen','new mandate');
+  await assert.rejects(store.claim(c.id),/stale/);assert.deepEqual(eligible(),[]);
 });

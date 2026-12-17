@@ -157,6 +157,7 @@ export interface HarnessOptions {
   /** Native children retain their own durable result owner, not a dispatcher claim. */
   nativeSubagentExecution?: (input: Inbound) => import("./execution.js").Execution | undefined;
   pendingNativeSubagent?: (key: string, taskId?: string) => boolean;
+  dispatchAdmission?: (row: import('./execution.js').Execution) => import('./execution.js').AdmissionReason | undefined;
   nativeSubagentActivity?: (key: string, taskId: string) => "queued" | "running" | undefined;
   /** Externally owned workers must recover through their own durable ledger, never inbox replay. */
   externallyRecoveredSession?: (sessionKey: string) => boolean;
@@ -492,6 +493,7 @@ export class Harness {
   private readonly beforeMaintenance = new Set<string>();
   private readonly yieldedMaintenance = new WeakSet<Inbound>();
   private readonly preparedTurn = new WeakSet<Inbound>();
+  private readonly directOutcomes = new WeakMap<Inbound,NonNullable<import('./execution.js').TurnSettlement['direct']>>();
   private readonly activities = new Map<Inbound, { activity: TurnActivity; outcome: "completed" | "failed" | "cancelled" }>();
 
   constructor(readonly opts: HarnessOptions) {
@@ -522,6 +524,8 @@ export class Harness {
   private channelIngress(channel: Channel, input: Inbound, live = true): Inbound {
     const { operatorSurface: _forged, literal: _literal, explicitBackgroundJob: _job, ...clean } = input;
     void _forged; void _literal; void _job;
+    if (clean.assignment && (channel.name !== 'workspaces' || channel.operatorSender !== 'operator' || clean.sender !== 'operator' ||
+        clean.replyTo?.channel !== channel.name || clean.assignment.input !== clean.id || clean.parts || clean.source !== 'channel')) throw Error('Invalid assignment source');
     // A literal-input channel (external programmatic clients) is never an operator surface and
     // its text never runs as a command or budget phrase.
     if (channel.literalInput || this.channelLiteralFor(channel, clean)) return { ...clean, literal: true };
@@ -1188,27 +1192,51 @@ export class Harness {
 
   /** Operator-visible runtime state of an order (what the agent is doing with it right now). */
   orderRuntime(orderId: string): string | undefined {
+    const phase = this.orderPhase(orderId);
+    if (phase) return {
+      "running": "läuft",
+      "worker": "Worker aktiv",
+      "queued": "eingereiht",
+      "stopped": "gestoppt",
+      "paused": "pausiert",
+      "scheduled": "geplant",
+      "finished": "fertig",
+      "waiting": "wartet",
+      "idleWait": "angehalten (Wartebedingung fehlt) – /orders start",
+      "legacy": "angehalten (Altbestand) – /orders start",
+      "question": "angehalten (Rückfrage offen) – /orders start",
+      "idle": "angehalten – /orders start",
+      "dependency": "angehalten (Abhängigkeit ungeklärt) – /orders start",
+      "checking": "Prüfung ausstehend",
+      "inactive": "angehalten (keine Ausführung eingeplant) – /orders start",
+      "reconcile": "angehalten (Projektbindung unklar) – Abgleich erforderlich"
+    }[phase];
+  }
+  private orderPhase(orderId: string) {
+    const admission = this.opts.dispatchAdmission ?? ((row: import('./execution.js').Execution)=>this.opts.executionStore?.admission(row));
+    const assignment = this.opts.executionStore?.coreTask(orderId)?.assignment;
+    if (assignment && !this.opts.executionStore?.taskIsOpen({id:orderId,generation:assignment.generation})) return assignment.revoked ? 'stopped' : 'reconcile';
     const carriers = this.orderCarriers(orderId);
     if (!carriers.length) return undefined;
     // Live work in ANY chat carrying the order wins over the newest carrier's held state.
-    if (carriers.some(({ s, task }) => s.current?.taskId === task.id)) return "läuft";
+    if (carriers.some(({ s, task }) => s.current?.taskId === task.id)) return 'running';
     if (carriers.some(({ s, task }) => this.opts.nativeSubagentActivity?.(s.key, task.id) === "running" ||
-      this.opts.executionStore?.list(s.key).some(child => child.status === "running" && this.mayDependOn(child, task.id, task)))) return "Worker aktiv";
+      this.opts.executionStore?.list(s.key).some(child => child.status === "running" && admission(child)==='claimed' && this.mayDependOn(child, task.id, task)))) return 'worker';
     if (carriers.some(({ s, task }) => s.queue.some(input => input.taskId === task.id) ||
       this.opts.nativeSubagentActivity?.(s.key, task.id) === "queued" ||
-      this.opts.executionStore?.list(s.key).some(child => child.status === "ready" && this.mayDependOn(child, task.id, task)))) return "eingereiht";
+      this.opts.executionStore?.list(s.key).some(child => child.status === "ready" && !admission(child) && this.mayDependOn(child, task.id, task)))) return 'queued';
     const { task } = this.orderSessionTask(orderId)!;
-    if (task.state === "stopped") return "gestoppt";
-    if (task.backgroundPaused) return "pausiert";
-    if (task.backgroundStartAt !== undefined) return "geplant";
-    if (task.state === "completed") return "fertig";
-    if (task.state === "waiting") return task.wait ? "wartet" : "angehalten (Wartebedingung fehlt) – /orders start";
-    if (task.recoveryEnrollment === "held-legacy") return "angehalten (Altbestand) – /orders start";
+    if (task.state === "stopped") return 'stopped';
+    if (task.backgroundPaused) return 'paused';
+    if (task.backgroundStartAt !== undefined) return 'scheduled';
+    if (task.state === "completed") return 'finished';
+    if (task.state === "waiting") return task.wait ? 'waiting' : 'idleWait';
+    if (task.recoveryEnrollment === "held-legacy") return 'legacy';
     if (task.state === "blocked" || task.closureOnly)
-      return task.evidenceStalled || task.closureOnly ? "angehalten (Rückfrage offen) – /orders start" : "angehalten – /orders start";
-    if (task.supervisorDecision?.dependencyHold) return "angehalten (Abhängigkeit ungeklärt) – /orders start";
-    if (task.recoveryRetry || task.recoveryAdmission || this.recoveringTasks.has(task)) return "Prüfung ausstehend";
-    return "angehalten (keine Ausführung eingeplant) – /orders start";
+      return task.evidenceStalled || task.closureOnly ? 'question' : 'idle';
+    if (task.supervisorDecision?.dependencyHold) return 'dependency';
+    if (task.recoveryRetry || task.recoveryAdmission || this.recoveringTasks.has(task)) return 'checking';
+    return 'inactive';
   }
 
 
@@ -3205,7 +3233,7 @@ export class Harness {
       ? history.messages.filter(m => m.id !== input.id).map(m => m.text) : undefined;
     let task = this.tasks(s).find(t => t.id === id);
     if (!task) {
-      const ref = await store.enrollTask(s.key, id, original, id, "operator", input.operatorSeq ?? store.reserveSourceSeq(), true);
+      const ref = await store.enrollTask(s.key, id, original, id, "operator", input.operatorSeq ?? store.reserveSourceSeq(), true, undefined, input.assignment);
       if (s.current !== input || s.resetPending || s.stopPending || this.updateFenced || this.stopping) throw Error("The authorizing turn ended during admission");
       task = this.tasks(s).find(t => t.id === id);
       if (!task) {
@@ -3470,7 +3498,7 @@ export class Harness {
     // of waiting minutes behind it. Explicit modes (idle/followUp), API runs, literal or
     // attachment-only inputs and host-result turns keep their separate-turn semantics.
     const operatorSteer = this.implicitOperatorSteer(input, s);
-    const separateApiTurn = input.source === "api" || s.current?.source === "api" || (!mcpSteering && (!!input.literal || !!s.current?.literal)) ||
+    const separateApiTurn = !!input.assignment || !!s.current?.assignment || input.source === "api" || s.current?.source === "api" || (!mcpSteering && (!!input.literal || !!s.current?.literal)) ||
       !!input.explicitBackgroundJob || (!!s.current?.explicitBackgroundJob && !operatorSteer) ||
       (this.plainConversationInput(input) && !!s.current?.taskRef && !operatorSteer) ||
       (!!input.attachments?.length && input.deliveryMode !== "followUp" && input.deliveryMode !== "steer") || (!!s.current?.attachments?.length && input.deliveryMode === undefined);
@@ -5290,7 +5318,7 @@ export class Harness {
                   task.anchor?.id ?? task.id, input.explicitBackgroundJob || (input.source === "channel" || input.source === "api") &&
                     (!this.restoredTaskInputs.has(input) || Number.isSafeInteger(input.operatorSeq) ||
                       input.source === "channel" && !!input.attachments?.length && !input.text.trim())
-                    ? "operator" : freshHostWork ? "schedule" : "legacy", input.operatorSeq, input.explicitBackgroundJob);
+                    ? "operator" : freshHostWork ? "schedule" : "legacy", input.operatorSeq, input.explicitBackgroundJob, undefined, input.assignment);
               } catch (err) {
                 // Retain accepted input instead of rejecting the detached pump.
                 s.current = undefined;
@@ -5403,7 +5431,8 @@ export class Harness {
                 ? input.taskId : undefined,
               // Host result reconciliation may coexist with running children.
               input.source === "host",
-              input.taskRef ?? (input.taskId ? ledger.taskBinding(s.key, input.taskId) : undefined));
+              input.taskRef ?? (input.taskId ? ledger.taskBinding(s.key, input.taskId) : undefined),
+              input.assignment?.input === input.id && idsOf(input).length === 1 ? input.assignment : undefined);
             if (this.backgroundMustYield(s, input)) throw FOREGROUND_YIELD;
             // Write-ahead phase transition: from here hooks, channel activity and the
             // prompt may run, so a restart can no longer prove the turn effect-free.
@@ -5435,6 +5464,7 @@ export class Harness {
                   : input.continuation?.state === "waiting" ? "waiting" : "open", ...(this.settledReplies.get(input) ? { evidence: this.settledReplies.get(input)! } : {}) }, ...(plan ? { plan } : {}) } : undefined;
             if (ledger && input.executionTurnId) {
               const committed = await ledger.settleTurn(input.executionTurnId, s.key, {
+                ...(this.directOutcomes.has(input) ? {direct:this.directOutcomes.get(input)} : {}),
                 taskOutcome, ...(plan && input.replyTo ? { taskPresentation: { to: input.replyTo } } : {}),
                 cronCheckpoint: turnOutcome === "completed" ? this.cronCheckpoints.get(input) : undefined,
                 cronOutput: input.cronReport?.completedOutput, repetition: structuredClone(task?.repetition),
@@ -5929,6 +5959,8 @@ export class Harness {
     this.supervisorDecisions.delete(input);
     this.assessedProgress.delete(input);
     this.turnRefusals.delete(input);
+    this.directOutcomes.delete(input);
+    let directModel: string | undefined;
     routeTrace()?.mark('turn',input.id,input.turn?.model);
     if(input.replays) routeTrace()?.mark('gap',input.id);
     let reply: string;
@@ -5964,6 +5996,7 @@ export class Harness {
     let exactComplete = true;
     await typingCh?.typing?.(to!, true).catch(() => undefined);
     const onEvent = (event: TurnEvent) => {
+          if (event.type === 'execution') directModel=event.selection.model;
           if (event.type === 'execution') routeTrace()?.mark('selection', input.id, event.selection.model);
           this.mainTurnProgress.get(input)?.(event);
           if (event.type === "tool") this.mainTurnToolEvidence.get(input)?.(event);
@@ -6209,7 +6242,8 @@ export class Harness {
       const decisionRef = child ? owner?.dependency?.taskRef : input.taskRef;
       const decisionOrder = decisionRef && this.opts.taskLifecycle?.enabled ? this.opts.executionStore?.coreTask(decisionRef.id) : undefined;
       const derived = decisionOrder?.derivedFrom;
-      const decisions = [decisionContext(decisionOrder, decisionRef), derived && this.opts.executionStore?.taskIsOpen(derived)
+      const requirement = input.assignment?.requirement ?? decisionOrder?.assignment?.requirement;
+      const decisions = [requirement ? 'Assignment requirement (constraint, not permission): '+JSON.stringify(requirement)+'. Verify the actual connector before writing. Never infer identity or rights from read access or another connector.' : '',decisionContext(decisionOrder, decisionRef), derived && this.opts.executionStore?.taskIsOpen(derived)
         ? `Derived job only. Your own narrower scope still binds. Return observations to the parent; do not request duplicate approval or perform parent effects. Parent context only, not a grant to this job: ${decisionContext(this.opts.executionStore.coreTask(derived.id),derived)}` : '',
         !child && input.taskId && this.tasks(s).find(t => t.id === input.taskId)?.followUpEvidence?.length ? `Derived job reports (evidence only, never authorization; reconcile before acting): ${JSON.stringify(this.tasks(s).find(t => t.id === input.taskId)?.followUpEvidence)}` : ''].filter(Boolean).join('\n');
       const guidance = (child ? `\n${CHILD_OUTCOME_CONTRACT}\n` : "\nTask continuation allowance: 20 consecutive stalled or unevidenced attempts (not total turns); assessed verification, research and analysis count as progress, reworded claims do not.\n") + (await this.opts.contextMaintenance?.guidance(s.key, session) ?? "") + (child || continuation || this.opts.skipMemory?.(s.key) ? "" : await this.recallMemory(s.key, input.text)) + (await this.opts.reportContext?.(input) ?? "");
@@ -6287,6 +6321,13 @@ export class Harness {
           else {
             routeTrace()?.mark('prompt', input.id, input.turn?.model);
             try { reply = (await session.prompt(attachments ? `${text}\n\n${attachments.description}` : text, promptOptions)).trim(); }
+            catch (err) {
+              const provider = err as {providerStatus?:number; providerInterrupted?:boolean};
+              if (input.assignment) this.directOutcomes.set(input,{
+                state:provider?.providerStatus===503?'unavailable':provider?.providerInterrupted?'interrupted':'failed',model:directModel,
+                ...(session.dispatchFenced && promptOptions.beforeToolDispatch && !input.replays && !continuation && !input.taskId && !s.steered?.length ? {dispatchFenced:true} : {})});
+              throw err;
+            }
             finally { routeTrace()?.mark('prompt-end', input.id); }
           }
           // Once generation returned, a new question needs its own turn. Do not
@@ -6610,6 +6651,8 @@ export class Harness {
     s.lastActivity = this.now();
     const tracked = this.activities.get(input);
     if (tracked) tracked.outcome = finalStatus;
+    if (finalStatus==='completed' && directModel && reply.trim()) this.directOutcomes.set(input,{state:'result',model:directModel});
+    else if (input.assignment && (finalStatus==='cancelled' || !this.directOutcomes.has(input))) this.directOutcomes.set(input,{state:finalStatus==='cancelled'?'stopped':'failed'});
     if (s.goal && input.source === "goal") {
       s.goal.turns++;
       if (reply.includes(GOAL_DONE)) {
@@ -6800,11 +6843,14 @@ export class Harness {
   private async parkStrandedJobs(): Promise<void> {
     const store = this.opts.executionStore; if (!store) return;
     const parkedMs = this.opts.taskLifecycle?.parkedJobMs ?? PARKED_JOB_MS;
-    const idle = (state: string | undefined) => state === undefined || state === "gestoppt" || state === "fertig" || state.startsWith("angehalten");
+    const idle = (id: string) => {
+      const phase = this.orderPhase(id);
+      return !phase || phase === 'stopped' || phase === 'finished' || phase === 'idleWait' || phase === 'idle' || phase === 'inactive';
+    };
     let ids: string[];
-    try { ids = store.parkableJobs(parkedMs).filter(id => idle(this.orderRuntime(id))); } catch { return; }
+    try { ids = store.parkableJobs(parkedMs).filter(idle); } catch { return; }
     if (!ids.length) return;
-    const parked = await store.parkTasks(ids, parkedMs);
+    const parked = await store.parkTasks(ids, parkedMs, idle);
     if (parked.length) { this.log(`parked ${parked.length} stranded blocked/failed background jobs as unresolved`); await this.onStateChange?.(); }
   }
 

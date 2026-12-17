@@ -89,6 +89,7 @@ export interface Inbound {
   /** Host-assigned durable task identity, never a model authorization grant. */
   taskId?: string;
   /** Core operator authority captured at admission, not reconstructed from model text. */
+  assignment?: import('./task-lifecycle.js').AssignmentBinding;
   taskRef?: import("./task-lifecycle.js").TaskRef;
   taskRevision?: number;
   /** Withdrawn before its prompt (newer operator input): never executed; only its empty turn settlement remains. */
@@ -272,6 +273,8 @@ export interface RuntimeSession {
   refreshRoutingSelection?(): Promise<void>;
   /** Emits a per-prompt execution observation after setup, before productive execution. */
   readonly executionObservation?: boolean;
+  /** All tool calls cross the durable beforeToolDispatch barrier before effects. */
+  readonly dispatchFenced?: true;
   readonly busy: boolean;
   /** Run one turn to completion (including tool calls) and return the final assistant text. */
   prompt(text: string, options?: PromptOptions): Promise<string>;

@@ -51,10 +51,12 @@ test("EOF-equivalent worker failure retries the SAME execution through dispatche
 for (const hold of ["manual", "cancel", "expired", "semantic", "unsafe-strategy", "policy"] as const)
 test(`technical recovery preserves ${hold} hold`, async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "hy-hold-")); t.after(() => rm(dir, { recursive: true, force: true }));
-  const store = new ExecutionStore(path.join(dir, "ledger.json"), { now: () => 1000 }); await store.load();
+  let now = 998;
+  const store = new ExecutionStore(path.join(dir, "ledger.json"), { now: () => now }); await store.load();
   const task = await store.submit("parent", "r", "work", "direct", 1,
     hold === "expired" ? { taskId: "p", original: "work", depth: 0, expiresAt: 999 } : undefined);
   const claim = await store.claim(task.id);
+  now = 1000; // deadline crosses during work; an already expired claim is now rejected
   await store.intent(task.id, claim.token!, "effect", "unsafe");
   await store.fail(task.id, claim.token!, hold === "semantic" ? "runtime-failure" : "worker-failed");
   if (hold === "manual") await store.control(task.id, "pause");

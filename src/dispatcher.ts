@@ -1,5 +1,5 @@
 import { trace as routeTrace } from './benchmark/route-trace.js';
-import { graphReady } from './work-graph.js';
+import type { AdmissionReason } from './execution.js';
 import { recoveryBlock, type ExecutionRecoveryPolicy } from "./execution-recovery.js";
 import { validateWorkerPin } from "./model-roles.js";
 import { executionDecisionRevision, ExecutionClaimConflict, ExecutionDecisionConflict, ExecutionDeadlineExpired, ExecutionWorkerFailure, ExecutionAssessmentHold, ExecutionAssessmentStalled, type Execution, type ExecutionEvent, type ExecutionStore } from "./execution.js";
@@ -94,11 +94,20 @@ export class Dispatcher {
     const strategy = this.strategies.get(task.strategy);
     return strategy?.version === task.strategyVersion ? strategy : undefined;
   }
+  admission(task: Execution, checkCapacity = true): AdmissionReason | undefined {
+    const strategy = this.strategyFor(task);
+    const reason = this.store.admission(task,strategy && {...strategy,strategy:strategy.name},this.recoveryPolicy,
+      !checkCapacity || this.active.size < this.capacity);
+    if (reason === 'claimed' && !this.active.has(task.id)) return 'effects_unknown';
+    if (reason) return reason;
+    if (!strategy || !this.ready || this.admissionFenced() || !this.parentEnabled(task.parent)) return 'unavailable';
+    if (this.active.has(task.id)) return 'capacity';
+  }
   get ready(): boolean { return this.recovered && !this.stopped; }
   /** Instance-wide worker occupancy; scheduler/submission and Main have no worker slot. */
   get workers(): { capacity: number; active: number; queued: number } {
     return { capacity: this.capacity, active: this.active.size,
-      queued: this.store.list().filter(task => task.status === "ready" && !this.active.has(task.id) && this.parentEnabled(task.parent)).length };
+      queued: this.store.list().filter(task => !this.admission(task)).length };
   }
   /** Only live ownership. Durable queued or held records can resume after activation. */
   get restartBusy(): boolean {
@@ -235,12 +244,17 @@ export class Dispatcher {
   private async schedule(): Promise<void> {
     void this.flushEvents().catch(this.report);
     const rows = this.store.list();
-    const tasks = rows.filter(task => graphReady(task, rows) && this.store.executionTaskAllowed(task) && !task.ownershipHold && task.recoveryEnrollment !== "held-legacy" &&
-      !this.store.parentTakeoverActive(task) &&
-      !this.active.has(task.id) && this.parentEnabled(task.parent) && !!this.strategyFor(task) &&
-      (task.status === "ready" && this.store.assessmentDue(task) ||
-        ["worker-failed", "runtime-failure"].includes(task.diagnosticCode ?? "") && ["blocked", "paused", "ready"].includes(task.status) &&
-        (!task.workerRetry || this.store.assessmentDue(task) || task.dependency?.expiresAt !== undefined && task.dependency.expiresAt <= Date.now())));
+    const tasks: Execution[] = [];
+    for (const task of rows) {
+      if (this.active.has(task.id) || !this.parentEnabled(task.parent) || !this.strategyFor(task)) continue;
+      const retry = ['worker-failed','runtime-failure'].includes(task.diagnosticCode ?? '') && ['blocked','paused','ready'].includes(task.status);
+      const reason = this.admission(task,false);
+      if (reason === 'expired' && (task.status === 'ready' || retry)) { await this.store.expireExecution(task.id); continue; }
+      // A due retry must persist a changed policy hold and drop its timer, even
+      // when policy already denies the claim. retryWorker checks the real intent
+      // and policy; full admission is checked again before and inside claim.
+      if (!reason || retry && !this.store.admission({...task,status:'ready',intent:undefined})) tasks.push(task);
+    }
     while (tasks.length) {
       if (this.stopped || this.admissionFenced() || this.active.size >= this.capacity) break;
       let task = this.priorities.pick(tasks, task => task.id,
@@ -257,14 +271,14 @@ export class Dispatcher {
         task = this.store.list().find(row => row.id === task.id)!;
         if (task.status !== "ready") continue; // internal pause remains durably timed
       }
-      if (task.status !== "ready" || !this.store.assessmentDue(task) || this.active.has(task.id) || !this.parentEnabled(task.parent)) continue;
+      if (this.admission(task)) continue;
       const strategy = this.strategyFor(task);
       if (!strategy) continue;
       let claimed: Execution;
       try {
         claimed = await this.store.claim(task.id, {
           strategy: strategy.name, version: strategy.version, replaySafe: strategy.replaySafe, reconcile: strategy.reconcile,
-        }, this.recoveryPolicy);
+        }, this.recoveryPolicy, () => !this.stopped && !this.admissionFenced() && this.parentEnabled(task.parent) && this.active.size < this.capacity);
       } catch (error) {
         if (error instanceof ExecutionClaimConflict) continue;
         throw error;
@@ -273,7 +287,7 @@ export class Dispatcher {
       if (this.stopped) return;
       const current = this.store.list().find(item => item.id === claimed.id);
       if (current?.status !== "running" || current.token !== claimed.token) continue;
-      if (this.admissionFenced() || !this.parentEnabled(claimed.parent)) {
+      if (this.admissionFenced() || !this.parentEnabled(claimed.parent) || !this.store.executionTaskAllowed(current)) {
         await this.store.releaseUnstartedClaim(claimed.id, claimed.token!, claimed.claimedRecoveryAction);
         continue;
       }
@@ -287,7 +301,7 @@ export class Dispatcher {
     let decisionRevision = strategy.decisionBoundary ? 0 : undefined;
     const check = (): void => {
       const current = this.store.list().find(item => item.id === task.id);
-      if (abort.signal.aborted || current?.status !== "running" || current.token !== token)
+      if (abort.signal.aborted || current?.status !== "running" || current.token !== token || !this.store.executionTaskAllowed(current))
         throw new ExecutionClaimConflict("Dispatcher execution interrupted");
     };
     try {
@@ -327,7 +341,7 @@ export class Dispatcher {
         yieldStep: async () => {
           check();
           if (!this.admissionFenced() && !this.store.list().some(other => other.id !== task.id && other.status === "ready" &&
-              this.store.assessmentDue(other) && this.parentEnabled(other.parent) && this.strategyFor(other))) return;
+              !this.admission(other,false))) return;
           await this.store.yieldStep(task.id, token);
           throw new ExecutionClaimConflict("Settled step yielded to queued work");
         },

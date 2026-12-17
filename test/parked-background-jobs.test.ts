@@ -108,6 +108,7 @@ test("host tick parks stranded blocked/completed/waiting jobs (default interval)
   });
   const h = new Harness({ runtime: new FakeRuntime(() => ""), executionStore: store, taskLifecycle: { enabled: true, explicitChatJobs: true } });
   h.onStateChange = async () => {};
+  h.orderRuntime=()=> 'in progress'; // a localized label cannot affect typed parking decisions
   await h.tick(); // too recent
   assert.equal(store.taskIsOpen(stuck), true);
   at += 7 * HOUR;
@@ -116,4 +117,27 @@ test("host tick parks stranded blocked/completed/waiting jobs (default interval)
   assert.equal(store.coreTask(stuck.id)!.operatorStatus, "unresolved");
   assert.equal(store.taskIsOpen(waiting), false, "a waiting job with no live carrier and no wait condition is stranded too");
   assert.equal(store.taskIsOpen(chat), true);
+});
+
+test('project binding survives seven idle hours and restart; missing contact, claim and stop never confer authority', async t=>{
+  const dir=await mkdtemp(path.join(os.tmpdir(),'bound-')); t.after(()=>rm(dir,{recursive:true,force:true}));
+  let now=1000; const file=path.join(dir,'ledger'), key='plugin:workspaces:room';
+  let store=new ExecutionStore(file,{now:()=>now}); await store.load();
+  const binding={input:key+':'+ 'a'.repeat(36),task:'task.board.'+'a'.repeat(48),event:118};
+  const active=await store.enrollTask(key,'a','Auftrag','a','operator',undefined,true,undefined,binding);
+  const expired=await store.enrollTask(key,'b','assignment','b','operator',undefined,true,undefined,{...binding,input:key+':'+ 'b'.repeat(36),event:119,expiresAt:now+HOUR});
+  const normal=await store.enrollTask(key,'c','#project','c','operator',undefined,true);
+  const concurrent=await store.enrollTask(key,'d','job','d','operator',undefined,true);
+  now+=7*HOUR;
+  store=new ExecutionStore(file,{now:()=>now}); await store.load();
+  const ids=store.parkableJobs(6*HOUR);
+  const row=await store.submit(key,'race','job','direct',1,{taskId:'d',taskRef:concurrent,original:'job',depth:0});
+  const claim=store.claim(row.id);
+  assert.deepEqual(await store.parkTasks(ids,6*HOUR),[normal.id]);await claim;
+  assert.equal(store.coreTask(active.id)?.lastOperatorAt,1000);
+  assert.equal(store.coreTask(active.id)?.assignment?.event,118);
+  assert.equal(store.taskIsOpen(active),true); assert.equal(store.taskIsOpen(expired),false);
+  assert.equal(store.coreTask(expired.id)?.operatorStatus,'open');
+  await store.revokeAssignment(active,binding.input,118);assert.equal(store.taskIsOpen(active),false);
+  await store.decideTask(active,1,'stop','close','stop');assert.equal(store.coreTask(active.id)?.operatorStatus,'done');
 });

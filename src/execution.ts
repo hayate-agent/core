@@ -1,4 +1,5 @@
-import { TaskPlanError, retireTasks as retireBookTasks, retirableTaskIds, archiveChatOrders as archiveBookChatOrders, isChatOrder, enrollTask, sourceSeqOf, operatorTransition, agentJobTransition, commitTaskOutcome, expireInactiveTasks, parkableJobIds, parkJobs, validateTaskBook, taskOpen, type TaskBook, type TaskRef, type TaskOutcome, type CoreTask, type TaskReceipt, taskDigest, renderTask, evidenceClose, laterOperatorInput } from "./task-lifecycle.js";
+import { deliveryKey, type DirectReceipt, type Capability } from './assignment-state.js';
+import { validAssignment, type AssignmentBinding, TaskPlanError, retireTasks as retireBookTasks, retirableTaskIds, archiveChatOrders as archiveBookChatOrders, isChatOrder, enrollTask, sourceSeqOf, operatorTransition, agentJobTransition, commitTaskOutcome, expireInactiveTasks, parkableJobIds, parkJobs, validateTaskBook, taskOpen, type TaskBook, type TaskRef, type TaskOutcome, type CoreTask, type TaskReceipt, taskDigest, renderTask, evidenceClose, laterOperatorInput } from "./task-lifecycle.js";
 import { validCronCheckpoint } from "./cron-checkpoint.js";
 import { executionMetadata, type ExecutionMetadata } from "./builtin-plugins/execution-metadata.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -73,6 +74,9 @@ export function executionRecoveryHash(task: Readonly<Execution>): string {
 
 /** Expected contention with a control or another claimant, not a storage failure. */
 import { graphEdges, graphReady } from './work-graph.js';
+export type AdmissionReason = 'order_unresolved'|'order_closed'|'order_missing'|'generation_mismatch'|'binding_uncertain'|'binding_revoked'|
+  'manual_stop'|'effects_unknown'|'dependency'|'backoff'|'capacity'|'expired'|'parent_active'|'question'|'claimed'|'not_ready'|'unavailable'|'technical_blocker';
+type ClaimStrategy = RecoveryStrategy & {strategy:string};
 export class ExecutionClaimConflict extends Error {}
 /** New parent data invalidated a verdict, not the retained worker evidence. */
 export class ExecutionDecisionConflict extends Error {}
@@ -197,7 +201,7 @@ export interface Execution {
   controlRevision?: number;
   parentContinuation?: { requestId: string; executionHash: string; evidence: string; fingerprint: string; resumedManualPause?: boolean; at: number };
   terminalAt?: number;
-  question?: { id: string; text: string; answer?: string; retainedAssessment?: boolean; eventId?: string; /** Swarm proposal: only the authenticated operator may answer. */ swarm?: true;
+  question?: { id: string; text: string; answer?: string; answerInput?: string; retainedAssessment?: boolean; eventId?: string; /** Swarm proposal: only the authenticated operator may answer. */ swarm?: true;
     /** Settled worker turn waiting for the authenticated job operator. */
     worker?: { intentKey: string; session: string } };
   /** Durable receipt for the current stalled-assessment notification. */
@@ -236,6 +240,7 @@ function operatorMarkOf(book: TaskBook | undefined, sessionKey: string): string 
   return createHash("sha256").update(JSON.stringify(sources)).digest("hex").slice(0, 32);
 }
 export interface TurnSettlement {
+  direct?: {state:DirectReceipt['state']; model?:string; dispatchFenced?:true};
   /** Rejected advisory metadata is evidence, never a reason to replay a finished runtime. */
   rejectedTaskPlan?: { plan: import("./task-lifecycle.js").TaskTodo[]; reason: string };
   taskOutcome?: TaskOutcome;
@@ -250,12 +255,13 @@ export interface TurnSettlement {
   goal?: import("./harness.js").Goal;
   consumed: string[];
 }
-export interface DurableTurn { id: string; sessionKey: string; state: "running" | "settled"; stopped?: boolean; runRejectedAt?: number;
+export interface DurableTurn { assignment?: AssignmentBinding; id: string; sessionKey: string; state: "running" | "settled"; stopped?: boolean; runRejectedAt?: number;
   /** Durable phase marker: set only when the record is created, cleared (write-ahead) before
    * the first hook, channel effect or prompt of the turn. While set, no effect has started. */
   preEffect?: true;
-  /** Durable count of retries admitted on preEffect evidence alone. */
+  capability?: Capability;
   orderRef?: TaskRef;
+  /** Durable count of retries admitted on preEffect evidence alone. */
   preEffectRetries?: number; toolEvidence?: { coverage: "unknown"; calls: Array<{ id: string; name: string; state: "pending" | "settled" | "unknown"; input?: unknown; awaitingDispatch?: string; parentToolCallId?: string; nestedFinished?: true; result?: { content: unknown; isError: boolean } }> };  settlement?: TurnSettlement; scheduledOccurrence?: { taskId: string; ref: TaskRef }; takeoverTaskId?: string; takeoverExecutionIds?: string[] }
 export type WaitAuthorityDenialReason = "ownership" | "cancelled" | "deadline" | "missing-task" | "stopped-task" | "sequence";
 export interface WaitAuthorityDenialReceipt {
@@ -267,7 +273,8 @@ export interface WaitAuthorityDenialReceipt {
   at: number;
 }
 const waitDenialReasons = ["ownership", "cancelled", "deadline", "missing-task", "stopped-task", "sequence"] as const;
-interface Ledger { version: 1; executions: Execution[]; events: ExecutionEvent[]; turns?: DurableTurn[];
+interface AssignmentReceipt extends DirectReceipt { input:string; event:number; model?:string; turn:string }
+interface Ledger { receipts?: AssignmentReceipt[]; version: 1; executions: Execution[]; events: ExecutionEvent[]; turns?: DurableTurn[];
   waitAuthorityDenials?: WaitAuthorityDenialReceipt[]; taskBook?: TaskBook }
 
 /** One host owns this ledger under the Harness home lock. Mutations become visible
@@ -408,6 +415,13 @@ export class ExecutionStore {
             Object.keys(r).some(key => !["reason", "taskId", "waitSequence", "taskWaitSequence", "turnId", "at"].includes(key)))))
         throw Error("Invalid wait authority denial receipt");
       if (data.taskBook !== undefined) validateTaskBook(data.taskBook);
+      if (data.receipts !== undefined && (!Array.isArray(data.receipts) || data.receipts.length > 2000 ||
+          new Set(data.receipts.map(r=>r?.input)).size !== data.receipts.length || data.receipts.some(r=>
+          !r || typeof r.input !== 'string' || !/^plugin:workspaces:[a-zA-Z0-9_-]{1,160}:[a-f0-9-]{36}$/.test(r.input) ||
+          typeof r.turn !== 'string' || !r.turn || !Number.isSafeInteger(r.event) || r.event < 1 || !['clear','unknown'].includes(r.effects) ||
+          r.recovered !== undefined && r.recovered !== true || r.model !== undefined && typeof r.model !== 'string' ||
+          r.capability !== undefined && !['verified','wrong_account','missing_right','wrong_connector','unknown'].includes(r.capability) ||
+          !['result','interrupted','unavailable','failed','stopped'].includes(r.state)))) throw Error('Invalid assignment receipts');
       const ids = new Set<string>();
       for (const item of data.executions) {
         if (!item || typeof item.id !== "string" || ids.has(item.id) || typeof item.parent !== "string" ||
@@ -436,6 +450,7 @@ export class ExecutionStore {
         if (item.question !== undefined && (!item.question || typeof item.question.id !== "string" || !item.question.id ||
             typeof item.question.text !== "string" || !item.question.text.trim() || item.question.text.length > 8000 ||
             (item.question.answer !== undefined && (typeof item.question.answer !== "string" || item.question.answer.length > 8000)) ||
+            (item.question.answerInput !== undefined && (!item.question.answer || typeof item.question.answerInput !== 'string' || !item.question.answerInput.startsWith(item.parent+':'))) ||
             (item.question.retainedAssessment !== undefined && typeof item.question.retainedAssessment !== "boolean") ||
             (item.question.swarm !== undefined && (item.question.swarm !== true || item.question.retainedAssessment)) ||
             (item.question.worker !== undefined && (!item.question.worker || item.question.swarm || item.question.retainedAssessment ||
@@ -530,6 +545,8 @@ export class ExecutionStore {
               exactToolInput(call.result.content);
             }
           }
+          if (turn.capability !== undefined && !['verified','wrong_account','missing_right','wrong_connector','unknown'].includes(turn.capability)) throw Error('Invalid turn capability');
+          if (turn.assignment && (!validAssignment(turn.assignment) || !turn.assignment.input.startsWith(turn.sessionKey+':'))) throw Error('Invalid turn assignment');
           if (turn.orderRef !== undefined && (!turn.orderRef || typeof turn.orderRef.id !== "string" || !turn.orderRef.id || !Number.isSafeInteger(turn.orderRef.generation) || turn.orderRef.generation < 1)) throw Error("Invalid turn order binding");
           if (turn.takeoverTaskId !== undefined && (typeof turn.takeoverTaskId !== "string" || !turn.takeoverTaskId)) throw Error("Invalid takeover task");
           if (turn.takeoverExecutionIds !== undefined && (!Array.isArray(turn.takeoverExecutionIds) || turn.takeoverExecutionIds.some(id => typeof id !== "string" || !id))) throw Error("Invalid takeover executions");
@@ -723,8 +740,13 @@ export class ExecutionStore {
   }
   /** A validator can stall without ever asking Main a question. Only a retained
    * current-step report under the original mandate warrants that handoff. */
+  private technicalBlocker(task: Execution): boolean {
+    if (task.strategy !== 'sequential' || !task.checkpoint || task.diagnosticCode !== 'assessment-stalled') return false;
+    try { return JSON.parse(task.checkpoint).assessment?.receipt?.owner === 'runtime-operator'; }
+    catch { return false; }
+  }
   private retainedStall(task: Execution): boolean {
-    if (!task.intent) return false;
+    if (!task.intent || this.technicalBlocker(task)) return false;
     if (task.question) return !!task.question.retainedAssessment && task.question.answer !== undefined;
     // A prior parent reconciliation must not create another automatic feedback loop.
     if (task.diagnosticCode !== "assessment-stalled" || task.strategy !== "sequential" ||
@@ -790,6 +812,24 @@ export class ExecutionStore {
     if (turn && turn.sessionKey !== sessionKey) throw Error("Turn identity conflict");
     return turn ? structuredClone(turn) : undefined;
   }
+  directReceipt(parent:string, messageId:string): DirectReceipt | undefined {
+    const input=deliveryKey(parent,messageId);
+    if (!input) return;
+    const running=this.data.turns?.find(t=>t.assignment?.input===input && t.state==='running');
+    const saved=this.data.receipts?.find(r=>r.input===input);
+    const capability=running?.capability ?? saved?.capability;
+    if (running) return {state:running.stopped?'stopped':'running',effects:'unknown',...(capability ? {capability} : {})};
+    if (!saved) return;
+    return {state:saved.state,effects:saved.effects,...(saved.recovered ? {recovered:true} : {}),...(capability ? {capability} : {})};
+  }
+  recordCapability(input:string, capability:Capability): Promise<void> {
+    return this.mutate(draft=>{
+      if (!['verified','wrong_account','missing_right','wrong_connector','unknown'].includes(capability)) throw Error('Invalid capability');
+      const target=draft.turns?.find(t=>t.assignment?.input===input && t.state==='running' && !t.stopped) ?? draft.receipts?.find(r=>r.input===input);
+      if (!target) throw Error('No matching assignment');
+      target.capability=capability;
+    });
+  }
   /** Called only after the inbox/outbox completion snapshot is durable. An
    * unresolved dispatcher intent still needs its worker settlement on restart. */
   acknowledgeTurn(id: string, sessionKey: string): Promise<void> {
@@ -831,7 +871,7 @@ export class ExecutionStore {
       (turn.toolEvidence?.calls ?? []).filter((call): call is typeof call & { state: "pending" | "unknown" } => call.state !== "settled")
         .map(call => ({ turnId: turn.id, id: call.id, name: call.name, state: call.state })));
   }
-  beginTurn(id: string, sessionKey: string, scheduledOccurrence?: { taskId: string; ref: TaskRef }, takeoverTaskId?: string, reconcileRunningChildren = false, orderRef?: TaskRef): Promise<void> {
+  beginTurn(id: string, sessionKey: string, scheduledOccurrence?: { taskId: string; ref: TaskRef }, takeoverTaskId?: string, reconcileRunningChildren = false, orderRef?: TaskRef, assignment?: AssignmentBinding): Promise<void> {
     return this.mutate(draft => {
       if (typeof id !== "string" || !id || typeof sessionKey !== "string" || !sessionKey) throw Error("Invalid turn identity");
       const turns = draft.turns ??= [];
@@ -842,6 +882,10 @@ export class ExecutionStore {
       if (takeoverTaskId && !reconcileRunningChildren && draft.executions.some(task => task.parent === sessionKey && task.dependency?.taskId === takeoverTaskId && task.status === "running" &&
           (!old?.takeoverExecutionIds || old.takeoverExecutionIds.includes(task.id))))
         throw new ExecutionClaimConflict("Worker currently executing this task");
+      if (assignment && (!validAssignment(assignment) || !assignment.input.startsWith(sessionKey+':') ||
+          old && JSON.stringify(old.assignment)!==JSON.stringify(assignment) ||
+          draft.turns?.some(t=>t.id!==id && t.assignment?.input===assignment.input) || draft.receipts?.some(r=>r.input===assignment.input)))
+        throw Error('Conflicting assignment delivery');
       if (orderRef && old?.orderRef && (old.orderRef.id !== orderRef.id || old.orderRef.generation !== orderRef.generation)) throw Error("Turn order identity conflict");
       if (takeoverTaskId && old?.takeoverTaskId && old.takeoverTaskId !== takeoverTaskId) throw Error("Turn takeover identity conflict");
       // Include running children too: their current token remains valid, but a
@@ -855,7 +899,7 @@ export class ExecutionStore {
           throw Error("Retained turn limit reached; reconcile before executing more work");
         // Only a NEW record can assert that nothing has run yet. An existing record (restart,
         // yield, legacy) keeps whatever phase evidence it already has.
-        turns.push({ id, sessionKey, state: "running", preEffect: true, ...(orderRef ? { orderRef: structuredClone(orderRef) } : {}), ...(scheduledOccurrence ? { scheduledOccurrence: structuredClone(scheduledOccurrence) } : {}), ...(takeoverTaskId ? { takeoverTaskId, takeoverExecutionIds } : {}) });
+        turns.push({ id, sessionKey, state: "running", preEffect: true, ...(assignment ? {assignment:structuredClone(assignment)} : {}), ...(orderRef ? { orderRef: structuredClone(orderRef) } : {}), ...(scheduledOccurrence ? { scheduledOccurrence: structuredClone(scheduledOccurrence) } : {}), ...(takeoverTaskId ? { takeoverTaskId, takeoverExecutionIds } : {}) });
       } else if (takeoverTaskId && old.state === "running") {
         old.takeoverTaskId = takeoverTaskId;
         old.takeoverExecutionIds ??= takeoverExecutionIds;
@@ -1035,7 +1079,7 @@ export class ExecutionStore {
     })) };
   }
   stopTurn(id: string, sessionKey: string): Promise<void> {
-    return this.mutateTurn(id, draft => {
+    return this.mutate(draft => {
       const turn = draft.turns?.find(item => item.id === id);
       if (turn && turn.sessionKey !== sessionKey) throw Error("Turn identity conflict");
       if (!turn) {
@@ -1044,6 +1088,8 @@ export class ExecutionStore {
         return;
       }
       turn.stopped = true;
+      const receipt = turn.assignment && draft.receipts?.find(r=>r.turn===id);
+      if (receipt) { receipt.state='stopped'; receipt.effects='unknown'; }
       if (turn.settlement) turn.settlement = this.stoppedSettlement(turn.settlement);
     });
   }
@@ -1113,6 +1159,22 @@ export class ExecutionStore {
           generation: ref.generation, revision: order.revision, digest, reason: "NO_REPLY" });
         validateTaskBook(book!);
       }
+      const direct = committed.direct;
+      if (direct?.state === 'result' && direct.model && !turn.stopped) {
+        // Only a later successful model turn is recovery evidence, not a responsive HTTP probe.
+        for (const prior of draft.receipts ?? []) if (prior.model === direct.model && prior.state === 'unavailable') prior.recovered = true;
+      }
+      if (turn.assignment) {
+        const {event,input} = turn.assignment;
+        const state = turn.stopped ? 'stopped' : direct?.state ?? 'interrupted';
+        // Empty observational logs are not proof. Require either the write-ahead pre-effect
+        // marker or a runtime with a mandatory pre-dispatch barrier AND zero dispatches.
+        const clear = !turn.stopped && !turn.runRejectedAt && !turn.toolEvidence?.calls.length &&
+          (turn.preEffect || direct?.dispatchFenced && !committed.consumed.length);
+        const receipt: AssignmentReceipt = {input,event,turn:id,state,effects:clear ? 'clear' : 'unknown',
+          ...(direct?.model ? {model:direct.model} : {}),...(turn.capability ? {capability:turn.capability} : {})};
+        draft.receipts = [...draft.receipts ?? [], receipt].slice(-2000);
+      }
       turn.state = "settled";
       turn.settlement = committed;
       retireSettledPayloads(turn);
@@ -1161,9 +1223,43 @@ export class ExecutionStore {
   derivedParent(ref: TaskRef): TaskRef | undefined {
     return structuredClone(this.data.taskBook?.tasks.find(t => t.id === ref.id)?.derivedFrom);
   }
-  taskIsOpen(ref: TaskRef): boolean { return !!this.data.taskBook && taskOpen(this.data.taskBook, ref); }
-  executionTaskAllowed(execution: Execution): boolean {
-    return execution.dependency?.taskRef ? this.taskIsOpen(execution.dependency.taskRef) : !this.retention.enforceTaskAuthority;
+  private authority(ref: TaskRef | undefined, data: Ledger): AdmissionReason | undefined {
+    if (!ref) return this.retention.enforceTaskAuthority ? 'order_missing' : undefined;
+    const order = data.taskBook?.tasks.find(t => t.id === ref.id);
+    if (!order) return 'order_missing';
+    if (order.generation !== ref.generation) return 'generation_mismatch';
+    if (order.operatorStatus !== 'open') return order.operatorStatus === 'unresolved' ? 'order_unresolved' : 'order_closed';
+    const binding = order.assignment;
+    if (binding?.revoked) return 'binding_revoked';
+    if (binding && (binding.generation !== ref.generation || binding.expiresAt !== undefined && binding.expiresAt <= this.now())) return 'binding_uncertain';
+  }
+  taskIsOpen(ref: TaskRef): boolean { return !this.authority(ref,this.data); }
+  executionTaskAllowed(execution: Execution): boolean { return !this.authority(execution.dependency?.taskRef,this.data); }
+  admission(task: Execution, strategy?: ClaimStrategy, policy?: ExecutionRecoveryPolicy, capacity = true, data = this.data): AdmissionReason | undefined {
+    const authority = this.authority(task.dependency?.taskRef,data);
+    if (authority) return authority;
+    if (task.parentStopped || task.diagnosticCode === 'manual-pause' || task.graph?.pausedByGroup) return 'manual_stop';
+    if (task.ownershipHold || task.recoveryEnrollment === 'held-legacy') return 'effects_unknown';
+    if (task.dependency?.expiresAt !== undefined && task.dependency.expiresAt <= this.now()) return 'expired';
+    if (this.technicalBlocker(task)) return 'technical_blocker';
+    if (this.parentOwnsTask(task,data.turns)) return 'parent_active';
+    if (task.status === 'running') return task.token ? 'claimed' : 'effects_unknown';
+    if (task.question && task.question.answer === undefined) return 'question';
+    if (!graphReady(task,data.executions)) return 'dependency';
+    if (task.status !== 'ready') return task.intent ? 'effects_unknown' : 'not_ready';
+    if (!this.assessmentDue(task)) return 'backoff';
+    if (task.intent ? recoveryBlock(task,strategy?.strategy === task.strategy ? strategy : undefined,policy) :
+        task.workerRetry && policy?.evaluate(structuredClone(task))) return 'effects_unknown';
+    if (!capacity) return 'capacity';
+  }
+  /** Revocation never reopens a task, refreshes the activity clock or grants a new generation. */
+  revokeAssignment(ref: TaskRef, input: string, event: number): Promise<void> {
+    return this.mutate(draft => {
+      const task = draft.taskBook?.tasks.find(t => t.id === ref.id && t.generation === ref.generation);
+      const a = task?.assignment;
+      if (!a || a.input !== input || a.event !== event || a.generation !== ref.generation) throw Error('Assignment changed');
+      for (const related of draft.taskBook!.tasks) if (related.assignment?.input===input && related.assignment.event===event) related.assignment.revoked=true;
+    });
   }
   /** Synchronous acceptance-time ingress sequence (clock-independent order). Durable through
    * the input that carries it; every ledger-issued sequence stays above all reservations. */
@@ -1175,10 +1271,19 @@ export class ExecutionStore {
   observeSourceSeq(seq: number): void {
     if (Number.isSafeInteger(seq) && seq >= 1) this.seqFloor = Math.max(this.seqFloor, seq);
   }
-  enrollTask(sessionKey: string, taskId: string, original: string, sourceId: string, kind: "operator" | "schedule" | "legacy" | "derived", reservedSeq?: number, backgroundJob?: true, parent?: TaskRef): Promise<TaskRef> {
+  enrollTask(sessionKey: string, taskId: string, original: string, sourceId: string, kind: "operator" | "schedule" | "legacy" | "derived", reservedSeq?: number, backgroundJob?: true, parent?: TaskRef, assignment?: AssignmentBinding): Promise<TaskRef> {
     return this.mutate(draft => {
       const book = draft.taskBook ??= { tasks: [], bindings: [] };
       const ref = enrollTask(book, { sessionKey, taskId }, original, sourceId, kind, this.now(), reservedSeq, backgroundJob, parent);
+      const task = book.tasks.find(t => t.id === ref.id)!;
+      const source = parent ? book.tasks.find(t => t.id === parent.id)?.assignment : assignment;
+      if (source) {
+        if (!validAssignment(source) || source.input !== sessionKey + ':' + source.input.split(':').at(-1) ||
+            !parent && kind !== 'operator' || parent && this.authority(parent,draft)) throw Error('Invalid assignment source');
+        const binding = {...structuredClone(source), generation:ref.generation};
+        if (task.assignment && !same(mirror(task.assignment),binding)) throw Error('Assignment identity conflict');
+        task.assignment = binding;
+      }
       for (const execution of draft.executions) if (execution.parent === sessionKey && execution.dependency?.taskId === taskId && !execution.dependency.taskRef) {
         if (execution.dependency.original !== original) throw Error("Execution/task original scope conflict");
         execution.dependency = { ...execution.dependency, taskRef: structuredClone(ref) };
@@ -1326,11 +1431,19 @@ export class ExecutionStore {
   parkableJobs(parkedMs: number): string[] {
     const book = this.data.taskBook; return book ? parkableJobIds(book, this.now(), parkedMs) : [];
   }
-  parkTasks(ids: readonly string[], parkedMs: number): Promise<string[]> {
+  parkTasks(ids: readonly string[], parkedMs: number, idle: (id:string)=>boolean = ()=>true): Promise<string[]> {
+    const expected = new Map(this.data.taskBook?.tasks.filter(t=>ids.includes(t.id)).map(t=>[t.id,t.generation]));
     const wanted = new Set(ids);
     return this.mutate(async draft => {
       if (!draft.taskBook) return [];
-      for (const task of draft.taskBook.tasks) if (wanted.has(task.id)) await this.archiveTaskReceipts(task);
+      for (const task of draft.taskBook.tasks) if (wanted.has(task.id) && !task.assignment) await this.archiveTaskReceipts(task);
+      for (const task of draft.taskBook.tasks) if (wanted.has(task.id)) {
+        if (expected.get(task.id) !== task.generation || task.assignment || !idle(task.id) ||
+            draft.turns?.some(t=>t.orderRef?.id===task.id && (t.state==='running' || t.toolEvidence?.calls.some(c=>c.state!=='settled'))) ||
+            draft.executions.some(e=>e.dependency?.taskRef?.id===task.id && (e.token || e.intent || e.ownershipHold || e.status==='ready' || e.status==='running' ||
+              e.question && e.question.answer===undefined || e.workerRetry || e.assessmentRetryAt || e.assessmentHold || e.diagnosticCode?.startsWith('assessment-') || e.diagnosticCode==='manual-pause')))
+          wanted.delete(task.id);
+      }
       const parked = parkJobs(draft.taskBook, wanted, this.now(), parkedMs); validateTaskBook(draft.taskBook); return parked;
     }, undefined, data => !data.taskBook || !parkableJobIds(data.taskBook, this.now(), parkedMs).some(id => wanted.has(id))).then(ids => ids ?? []);
   }
@@ -1355,11 +1468,11 @@ export class ExecutionStore {
     const found = this.data.executions.find(item => (parent === undefined || item.parent === parent) && predicate(item));
     return found && structuredClone(found);
   }
-  dispatchViews(parent: string, ids: readonly string[]): Record<string, DispatchView> {
+  dispatchViews(parent: string, ids: readonly string[], admission: (row: Execution)=>AdmissionReason|undefined = row=>this.admission(row)): Record<string, DispatchView> {
     const wanted = new Set(ids.slice(0,64)), result: Record<string,DispatchView> = Object.create(null);
     for (const task of this.data.executions) {
       if (task.parent !== parent || !wanted.has(task.id)) continue;
-      const status = dispatchView(task,this.data.executions,row=>this.executionTaskAllowed(row),this.now());
+      const status = dispatchView(task,this.data.executions,row=>this.executionTaskAllowed(row),this.now(),admission(task));
       if (status) result[task.id] = status;
     }
     return result;
@@ -1388,7 +1501,7 @@ export class ExecutionStore {
       if (![parent, requestId, input, strategy].every(value => typeof value === "string" && value.trim()) || input.length > 1024 * 1024 ||
           !Number.isSafeInteger(strategyVersion) || strategyVersion < 1) throw Error("Invalid execution submission");
       if (this.retention.enforceTaskAuthority && !dependency?.taskRef) throw Error("Operator task authority required for delegation");
-      if (dependency?.taskRef && (!draft.taskBook || !taskOpen(draft.taskBook, dependency.taskRef))) throw Error("Operator task is closed, unresolved or stale");
+      if (dependency?.taskRef && this.authority(dependency.taskRef,draft)) throw Error("Operator task is closed, unresolved or stale");
       const old = draft.executions.find(item => item.parent === parent && item.requestId === requestId) ?? await this.archived(parent, requestId);
       if (old) {
         if (old.dependency?.taskId !== dependency?.taskId) throw Error("execution-context-mismatch: requestId belongs to another task");
@@ -1511,19 +1624,31 @@ export class ExecutionStore {
       this.event(draft, root, 'status', `Parallelplan: ${size} reguläre Worker, ${edges.filter(e => !e.length).length} sofort bereit, danach Abgleich.`);
     });
   }
-  claim(id: string, current?: RecoveryStrategy & { strategy: string }, policy?: ExecutionRecoveryPolicy): Promise<Execution> {
+  expireExecution(id: string): Promise<void> {
+    return this.mutate(draft => {
+      const task = this.find(draft,id);
+      if (this.admission(task,undefined,undefined,true,draft) !== 'expired' || task.token ||
+          !(task.status === 'ready' || ['runtime-failure','worker-failed'].includes(task.diagnosticCode ?? ''))) return;
+      task.status = task.intent ? 'blocked' : 'paused';
+      // A retry also needs its retained recovery explanation. A first start has only the typed deadline diagnostic.
+      if (task.workerRetry || task.intent || ['runtime-failure','worker-failed'].includes(task.diagnosticCode ?? ''))
+        task.recoveryReason = 'Execution mandate deadline expired; no automatic work is authorized.';
+      task.diagnosticCode = 'deadline-expired'; delete task.workerRetry; delete task.assessmentRetryAt;
+      this.event(draft,task,'status','deadline-expired');
+    });
+  }
+  claim(id: string, current?: ClaimStrategy, policy?: ExecutionRecoveryPolicy, capacity = ()=>true): Promise<Execution> {
     return this.mutate(draft => {
       const task = this.find(draft, id);
-      if (!graphReady(task, draft.executions)) throw new ExecutionClaimConflict('Waiting for dependencies');
-      if (this.retention.enforceTaskAuthority && !task.dependency?.taskRef) throw new ExecutionClaimConflict("Operator task authority missing");
-      if (task.dependency?.taskRef && (!draft.taskBook || !taskOpen(draft.taskBook, task.dependency.taskRef))) throw new ExecutionClaimConflict("Operator task is closed or stale");
-      if (this.parentOwnsTask(task, draft.turns))
-        throw new ExecutionClaimConflict("Parent is executing this task");
-      if (task.recoveryEnrollment === "held-legacy" || task.status !== "ready" || !this.assessmentDue(task))
-        throw new ExecutionClaimConflict("Execution not ready");
-      const reason = task.intent ? recoveryBlock(task, current?.strategy === task.strategy ? current : undefined, policy)
-        : task.workerRetry ? policy?.evaluate(structuredClone(task)) : undefined;
-      if (reason) throw Error(reason);
+      const reason = this.admission(task,current,policy,capacity(),draft);
+      if (reason) {
+        if (reason === 'effects_unknown' && task.intent && task.status === 'ready') {
+          const detail = recoveryBlock(task,current?.strategy === task.strategy ? current : undefined,policy);
+          if (detail) throw Error(detail);
+        }
+        throw new ExecutionClaimConflict(reason === 'parent_active' ? 'Parent is executing this task' : reason === 'dependency' ? 'Waiting for dependencies' :
+          reason === 'order_missing' ? 'Operator task authority missing' : reason.startsWith('order_') || reason === 'generation_mismatch' ? 'Operator task is closed or stale' : 'Execution not ready: '+reason);
+      }
       const claimedRecoveryAction = task.recoveryGrant?.restarts === task.restarts ? task.recoveryGrant.action : undefined;
       delete task.recoveryGrant;
       delete task.execution; // A new attempt has no observed selection yet.
@@ -1625,8 +1750,7 @@ export class ExecutionStore {
   workerProgress(id: string, token: string, text: string): Promise<boolean> {
     return this.mutate(draft => {
       const task = this.owned(draft, id, token);
-      const allowed = task.dependency?.taskRef
-        ? !!draft.taskBook && taskOpen(draft.taskBook, task.dependency.taskRef) : !this.retention.enforceTaskAuthority;
+      const allowed = !this.authority(task.dependency?.taskRef,draft);
       if (!allowed || task.parentStopped || task.ownershipHold || task.parent.startsWith("cron-followup:") ||
           executionTarget(task, undefined)?.channel !== "workspaces") throw Error("No owning Workspace chat for progress");
       if (task.dependency?.expiresAt !== undefined && task.dependency.expiresAt <= this.now()) throw new ExecutionDeadlineExpired();
@@ -1656,6 +1780,7 @@ export class ExecutionStore {
       if (typeof key !== "string" || !key.trim() || !["safe", "unsafe"].includes(replay)) throw Error("Invalid effect intent");
       const task = this.owned(draft, id, token);
       this.checkDecisionRevision(task, decisionRevision);
+      if (this.authority(task.dependency?.taskRef,draft)) throw new ExecutionClaimConflict('Execution authority changed');
       if (task.intent) throw Error("Resolve previous effect intent first");
       task.intent = { key, replay, ...(route ? { route: structuredClone(route) } : {}) };
     });
@@ -1705,7 +1830,7 @@ export class ExecutionStore {
       if (worker) {
         const ref = task.dependency?.taskRef;
         const book = draft.taskBook;
-        if (swarm || retainedAssessment || !ref || !book || !taskOpen(book, ref) || !book.tasks.some(row => row.id === ref.id && row.backgroundJob))
+        if (swarm || retainedAssessment || !ref || !book || this.authority(ref,draft) || !book.tasks.some(row => row.id === ref.id && row.backgroundJob))
           throw Error("Worker questions require an open background job");
         // A question parks the current turn; it does not admit new work or
         // approve the report. Preserve any concurrent steering for the next
@@ -1758,6 +1883,15 @@ export class ExecutionStore {
       this.event(draft,node,'status',`Graph decision ${requestId} pending`);
     }
   }
+  private wakeDecision(draft: Ledger, task: Execution, wake?: (task: Readonly<Execution>)=>boolean): void {
+    if (task.token || task.recoveryReason || !wake?.(structuredClone(task))) return;
+    // Only the trusted strategy can prove the intent is a retained, read-only assessment.
+    const candidate: Execution = {...task,status:'ready',intent:undefined};
+    if (this.admission(candidate,undefined,undefined,true,draft)) return;
+    task.status = 'ready';
+    delete task.assessmentRetryAt;
+    if (task.workerRetry) task.workerRetry.nextAt = this.now();
+  }
   recordDecision(parent: string, id: string, requestId: string, text: string,
       wake?: (task: Readonly<Execution>) => boolean, expectedRevision?: number): Promise<ExecutionDecision> {
     return this.mutate(async draft => {
@@ -1781,13 +1915,7 @@ export class ExecutionStore {
         throw Error("Execution decision data limit reached; use plugin_dispatch_decisions consolidate for explicitly superseded applied steering, originals remain archived");
       receipts.push(receipt);
       this.propagateGraphDecision(draft,task,receipt);
-      if (!task.token && !task.recoveryReason && !(task.question && task.question.answer === undefined) && wake?.(structuredClone(task))) {
-        if (["blocked", "paused"].includes(task.status) && task.diagnosticCode !== "manual-pause") task.status = "ready";
-        if (task.status === "ready") {
-          delete task.assessmentRetryAt;
-          if (task.workerRetry) task.workerRetry.nextAt = this.now();
-        }
-      }
+      this.wakeDecision(draft,task,wake);
       this.event(draft, task, "status", `Decision recorded: ${requestId}; pending strategy consumption`);
       return receipt;
     });
@@ -1846,10 +1974,7 @@ export class ExecutionStore {
       }
       task.decisions = active;
       this.propagateGraphDecision(draft,task,receipt);
-      if (!task.token && !task.recoveryReason && !(task.question && task.question.answer === undefined) && wake?.(structuredClone(task))) {
-        if (["blocked", "paused"].includes(task.status) && task.diagnosticCode !== "manual-pause") task.status = "ready";
-        if (task.status === "ready") { delete task.assessmentRetryAt; if (task.workerRetry) task.workerRetry.nextAt = this.now(); }
-      }
+      this.wakeDecision(draft,task,wake);
       this.event(draft, task, "status", `Decision consolidated: ${requestId}; ${old.length} originals archived, pending strategy consumption`);
       return receipt;
     });
@@ -1946,13 +2071,25 @@ export class ExecutionStore {
       delete task.token;
     });
   }
+  /** A transport ack is not a worker answer. Return only the exact committed command's follow-up phase. */
+  answerReceipt(parent: string, messageId: string) {
+    const input = deliveryKey(parent,messageId);
+    if (!input) return;
+    const matches = this.data.executions.filter(e=>e.parent===parent && e.question?.answerInput===input && e.question.answer !== undefined);
+    if (matches.length !== 1) return;
+    const row=matches[0]!;
+    if (this.authority(row.dependency?.taskRef,this.data) || row.parentStopped) return;
+    return row.status;
+  }
   /** operator: authenticated operator command ingress, never a model tool. */
   /** `swarmRevision`: proposal reference the operator answered (`v1`, …); checked inside the same mutation. */
-  answer(parent: string, id: string, questionId: string, text: string, operator = false, swarmRevision?: string, backgroundJob?: TaskRef): Promise<void> {
+  answer(parent: string, id: string, questionId: string, text: string, operator = false, swarmRevision?: string, backgroundJob?: TaskRef, answerInput?: string): Promise<void> {
     return this.mutate(draft => {
       const task = this.find(draft, id);
       if (task.parent !== parent || task.parentStopped || (task.intent && !task.question?.retainedAssessment) || task.status !== "paused" ||
           task.question?.id !== questionId || task.question.answer !== undefined) throw Error("Question no longer awaiting an answer");
+      if (this.authority(task.dependency?.taskRef,draft) || task.ownershipHold || task.diagnosticCode === 'manual-pause' ||
+          (task.dependency?.expiresAt !== undefined && task.dependency.expiresAt <= this.now())) throw Error('Question no longer valid (held, stale or expired)');
       if (backgroundJob && (!operator || task.question.swarm || task.ownershipHold || task.dependency?.taskRef?.id !== backgroundJob.id ||
           task.dependency.taskRef.generation !== backgroundJob.generation || !draft.taskBook || !taskOpen(draft.taskBook, backgroundJob) ||
           (task.dependency.expiresAt !== undefined && task.dependency.expiresAt <= this.now()))) throw Error("Background job question is no longer eligible");
@@ -1966,6 +2103,10 @@ export class ExecutionStore {
           throw Error("The swarm proposal is no longer valid (held, revoked or expired)");
       }
       if (typeof text !== "string" || !text.trim() || text.length > 8000) throw Error("Invalid answer");
+      if (operator && backgroundJob && answerInput && deliveryKey(parent,answerInput.slice(parent.length+1))===answerInput) {
+        if (draft.executions.some(e=>e.question?.answerInput===answerInput)) throw Error('Answer already consumed');
+        task.question.answerInput=answerInput;
+      }
       task.question.answer = text;
       task.status = "ready";
       if (task.workerRetry) task.workerRetry.nextAt = this.now();
@@ -2076,6 +2217,7 @@ export class ExecutionStore {
       this.event(draft, task, "status", scheduled
         ? "Interne Ausführungsunterbrechung; automatischer Wiederanlauf nach Backoff, keine Nutzeraktion erforderlich."
         : task.assessmentHold ? "Aufgabe wartet auf eine externe Voraussetzung. Ohne neue Informationen keine weiteren automatischen Prüfungen; bisherige Ergebnisse bleiben erhalten."
+        : this.technicalBlocker(task) ? 'Technische Prüfung erschöpft; Runtime-Operator muss den erhaltenen Bericht prüfen.'
         : code === "assessment-stalled" ? message(resolveLanguage({}, { kind: "conversation", language: task.dependency?.anchor?.language }), "dispatcher.assessmentStalled")
         : code === "deadline-expired" ? `${task.status}: deadline-expired`
         : task.diagnosticCode === "retry-exhausted" ? `${task.status}: retry-exhausted; automatische Wiederanläufe beendet nach ${this.workerRecoveryLimit()} Versuchen. Manuelle Intervention erforderlich: Aufgabe explizit fortsetzen oder abbrechen.`
@@ -2090,7 +2232,7 @@ export class ExecutionStore {
   retryWorker(id: string, strategy: RecoveryStrategy, policy?: ExecutionRecoveryPolicy): Promise<void> {
     return this.mutate(draft => {
       const task = this.find(draft, id);
-      if (this.parentOwnsTask(task, draft.turns)) return;
+      if (this.parentOwnsTask(task, draft.turns) || this.authority(task.dependency?.taskRef,draft)) return;
       const reason = task.recoveryReason;
       if (this.scheduleWorkerRetry(task, strategy, policy, false))
         this.event(draft, task, "status", "Interne Pause mit dauerhaftem automatischem Wiederanlauf und Backoff; keine Nutzeraktion erforderlich.");
@@ -2215,7 +2357,7 @@ export class ExecutionStore {
         }
         // Reconstruct one durable parent notice for the historical retry-loop
         // signature. No claim, assessment, effect or authorization is changed.
-        if (enabled(task) && task.status === "blocked" && ["retry-exhausted", "assessment-stalled"].includes(task.diagnosticCode ?? "") &&
+        if (enabled(task) && !this.technicalBlocker(task) && task.status === "blocked" && ["retry-exhausted", "assessment-stalled"].includes(task.diagnosticCode ?? "") &&
             // Do not mass-enroll historical questionless holds. New stalls commit
             // their notice atomically with fail(); pending outbox rows survive restart.
             task.question?.retainedAssessment && task.question.answer !== undefined && task.intent &&
@@ -2321,6 +2463,7 @@ export class ExecutionStore {
         return;
       }
       if (executionRecoveryHash(task) !== executionHash) throw Error("Execution changed; inspect fresh evidence");
+      if (this.technicalBlocker(task) || this.authority(task.dependency?.taskRef,draft)) throw Error('Execution authority remains held');
       if (!["blocked", "paused"].includes(task.status) || task.token || task.parentStopped || task.ownershipHold ||
           task.recoveryEnrollment === "held-legacy" || task.diagnosticCode === "manual-pause" && !resumePaused || task.recoveryGrant ||
           task.question && task.question.answer === undefined || task.dependency?.expiresAt !== undefined && task.dependency.expiresAt <= this.now()) throw Error("Execution authority remains held");
@@ -2342,7 +2485,7 @@ export class ExecutionStore {
     if (!actor.trim() || !evidence.trim() || evidence.length > 8000) return Promise.reject(Error("Actor and bounded evidence required"));
     return this.mutate(draft => {
       const task = this.find(draft, id);
-      if (task.parent !== parent || task.parentStopped || !["blocked", "paused"].includes(task.status) || (task.question && task.question.answer === undefined)) throw Error("Execution cannot be resolved");
+      if (this.technicalBlocker(task) || this.authority(task.dependency?.taskRef,draft) || task.parent !== parent || task.parentStopped || !["blocked", "paused"].includes(task.status) || (task.question && task.question.answer === undefined)) throw Error("Execution cannot be resolved");
       if (!task.recoverySession && task.token && task.intent) task.recoverySession = `dispatch:${task.id}:${task.token}`;
       delete task.token;
       (task.resolutions ??= []).push({ actor, action, evidence, at: this.now() });

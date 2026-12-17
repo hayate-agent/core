@@ -12,7 +12,21 @@ export interface TaskReceipt {
   id: string; kind: "created" | "legacy-held" | "operator-close" | "operator-reopen" | "clarification" | "outcome" | "inactivity" | "scheduled-silence" | "evidence-close" | "agent-steer" | "agent-close";
   at: number; sourceId: string; generation: number; revision: number; digest: string; reason?: string;
 }
+export interface AssignmentBinding {
+  event: number; task: string; input: string; expiresAt?: number;
+  requirement?: { capability: 'forgejo.review'; account: string; repository: string };
+}
+export function validAssignment(a: AssignmentBinding): boolean {
+  const r = a?.requirement;
+  return !!a && Number.isSafeInteger(a.event) && a.event > 0 && typeof a.task === 'string' &&
+    /^task\.[A-Za-z0-9_-]{1,48}\.[A-Za-z0-9_-]{48}$/.test(a.task) && typeof a.input === 'string' &&
+    /^plugin:workspaces:[A-Za-z0-9_-]{1,160}:[a-f0-9-]{36}$/.test(a.input) &&
+    (a.expiresAt === undefined || Number.isSafeInteger(a.expiresAt)) &&
+    (r === undefined || !!r && r.capability === 'forgejo.review' && typeof r.account === 'string' && /^[a-zA-Z0-9_.-]{1,100}$/.test(r.account) &&
+      typeof r.repository === 'string' && /^https:\/\/[a-zA-Z0-9.-]+(?::[0-9]+)?\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(r.repository));
+}
 export interface CoreTask {
+  assignment?: AssignmentBinding & { generation: number; revoked?: true };
   id: string; generation: number; revision: number;
   operatorStatus: "open" | "done" | "unresolved";
   original: string;
@@ -74,6 +88,8 @@ export function validateTaskBook(book: TaskBook): void {
           !Number.isSafeInteger(r.generation) || r.generation < 1 || r.generation > t.generation ||
           !Number.isSafeInteger(r.revision) || r.revision < 1 || r.revision > t.revision || !/^[a-f0-9]{64}$/.test(r.digest) || r.reason !== undefined && !nonempty(r.reason, 8000) ||
           !["created", "legacy-held", "operator-close", "operator-reopen", "clarification", "outcome", "inactivity", "scheduled-silence", "evidence-close", "agent-steer", "agent-close"].includes(r.kind))) throw Error("Invalid core task");
+    if (t.assignment !== undefined && (!validAssignment(t.assignment) || !Number.isSafeInteger(t.assignment.generation) ||
+        t.assignment.generation < 1 || t.assignment.generation > t.generation || (t.assignment.revoked !== undefined && t.assignment.revoked !== true))) throw Error('Invalid assignment binding');
     if (t.receiptArchive && (!/^[a-f0-9]{64}$/.test(t.receiptArchive.head) || !Number.isSafeInteger(t.receiptArchive.count) || t.receiptArchive.count < 1)) throw Error("Invalid task receipt archive");
     ids.add(t.id); if (t.plan) validatePlan(t, t.plan);
   }
@@ -326,7 +342,7 @@ export function commitTaskOutcome(book: TaskBook, update: TaskOutcome, now: numb
 export function expireInactiveTasks(book: TaskBook, now: number, inactivityMs: number): string[] {
   if (!Number.isSafeInteger(inactivityMs) || inactivityMs < 60000) throw Error("Explicit inactivity interval required");
   const closed: string[] = [];
-  for (const task of book.tasks) if (task.operatorStatus === "open" && !task.scheduled && now - task.lastOperatorAt >= inactivityMs) {
+  for (const task of book.tasks) if (task.operatorStatus === "open" && !task.scheduled && !task.assignment && now - task.lastOperatorAt >= inactivityMs) {
     task.operatorStatus = "done"; task.revision++;
     receipt(task, `idle:${task.generation}:${task.lastOperatorAt}`, "inactivity", "host-inactivity-policy", now, taskDigest([inactivityMs, task.lastOperatorAt])); closed.push(task.id);
   }
@@ -342,7 +358,7 @@ export const PARKED_JOB_MS = 6 * 3600_000;
 const PARKABLE_TECHNICAL_STATES: ReadonlySet<string> = new Set(["blocked", "failed", "unknown", "open", "completed", "waiting"]);
 export function parkableJobIds(book: TaskBook, now: number, parkedMs: number): string[] {
   if (!Number.isSafeInteger(parkedMs) || parkedMs < 60000) throw Error("Explicit parked-job interval required");
-  return book.tasks.filter(t => t.operatorStatus === "open" && t.backgroundJob === true && !t.scheduled &&
+  return book.tasks.filter(t => t.operatorStatus === "open" && t.backgroundJob === true && !t.scheduled && !t.assignment &&
     PARKABLE_TECHNICAL_STATES.has(t.technical.state) && now - t.lastOperatorAt >= parkedMs).map(t => t.id);
 }
 /** Moves the given (re-validated) parked jobs to "unresolved": not completed, evidence and receipts kept, `/orders reopen` restores. */

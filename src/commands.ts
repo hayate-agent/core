@@ -542,7 +542,7 @@ export const COMMANDS: Command[] = [
         const matching = questions.filter(execution => execution.question?.id === questionId && (!carrier || execution.question.worker));
         const answer = target.slice(jobId.length).trimStart().slice(questionId.length).trim();
         if (matching.length !== 1 || !answer || answer.length > 8000) return "No matching open question, or invalid answer.";
-        await store.answer(input.sessionKey, matching[0]!.id, questionId, answer, true, undefined, { id: job.id, generation: job.generation });
+        await store.answer(input.sessionKey, matching[0]!.id, questionId, answer, true, undefined, { id: job.id, generation: job.generation }, input.id);
         return "Answer saved; the background worker can resume.";
       }
       if (action === "pause" && target === jobId) return ctx.harness.pauseBackgroundJob(job.id);
