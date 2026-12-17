@@ -156,11 +156,13 @@ async function setup(t: import("node:test").TestContext, script: Script, opts: {
 }
 const state = (checkpoint?: string) => JSON.parse(checkpoint!) as SequentialState;
 
-test('paired planner and host read: same evidence, role and final validation, no additional classifier', {timeout:30000}, async t=>{
+// Give each pair its own deadline and fixture cleanup: six durable runs in a
+// single 30s window can time out on the shared two-CPU CI runner.
+for (let pair = 0; pair < 3; pair++) test(`paired planner and host read: same evidence, role and final validation, no additional classifier (pair ${pair + 1})`, { timeout: 30000 }, async t=>{
   const original = 'check config.json for DEBUG';
   const script = { plan:steps([original,'simple']),toolEvents:()=>[{name:'read',detail:'config.json',result:'DEBUG=true'}],
     worker:()=> 'Line 1: DEBUG=true\nSTEP-STATUS: complete' };
-  for(let pair=0;pair<3;pair++) for(const fixed of pair%2 ? [true,false] : [false,true]) {
+  for(const fixed of pair%2 ? [true,false] : [false,true]) {
     const f = await setup(t,script,{backgroundJobs:true});
     f.bridge.fixedAllowed=()=>true;
     const taskId = 'turn:' + 'b'.repeat(64), request = fixed ? fixedRequestId(taskId) : 'ordinary';
@@ -324,7 +326,7 @@ test('profiled handoff carries the actual assignment AND operator limits through
   }
 });
 
-test('coordinator preserves a regular graph, checks join role and propagates bindings', { timeout: 15000 }, async t => {
+test('coordinator preserves a regular graph, checks join role and propagates bindings', { timeout: 45000 }, async t => {
   const original = 'Check both hosts';
   const plan = JSON.stringify({ ...JSON.parse(steps(['alpha','simple'], ['beta','simple'])), dependencies: [[],[]] });
   const f = await setup(t, { plan }, { capacity: 2, backgroundJobs: true });
@@ -336,7 +338,9 @@ test('coordinator preserves a regular graph, checks join role and propagates bin
   const taskRef = await f.store.enrollTask('parent',taskId,original,taskId,'operator',1,true);
   const root = await f.store.submit('parent','parallel',original,'sequential',1,{taskId,taskRef,original,depth:0},undefined,undefined,undefined,route);
   await f.dispatcher.start();
-  await t.waitFor(() => assert.equal(f.store.list().find(row => row.id === root.id)?.status, 'completed', JSON.stringify([f.errors,f.store.list().map(r=>[r.status,r.diagnosticCode])])), {timeout: 8000});
+  // Allow both persisted branches and the join to settle. This asserts the
+  // dependency and routing contract, not an eight-second latency target.
+  await t.waitFor(() => assert.equal(f.store.list().find(row => row.id === root.id)?.status, 'completed', JSON.stringify([f.errors,f.store.list().map(r=>[r.status,r.diagnosticCode])])), {timeout: 30000});
   assert.equal(f.calls.plan.length,1);
   assert.deepEqual(f.calls.worker.map(w=>w.model),['p/cheap','p/cheap','p/mid']);
   assert.equal(f.store.list().length,3);

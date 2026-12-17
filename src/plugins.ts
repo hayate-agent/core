@@ -49,6 +49,7 @@ export interface PluginMessage {
 }
 
 export interface PluginChannel {
+  commandStatus?(to: Address, status: import("./types.js").CommandStatus): void;
   readonly name: string;
   /** See Channel.operatorSender: declare only for an authenticated operator surface. */
   readonly operatorSender?: string;
@@ -148,6 +149,7 @@ function wrapChannel(channel: PluginChannel): Channel {
     send: (to, text, meta) => channel.send(to, text, meta),
     stop: (budget) => channel.stop(budget),
     ...(channel.configureGateway ? { configureGateway: (settings: import("./gateway-settings.js").GatewaySettings) => channel.configureGateway!(settings) } : {}),
+    ...(channel.commandStatus ? { commandStatus: (to: Address, status: import("./types.js").CommandStatus) => channel.commandStatus!(to, status) } : {}),
     ...(channel.turnStatus ? { turnStatus: (to: Address, input: Inbound, status: "started" | "completed" | "failed" | "cancelled") => channel.turnStatus!(to, input, status) } : {}),
     ...(channel.inputStatus ? { inputStatus: async (to: Address, inputId: string, status: InputStatus) => {
       const prefix = `plugin:${name}:`;
@@ -181,6 +183,7 @@ export interface PluginCommand {
   admin?: boolean;
   run(args: string, context: { sessionKey: string; sender?: string; inputId?: string; source?: Inbound["source"]; operatorAuthorized?: boolean; ui?: PluginUI; cwd?: string; operatorSeq?: number;
     /** Input from a multi-chat operator surface (WebUI/workspace, host-stamped): chat-scoped views apply. */
+    reportProgress?: (phase: string, state?: import("./types.js").CommandStatus["state"]) => void;
     chatSurface?: boolean }): Promise<string | void>;
 }
 
