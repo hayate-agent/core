@@ -633,8 +633,8 @@ export class ExecutionStore {
     for (const key of Object.keys(this.data)) setOwn(copy, key, key === "turns" ? [...this.data.turns ?? []] : (this.data as unknown as Record<string, unknown>)[key]);
     const draft = copy as unknown as Ledger;
     if (draft.taskBook && this.seqFloor > (draft.taskBook.sourceSeq ?? 0)) {
-      draft.taskBook = cloneJson(draft.taskBook);
-      draft.taskBook.sourceSeq = this.seqFloor;
+      // Turn-only mutations never edit tasks or bindings.
+      draft.taskBook = { ...draft.taskBook, sourceSeq: this.seqFloor };
     }
     const applied: Array<{ op: (typeof batch)[number]; result: unknown }> = [];
     for (const op of batch) {
@@ -661,20 +661,27 @@ export class ExecutionStore {
     catch (error) { for (const { op } of applied) op.reject(error); throw error; }
     for (const { op, result } of applied) op.resolve(structuredClone(result));
   }
+  private async prepareTaskBook(book: Ledger["taskBook"]) {
+    if (!book) return;
+    const cached = this.stagedTaskBook;
+    if (cached && same(cached.mirror, book) && await this.taskBooks.verifyCommitted(cached.ref))
+      return { ref: cached.ref, reused: true };
+    return { ref: await this.taskBooks.stage(book), reused: false };
+  }
   /** Durable publication of a draft (the shared commit path of all mutations). */
   private async commit(draft: Ledger): Promise<void> {
       await mkdir(path.dirname(this.file), { recursive: true });
       // Preserve immutable v2 dependency evidence and binding validation; partition
       // only the lightweight stored rows, never duplicate full dependencies in them.
       await this.storage.preserveLegacy();
-      const executions = await this.dependencies.stage(draft.executions);
-      // A task book structurally identical to the one this writer last staged AND
-      // committed keeps its verified root: no page re-verification or fsyncs per turn
-      // event. The first commit after load always stages (re-establishing durability).
-      const reuseTaskBook = !!draft.taskBook && !!this.stagedTaskBook &&
-        same(this.stagedTaskBook.mirror, draft.taskBook) &&
-        await this.taskBooks.verifyCommitted(this.stagedTaskBook.ref);
-      const taskBookRef = draft.taskBook && (reuseTaskBook ? this.stagedTaskBook!.ref : await this.taskBooks.stage(draft.taskBook));
+      // Separate immutable stores. Overlap preparation, but join BOTH even on
+      // failure: a queued retry must never race a previous writer's caches.
+      const [dependencies, book] = await Promise.allSettled([
+        this.dependencies.stage(draft.executions), this.prepareTaskBook(draft.taskBook),
+      ]);
+      if (dependencies.status === "rejected") throw dependencies.reason;
+      if (book.status === "rejected") throw book.reason;
+      const executions = dependencies.value, taskBookRef = book.value?.ref, reuseTaskBook = book.value?.reused;
       const { taskBook: _taskBook, ...root } = draft;
       // Same dependency shards. Older hosts must NOT ignore the model/tool
       // boundary, including pending handoffs or reopenable terminal records.
@@ -882,7 +889,9 @@ export class ExecutionStore {
         .map(call => ({ turnId: turn.id, id: call.id, name: call.name, state: call.state })));
   }
   beginTurn(id: string, sessionKey: string, scheduledOccurrence?: { taskId: string; ref: TaskRef }, takeoverTaskId?: string, reconcileRunningChildren = false, orderRef?: TaskRef, assignment?: AssignmentBinding): Promise<void> {
-    return this.mutate(draft => {
+    // Admission reads worker claims and receipts, but only appends or edits
+    // this turn. Concurrent admissions can share the same durable publication.
+    return this.mutateTurn(id, draft => {
       if (typeof id !== "string" || !id || typeof sessionKey !== "string" || !sessionKey) throw Error("Invalid turn identity");
       const turns = draft.turns ??= [];
       const old = turns.find(item => item.id === id);
@@ -919,17 +928,6 @@ export class ExecutionStore {
         delete old.takeoverTaskId;
         delete old.takeoverExecutionIds;
       }
-    }, undefined, data => {
-      // A retained input retried while its worker still runs is refused BEFORE the ledger is
-      // copied: the same conflict the mutation would raise, decided on the same serialized data.
-      if (!takeoverTaskId) return false;
-      const old = data.turns?.find(item => item.id === id);
-      if (old && (old.sessionKey !== sessionKey || old.scheduledOccurrence && scheduledOccurrence &&
-          JSON.stringify(old.scheduledOccurrence) !== JSON.stringify(scheduledOccurrence))) return false;
-      if (!reconcileRunningChildren && data.executions.some(task => task.parent === sessionKey && task.dependency?.taskId === takeoverTaskId && task.status === "running" &&
-          (!old?.takeoverExecutionIds || old.takeoverExecutionIds.includes(task.id))))
-        throw new ExecutionClaimConflict("Worker currently executing this task");
-      return false;
     });
   }
   /** Evidence only: runTurn rejected. This does not establish pump settlement,
@@ -1487,6 +1485,13 @@ export class ExecutionStore {
       if (status) result[task.id] = status;
     }
     return result;
+  }
+  /** Snapshot candidates only. Other rows cannot be claimed, but may be
+   * consulted as dependencies by admission against the full committed ledger. */
+  schedulingCandidates(): Execution[] {
+    return structuredClone(this.data.executions.filter(row => row.status === 'ready' ||
+      ((row.status === 'blocked' || row.status === 'paused') &&
+       (row.diagnosticCode === 'worker-failed' || row.diagnosticCode === 'runtime-failure'))));
   }
   list(parent?: string): Execution[] {
     return structuredClone(this.data.executions.filter(item => parent === undefined || item.parent === parent));

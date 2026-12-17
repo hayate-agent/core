@@ -27,22 +27,30 @@ export class TaskBookStorage {
     return typeof process.getgid === "function" &&
       [process.getgid(), ...(typeof process.getgroups === "function" ? process.getgroups() : [])].includes(gid);
   }
-  private async validateDirectory(): Promise<void> {
-    const s = await lstat(this.dir), mode = s.mode & 0o7777;
+  private syncedDirectory?: string;
+  private async validateDirectory() {
+    const s = await lstat(this.dir, { bigint: true }), mode = Number(s.mode) & 0o7777;
     if (!s.isDirectory() || s.isSymbolicLink() ||
-        typeof process.getuid === "function" && s.uid !== process.getuid() ||
-        !([0o500, 0o700, 0o2500, 0o2700].includes(mode) || [0o750, 0o770, 0o2750, 0o2770].includes(mode) && this.authorizedGroup(s.gid)))
+        typeof process.getuid === "function" && s.uid !== BigInt(process.getuid()) ||
+        !([0o500, 0o700, 0o2500, 0o2700].includes(mode) || [0o750, 0o770, 0o2750, 0o2770].includes(mode) && this.authorizedGroup(Number(s.gid))))
       throw Error("Unsafe task book directory");
+    return s;
   }
   private async directory(): Promise<void> {
     await mkdir(this.dir, { recursive: true, mode: 0o700 });
-    await this.validateDirectory();
+    const info = await this.validateDirectory();
+    // Only the directory entry is stable, not its contents. A new inode,
+    // uncertain sync or changed permissions must go through sealing again.
+    const identity = [info.dev, info.ino, info.birthtimeNs].join(":");
+    if (info.birthtimeNs > 0n && (info.mode & 0o7777n) === 0o700n && this.syncedDirectory === identity) return;
+    this.syncedDirectory = undefined;
     const h = await open(this.dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     try {
       if (((await h.stat()).mode & 0o700) !== 0o700) throw Error("Task book directory is owner-read-only");
       await h.chmod(0o700); await h.sync();
     } finally { await h.close(); }
     await syncDirStrict(path.dirname(this.dir));
+    this.syncedDirectory = identity;
   }
   private validateFile(s: import("node:fs").Stats | import("node:fs").BigIntStats): void {
     const mode = Number(s.mode) & 0o7777;

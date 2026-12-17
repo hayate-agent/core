@@ -319,7 +319,7 @@ async function main(argv: string[]): Promise<void> {
     for (let depth = 0; depth < 32; depth++) {
       if (!parent || seen.has(parent)) return false;
       seen.add(parent);
-      if (parent.startsWith("dispatch:")) parent = executions.list().find(task => parent!.startsWith(`dispatch:${task.id}:`))?.parent;
+      if (parent.startsWith("dispatch:")) parent = executions.findExecution(task => parent!.startsWith(`dispatch:${task.id}:`))?.parent;
       else if (parent.startsWith("subagent:")) parent = subagents.snapshot().find(task => task.sessionKey === parent)?.parent;
       else return (!parent.startsWith("local-") && parent !== "console:local") || parent === localSessions?.current?.key;
     }
@@ -993,7 +993,7 @@ async function main(argv: string[]): Promise<void> {
   // The state file doubles as the inbox: unfinished user/cron inputs are part of every save.
   const subagents = new Subagents(harness, async () => { await persist(); });
   contextParent = key => subagents.snapshot().find(record => record.sessionKey === key)?.parent ??
-    executions.list().find(task => ownsWorkerSession(task, key))?.parent;
+    (key.startsWith('dispatch:') ? executions.findExecution(task => ownsWorkerSession(task, key))?.parent : undefined);
   subagents.restore(saved?.subagents ?? []);
   subagents.restoreOverrides(saved?.subagentOverrides ?? {});
   // Freeze contexts of previously used conversations before plugins can bind new

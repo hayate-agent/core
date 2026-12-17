@@ -13,6 +13,38 @@ async function open(t: { after(fn: () => unknown): void }) {
   return { store, file };
 }
 
+test("concurrent admissions share one write, rejecting a conflict without losing siblings", async t => {
+  const { store, file } = await open(t);
+  const writes = t.mock.method(store["storage"], "save");
+  const outcomes = await Promise.allSettled([
+    store.beginTurn("one", "a"), store.beginTurn("one", "b"), store.beginTurn("two", "b"),
+  ]);
+  assert.deepEqual(outcomes.map(o => o.status), ["fulfilled", "rejected", "fulfilled"]);
+  assert.equal(writes.mock.callCount(), 1);
+  const cold = new ExecutionStore(file); await cold.load();
+  assert.equal(cold.turn("one", "a")?.preEffect, true);
+  assert.equal(cold.turn("two", "b")?.preEffect, true);
+});
+
+test("dependency failure waits for parallel task staging before a retry", async t => {
+  const { store, file } = await open(t);
+  const tasks = store["taskBooks"], dependencies = store["dependencies"];
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const stage = tasks.stage.bind(tasks);
+  t.mock.method(tasks, "stage", async (book: Parameters<typeof stage>[0]) => {
+    entered.resolve(); await release.promise; return stage(book);
+  }, { times: 1 });
+  const attempts = t.mock.method(dependencies, "stage", async () => { throw Error("disk fault"); }, { times: 1 });
+  const failure = assert.rejects(store.enrollTask("a", "one", "old", "one", "operator"), /disk fault/);
+  await entered.promise;
+  const retry = store.enrollTask("b", "two", "new", "two", "operator");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(attempts.mock.callCount(), 1);
+  release.resolve(); await failure; await retry;
+  const cold = new ExecutionStore(file); await cold.load();
+  assert.deepEqual(cold.tasks().map(t => t.original), ["new"]);
+});
+
 test("concurrent turn evidence of several sessions commits together and survives restart", async t => {
   const { store, file } = await open(t);
   for (const s of ["a", "b", "c"]) await store.beginTurn(`t-${s}`, `chat:${s}`);

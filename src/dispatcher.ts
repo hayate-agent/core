@@ -110,7 +110,7 @@ export class Dispatcher {
   /** Instance-wide worker occupancy; scheduler/submission and Main have no worker slot. */
   get workers(): { capacity: number; active: number; queued: number } {
     return { capacity: this.capacity, active: this.active.size,
-      queued: this.store.list().filter(task => !this.admission(task)).length };
+      queued: this.store.schedulingCandidates().filter(task => !this.admission(task)).length };
   }
   /** Only live ownership. Durable queued or held records can resume after activation. */
   get restartBusy(): boolean {
@@ -246,11 +246,11 @@ export class Dispatcher {
   }
   private async schedule(): Promise<void> {
     void this.flushEvents().catch(this.report);
-    const rows = this.store.list();
+    const rows = this.store.schedulingCandidates();
     const tasks: Execution[] = [];
     for (const task of rows) {
       if (this.active.has(task.id) || !this.parentEnabled(task.parent) || !this.strategyFor(task)) continue;
-      const retry = ['worker-failed','runtime-failure'].includes(task.diagnosticCode ?? '') && ['blocked','paused','ready'].includes(task.status);
+      const retry = task.diagnosticCode === 'worker-failed' || task.diagnosticCode === 'runtime-failure';
       const reason = this.admission(task,false);
       if (reason === 'expired' && (task.status === 'ready' || retry)) { await this.store.expireExecution(task.id); continue; }
       // A due retry must persist a changed policy hold and drop its timer, even
@@ -264,14 +264,14 @@ export class Dispatcher {
         task => this.parentPriority ? this.parentPriority(task) : task.dependency?.priority)!;
       tasks.splice(tasks.indexOf(task), 1);
       if (task.recoveryEnrollment === "held-legacy") continue;
-      if (["worker-failed", "runtime-failure"].includes(task.diagnosticCode ?? "") &&
+      if ((task.diagnosticCode === 'worker-failed' || task.diagnosticCode === 'runtime-failure') &&
           (["blocked", "paused"].includes(task.status) || task.status === "ready" && task.workerRetry) &&
           !this.active.has(task.id) && this.parentEnabled(task.parent)) {
         if (task.workerRetry && !this.store.assessmentDue(task) &&
             !(task.dependency?.expiresAt !== undefined && task.dependency.expiresAt <= Date.now())) continue;
         const retained = this.strategyFor(task);
         if (retained) await this.store.retryWorker(task.id, retained, this.recoveryPolicy);
-        task = this.store.list().find(row => row.id === task.id)!;
+        task = this.store.findExecution(row => row.id === task.id)!;
         if (task.status !== "ready") continue; // internal pause remains durably timed
       }
       if (this.admission(task)) continue;
@@ -343,7 +343,7 @@ export class Dispatcher {
         },
         yieldStep: async () => {
           check();
-          if (!this.admissionFenced() && !this.store.list().some(other => other.id !== task.id && other.status === "ready" &&
+          if (!this.admissionFenced() && !this.store.schedulingCandidates().some(other => other.id !== task.id && other.status === "ready" &&
               !this.admission(other,false))) return;
           await this.store.yieldStep(task.id, token);
           throw new ExecutionClaimConflict("Settled step yielded to queued work");
@@ -482,7 +482,7 @@ export class Dispatcher {
   }
   /** Exact stopped scope only: never wait on another parent's scheduling. */
   async drainRevokedExecution(id: string): Promise<void> {
-    const task = this.store.list().find(task => task.id === id);
+    const task = this.store.findExecution(task => task.id === id);
     if (!task || task.status !== "cancelled" && !task.parentStopped)
       throw Error("Scoped drain requires durable execution revocation");
     // Late claims recheck live ownership before publishing/executing a worker.
