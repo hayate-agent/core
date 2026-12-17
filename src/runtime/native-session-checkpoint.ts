@@ -18,14 +18,17 @@ export async function checkpointNativeSession(manager: SessionManager): Promise<
   const unchanged = () => {
     if (manager.getSessionFile() !== file || manager.getLeafId() !== leaf || snapshot() !== text) throw Error("Native session changed during recovery checkpoint");
   };
-  // Pi 1.10 creates its directory lazily too; this may be the first write.
-  await mkdirDurable(dirname(file));
-  unchanged();
-  try { await writeFileDurableExclusive(file, text, unchanged); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-  // Existing content must be exact, never overwrite a partial/conflicting file
-  // or let a retry enter PI's exclusive first-write EEXIST loop.
-  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  // Warm Pi sessions already have a JSONL. Don't write and fsync a full
+  // temporary copy just to discover EEXIST. Verify and sync either path below.
+  const openSnapshot = () => open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const handle = await openSnapshot().catch(async error => {
+    if (error.code !== "ENOENT") throw error;
+    await mkdirDurable(dirname(file));
+    unchanged();
+    try { await writeFileDurableExclusive(file, text, unchanged); }
+    catch (conflict) { if ((conflict as NodeJS.ErrnoException).code !== "EEXIST") throw conflict; }
+    return openSnapshot();
+  });
   try {
     if (!(await handle.stat()).isFile() || await handle.readFile("utf8") !== text) throw Error("Native recovery checkpoint conflicts with retained session file");
     await handle.sync();

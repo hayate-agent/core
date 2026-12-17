@@ -59,7 +59,7 @@ export class DispatcherRuntime {
   swarmWorkspace?: (task: Readonly<Execution>) => string | undefined;
   constructor(private readonly harness: Harness, private readonly store: ExecutionStore, private readonly rules?: DispatchModelRule[] | (() => Promise<DispatchModelRule[] | undefined>), private readonly roleSettings?: () => { config?: ModelRoles; defaults: ModelPair; review?: ModelPair }, private readonly validators?: ValidatorRegistry, private readonly runtimeProvenance?: () => import("./dispatcher-sequential.js").WorkerRuntimeProvenance, private readonly stallTimeoutMs = 30 * 60_000) {}
   eventText(event: ExecutionEvent): string {
-    const task = this.store.list(event.parent).find(item => item.id === event.executionId);
+    const task = this.store.findExecution(item => item.id === event.executionId, event.parent);
     const question = event.type === "question" ? /^Question ([a-f0-9-]{36}): ([\s\S]*)$/.exec(event.text) : null;
     // Retained events can outlive a newer question on the same execution.
     const questionId = question?.[1] ?? task?.question?.id;
@@ -102,7 +102,7 @@ export class DispatcherRuntime {
   }
   /** Exact persisted parent+execution lookup, never current conversation focus. */
   labelEvent(event: ExecutionEvent, text: string): string {
-    const task = this.store.list(event.parent).find(task => task.id === event.executionId);
+    const task = this.store.findExecution(task => task.id === event.executionId, event.parent);
     return labelOutput(text, task?.dependency?.anchor?.outputTags);
   }
   profiledWorker(key: string): boolean {
@@ -372,6 +372,9 @@ export class DispatcherRuntime {
       });
     };
     let stalled = false;
+    // Compare the failure, not the arguments: page offsets can change forever.
+    // Only serial top-level failures count; never interrupt a parallel sibling.
+    let lastFailure: string | undefined, repeats = 0, loopTool: string | undefined;
     // Scoped to this turn, not the validator's bounded evidence history. Match IDs
     // when available; fall back to name for starts or ends without an ID.
     const activeTools: Array<{ name: string; callId?: string }> = [];
@@ -382,11 +385,28 @@ export class DispatcherRuntime {
           let index = event.callId ? activeTools.findIndex(tool => tool.callId === event.callId) : -1;
           if (index < 0) index = activeTools.findIndex(tool => tool.name === event.name && (!event.callId || !tool.callId));
           if (index >= 0) activeTools.splice(index, 1);
+          if (!event.parentToolCallId && !stopping) {
+            const error = event.error && !activeTools.length && (event.fingerprint ?? event.evidence ?? event.detail);
+            const failure = error ? event.name + "\n" + error : undefined;
+            repeats = !failure ? 0 : failure === lastFailure ? repeats + 1 : 1;
+            lastFailure = failure;
+            if (repeats >= 4) {
+              loopTool = event.name;
+              // Stop inference synchronously at the completed tool boundary. The
+              // normal stop path awaits durable writes, during which Pi could
+              // otherwise start the next call. Keep the claim until both settle.
+              const session = this.harness.sessions?.get(sessionKey)?.session;
+              if (session) void session.abort().catch(() => {});
+              abort();
+              return;
+            }
+          }
         }
       }
       if (timer) clearTimeout(timer);
       if (diagnosticTimer) clearTimeout(diagnosticTimer);
-      if (this.stallTimeoutMs > 0 && !stopping && activeTools.length > 0) {
+      if (stopping) return;
+      if (this.stallTimeoutMs > 0 && activeTools.length > 0) {
         diagnosticTimer = setTimeout(() => {
           diagnose("Suspected worker inactivity: open tools have produced no observable progress; this does not prove a stall. The existing owner remains active.");
         }, this.stallTimeoutMs);
@@ -404,6 +424,7 @@ export class DispatcherRuntime {
     this.pending.set(key, { resolve, reject, progress });
     let stopping: Promise<void> | undefined;
     const abort = () => {
+      if (timer) clearTimeout(timer);
       if (diagnosticTimer) clearTimeout(diagnosticTimer);
       if (!stopping && this.stallTimeoutMs > 0) {
         cancellationTimer = setTimeout(() => {
@@ -451,6 +472,8 @@ export class DispatcherRuntime {
       context.signal.removeEventListener("abort", abort);
       this.pending.delete(key);
       this.reportOnly.delete(sessionKey);
+      if (stopping) this.turns.delete(key);
+      if (loopTool && !context.signal.aborted) throw new ExecutionWorkerFailure("worker-stalled", loopTool);
       if (stalled && !context.signal.aborted) throw Error("Dispatcher worker stalled without observable progress");
     }
   }

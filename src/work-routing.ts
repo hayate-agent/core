@@ -219,6 +219,14 @@ export class CoordinationGuard {
         throw new ToolGuardError('routing_mandate_mismatch', 'Cannot bind the complete original request');
       return;
     }
+    // A follow-up operator message is not a new parent. Both dispatch tools
+    // resolve exact IDs against context.sessionKey and check the execution
+    // again themselves. Host events still belong to just their own execution.
+    if (!input.hostEvent && input.source === 'channel' && input.operatorSurface && !input.literal &&
+        typeof request?.id === 'string' && request.id && typeof action === 'string') {
+      if (tool === 'plugin_dispatch' && ['decide', 'answer', 'pause', 'resume', 'cancel'].includes(action)) return;
+      if (tool === 'plugin_dispatch_recovery' && ['evidence', 'continue', 'resume-paused'].includes(action)) return;
+    }
     if (owner && request?.id === owner.id) {
       if (tool === 'plugin_dispatch_recovery' && action === 'evidence') return;
       if (tool === 'plugin_dispatch' && action === 'decide' && (owner.plannedRoute || input.hostEvent?.assessmentStalled)) return;

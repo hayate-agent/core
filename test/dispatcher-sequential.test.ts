@@ -32,7 +32,7 @@ const steps = (...list: Array<[string, string]>) => JSON.stringify({ steps: list
 
 import { RouteTrace } from '../src/benchmark/route-trace.js';
 import { fixedStep, fixedRequestId, decideWork, type FixedRead } from '../src/work-routing.js';
-interface Script { rawAcceptance?: boolean; ready?: string | (() => Promise<string>); verdictDelayMs?: number; verdict?: string | ((prompt: string) => string | Promise<string>); toolEvents?: (prompt: string) => Array<{ name: string; detail: string; result: string }>; plan?: string | (() => string); worker?: (prompt: string, model?: string, key?: string) => string | Promise<string>; tools?: (prompt: string) => number }
+interface Script { rawAcceptance?: boolean; ready?: string | (() => Promise<string>); verdictDelayMs?: number; verdict?: string | ((prompt: string) => string | Promise<string>); toolEvents?: (prompt: string) => Array<{ name: string; detail: string; result: string; error?: boolean }>; plan?: string | (() => string); worker?: (prompt: string, model?: string, key?: string) => string | Promise<string>; tools?: (prompt: string) => number }
 const fixtureCleanup = new WeakMap<import("node:test").TestContext, Array<{ home: string; stop(): Promise<void> }>>();
 function retainFixture(t: import("node:test").TestContext, fixture: { home: string; stop(): Promise<void> }): void {
   let fixtures = fixtureCleanup.get(t);
@@ -98,7 +98,7 @@ async function setup(t: import("node:test").TestContext, script: Script, opts: {
       calls.worker.push({ prompt: text, model: o.model, thinking: o.thinking });
       for (const [i, e] of (script.toolEvents?.(text) ?? []).entries()) {
         o.onEvent?.({ type: "tool", phase: "start", name: e.name, callId: `c${i}`, detail: e.detail } as never);
-        o.onEvent?.({ type: "tool", phase: "end", name: e.name, callId: `c${i}`, detail: e.result } as never);
+        o.onEvent?.({ type: "tool", phase: "end", name: e.name, callId: 'c' + i, error: e.error, detail: e.result } as never);
       }
       for (let i = 0; i < (script.tools?.(text) ?? 0); i++) o.onEvent?.({ type: "tool", phase: "start", name: "bash" });
       await prompt(text, o);
@@ -155,6 +155,43 @@ async function setup(t: import("node:test").TestContext, script: Script, opts: {
     } };
 }
 const state = (checkpoint?: string) => JSON.parse(checkpoint!) as SequentialState;
+
+test('changing offsets in a correction cannot hide a tool loop from Main or the operator', {timeout: 20000}, async t => {
+  const name = 'plugin_dispatch_plan_history';
+  const env = await setup(t, {
+    worker: () => 'prior report\nSTEP-STATUS: progress: verify outstanding work',
+    toolEvents: text => text.includes('CONTINUE STEP') ? Array.from({length: 4}, (_, i) => ({
+      name, detail: JSON.stringify({charOffset: 100 + i}), result: 'Invalid plan history bounds', error: true,
+    })) : [{name: 'read', detail: 'input', result: 'partial result'}],
+    verdict: JSON.stringify({state: 'continue', next: 'Verify outstanding work', progress: {advanced: true, fingerprint: 'partial'}}),
+  });
+  const task = await env.run('finish with existing evidence', {});
+  assert.equal(env.calls.worker.length, 2);
+  assert.equal(task.status, 'blocked', JSON.stringify(env.errors));
+  assert.equal(task.diagnosticCode, 'worker-stalled');
+  assert.ok(task.intent && task.recoverySession && !task.token && !task.workerRetry);
+  assert.match(state(task.checkpoint).correction!.previousReport!, /prior report/);
+  const view = env.store.dispatchViews('parent', [task.id])[task.id];
+  assert.equal(view.stalledTool, name);
+  assert.equal(view.previousReportHistorical, true);
+  assert.ok(view.lastWorkerReportAt && view.lastMilestoneAt && view.lastMilestoneAt >= view.lastWorkerReportAt);
+  const notices = env.events.filter(e => e.type === 'assessment-stalled');
+  assert.equal(notices.length, 1);
+  const notice = {source: 'host' as const, id: 'dispatch-event:' + notices[0].id, sessionKey: 'parent',
+    hostEvent: {executionId: task.id, assessmentStalled: {eventId: notices[0].id}}, text: env.store.assessmentStalledText(task)};
+  assert.equal(env.bridge.hostEventAllowed(notice), true);
+  assert.equal(env.bridge.hostEventAllowed({...notice, sessionKey: 'foreign'}), false);
+  const attention = env.events.filter(e => e.requiresAttention);
+  assert.equal(attention.length, 1);
+  assert.ok(attention[0].text.includes(name));
+  assert.doesNotMatch(JSON.stringify(env.events), /Invalid plan history bounds/);
+  await env.dispatcher.stop();
+  const fresh = new ExecutionStore(env.file); await fresh.load(); await fresh.recover(new Map());
+  assert.equal(fresh.assessmentStalledAllowed(notice), true);
+  assert.equal(fresh.list()[0].status, 'blocked');
+  assert.equal(fresh.events().length, 0, 'acknowledged notices do not repeat');
+  await assert.rejects(fresh.claim(task.id));
+});
 
 // Give each pair its own deadline and fixture cleanup: six durable runs in a
 // single 30s window can time out on the shared two-CPU CI runner.

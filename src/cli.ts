@@ -505,16 +505,18 @@ async function main(argv: string[]): Promise<void> {
     const current = harness.sessions.get(key)?.current;
     if (!current) return;
     const profile = chatProfile(current);
-    if (profile?.coordinate && !ownerRoute(current)) {
+    if (!profile) return;
+    const owner = ownerExecution(current);
+    if (profile.coordinate && !owner?.plannedRoute && !owner?.fixedRead) {
       const local = decideWork(routing, settings.effective().modelRoles, profile.main, current.text);
       if (local.kind === 'main') {
         if (readScope(cwdFor(key), local.file, tool, args)) return;
         throw new ToolGuardError('fixed_read', 'Local routine is limited to the requested file');
       }
     }
-    if (coordinating(current)) {
-      const owner = ownerExecution(current);
-      coordinator.guard(current, tool, args, !!dispatcher?.ready && profileReady(chatModel(current)!), owner);
+    if (profile.coordinate || owner?.plannedRoute || owner?.fixedRead) {
+      if (tool === 'plugin_dispatch' && (args as {action?: unknown} | null)?.action === 'status') return;
+      coordinator.guard(current, tool, args, !!dispatcher?.ready && profileReady(profile.main), owner);
     }
   };
   const skipMemory = (key: string) => routing?.mode === 'active' &&
@@ -1194,7 +1196,7 @@ async function main(argv: string[]): Promise<void> {
     const strategy = dispatchPolicy.strategy === "direct" ? dispatchRuntime.strategy : dispatchPolicy.strategy === "sequential" ? dispatchRuntime.sequential : plugins.dispatchers.get(dispatchPolicy.strategy);
     if (!strategy) throw Error("Configured dispatcher strategy unavailable");
     dispatcher = new Dispatcher(executions, strategy, dispatchPolicy.capacity, async event => {
-      const task = executions.list(event.parent).find(item => item.id === event.executionId);
+      const task = executions.findExecution(item => item.id === event.executionId, event.parent);
       // Execution-owned trusted destination; legacy records use configured home.
       const target = executionTarget(task, harness.home);
       // Dispatcher review questions go to Main; job-worker questions go to the operator.
