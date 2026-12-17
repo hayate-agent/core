@@ -195,15 +195,48 @@ export function allowsPlan(binding: PlannedRoute, current: PlannedRoute | undefi
   );
 }
 
+// Only a fresh operator chat can supply authority. Never copy a generated
+// continuation, result, replay or a truncated carrier into the dispatch task.
+function freshMandate(input: Inbound): boolean {
+  return input.source === 'channel' && !!input.operatorSurface && !!input.id && !input.literal &&
+    !input.explicitBackgroundJob && !input.taskId && !input.taskRef && !input.hostEvent &&
+    !input.waitCheck && !input.waitRecheck && input.continuationDepth === undefined && !input.replays &&
+    !input.attachments?.length && !!input.text.trim() && input.text.length <= 8000;
+}
+
 export class CoordinationGuard {
   private redirected = new WeakSet<Inbound>();
-  guard(input: Inbound, tool: string, args: unknown, ready: boolean) {
-    const action = (args as { action?: unknown } | null)?.action;
-    if (
-      (tool === 'plugin_dispatch' && (action === 'status' || (ready && action === 'submit'))) ||
-      (tool === 'plugin_tasks' && (action === 'list' || action === 'show'))
-    )
+  guard(input: Inbound, tool: string, args: unknown, ready: boolean,
+        owner?: Pick<import('./execution.js').Execution, 'id' | 'plannedRoute'>) {
+    const request = args as { action?: unknown; execution?: unknown; id?: unknown;
+      taskId?: unknown; state?: unknown; evidence?: unknown } | null;
+    const action = request?.action;
+    if (tool === 'plugin_dispatch' && action === 'status') return;
+    if (tool === 'plugin_dispatch' && action === 'submit') {
+      if (!ready) throw new ToolGuardError('dispatcher_unavailable', 'No approved dispatcher');
+      if (owner || input.hostEvent) throw new ToolGuardError('routing_owned', 'This turn already has an owner');
+      if (input.source === 'channel' && input.text.length > 8000)
+        throw new ToolGuardError('routing_mandate_mismatch', 'Cannot bind the complete original request');
       return;
+    }
+    if (owner && request?.id === owner.id) {
+      if (tool === 'plugin_dispatch_recovery' && action === 'evidence') return;
+      if (tool === 'plugin_dispatch' && action === 'decide' && (owner.plannedRoute || input.hostEvent?.assessmentStalled)) return;
+      if (tool === 'plugin_dispatch' && action === 'answer' && input.hostEvent?.question) return;
+    }
+    // These are proposals, not work tools. The lifecycle plugin still checks
+    // scope, plan evidence and independent closure; never allow cross-task edits.
+    if (tool === 'plugin_tasks') {
+      if (action === 'list' || action === 'show') return;
+      const sameOrder = request?.id === undefined || request.id === input.taskRef?.id;
+      if (action === 'propose-plan' && sameOrder && (request?.execution !== 'dispatch' || (ready && freshMandate(input)))) return;
+      if (action === 'close' && sameOrder && input.taskRef && input.source !== 'channel' && input.source !== 'api' &&
+          typeof request?.evidence === 'string' && request.evidence.trim()) return;
+    }
+    if (tool === 'plugin_task_continuation' && input.taskId &&
+        (request?.taskId === undefined || request.taskId === input.taskId) &&
+        (request?.state === 'completed' || request?.state === 'blocked')) return;
+    if (owner) throw new ToolGuardError('routing_owned', 'Reconcile the current execution');
     if (!ready || this.redirected.has(input))
       throw new ToolGuardError('routing_denied', 'Coordinator cannot perform this action');
     this.redirected.add(input);

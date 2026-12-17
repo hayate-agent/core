@@ -81,7 +81,7 @@ try {
  const s=wrapped.session;
  const toolCall={type:'toolCall',name:'plugin_probe',id:'probe',arguments:{}};
  const call=()=>runToolCall(toolCall,{tools:[{...tool,execute:async()=>{executions++;return {content:[{type:'text',text:'executed'}]};}}],context:{messages:[]},assistantMessage:{role:'assistant',content:[toolCall]},beforeToolCall:s.agent.beforeToolCall});
- for(const code of ['routing_denied','fixed_read','review_required','worker_orchestration_denied','authority_revoked','result_not_ready','dispatcher_unavailable','deadline_expired','execution_cancelled','ownership_lost','parent_mandate_missing']) {
+ for(const code of ['routing_denied','routing_owned','routing_mandate_mismatch','fixed_read','review_required','worker_orchestration_denied','authority_revoked','result_not_ready','dispatcher_unavailable','deadline_expired','execution_cancelled','ownership_lost','parent_mandate_missing']) {
   failure=new ToolGuardError(code,'SECRET arbitrary internal detail');
   const result=await call();
   assert.equal(result.isError,true);
@@ -103,6 +103,24 @@ try {
  assert.equal((await call()).isError,false);
  assert.equal(approvals,1); assert.equal(executions,1);
 } finally {await wrapped.dispose();}
+const {CoordinationGuard}=await import('./src/work-routing.ts');
+const current={id:'auth',source:'channel',operatorSurface:true,text:'Nochmal!'};
+const assignment='Verify release 7ad1cc4, no deployment';
+const guard=new CoordinationGuard();
+const observed=[];
+const dispatch={name:'plugin_dispatch',description:'Test dispatch',parameters:{type:'object',properties:{action:{type:'string'},task:{type:'string'},requestId:{type:'string'}}},execute:async args=>{observed.push(['execute',args.task]);return 'accepted';}};
+const host=new PiRuntime({cwd:process.env.TEST_DIR,sessionsDir:process.env.TEST_DIR+'/sessions',skillPaths:[],personaSections:async()=>[],pluginTools:()=>[dispatch],tools:[dispatch.name],approvals:{mode:'off',tools:[]},
+ toolGuard:async (_,tool,args)=>{guard.guard(current,tool,args,true);observed.push(['policy',args.task]);},
+ finalToolGuard:(_,tool,args)=>{guard.guard(current,tool,args,true);observed.push(['final',args.task]);}});
+const routed=await host.open('profiled');
+try {
+ const s=routed.session;
+ const toolCall={type:'toolCall',name:dispatch.name,id:'one',arguments:{action:'submit',requestId:'handoff',task:assignment}};
+ const result=await runToolCall(toolCall,{tools:s.agent.state.tools,context:{messages:[]},assistantMessage:{role:'assistant',content:[toolCall]},beforeToolCall:s.agent.beforeToolCall});
+ assert.equal(result.isError,false,JSON.stringify(result.result).slice(0,200));
+ assert.deepEqual(observed,[['policy',assignment],['final',assignment],['execute',assignment]]);
+ assert.equal(current.text,'Nochmal!');
+} finally {await routed.dispose();}
 console.log('GUARD_DENIALS_PASSED');
 `;
     const { stdout } = await promisify(execFile)(process.execPath, ["--import", "tsx", "--input-type=module", "-e", code], {

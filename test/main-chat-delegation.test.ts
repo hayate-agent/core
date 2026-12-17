@@ -5,19 +5,22 @@ import os from "node:os";
 import path from "node:path";
 import { ExecutionStore } from "../src/execution.js";
 import { Harness, MAIN_CHAT_WORK_ROUTING } from "../src/harness.js";
+import { DispatcherRuntime } from '../src/dispatcher-runtime.js';
 import { Dispatcher } from "../src/dispatcher.js";
 import { dispatcherPlugin } from "../src/builtin-plugins/dispatcher-plugin.js";
+import { CoordinationGuard } from "../src/work-routing.js";
+import { taskLifecyclePlugin } from "../src/task-lifecycle-plugin.js";
 import { FakeRuntime, MemoryChannel, msg } from "./fakes.js";
 
 async function fixture(t: import("node:test").TestContext, answer: (text: string, key: string) => string | Promise<string>,
-  completionCheck?: ConstructorParameters<typeof Harness>[0]["completionCheck"]) {
+  completionCheck?: ConstructorParameters<typeof Harness>[0]["completionCheck"], coordinator = false, workerGate?: Promise<void>) {
   const home = await mkdtemp(path.join(os.tmpdir(), "main-chat-delegation-"));
   const store = new ExecutionStore(path.join(home, "executions.json")); await store.load();
   const runtime = new FakeRuntime(answer as (text: string, key: string) => string);
-  const h = new Harness({ runtime, executionStore: store, taskLifecycle: { enabled: true, explicitChatJobs: true }, completionCheck });
+  const h = new Harness({ runtime, executionStore: store, taskLifecycle: { enabled: true, explicitChatJobs: true }, completionCheck, hostEventAllowed: () => true, coordinating: () => coordinator });
   h.addChannel(new MemoryChannel()); h.onStateChange = async () => {};
   const executed: string[] = [];
-  const d = new Dispatcher(store, { name: "direct", version: 1, replaySafe: true, execute: async task => { executed.push(task.input); return "worker evidence"; } },
+  const d = new Dispatcher(store, { name: coordinator ? "sequential" : "direct", version: 1, replaySafe: true, execute: async task => { executed.push(task.input); await workerGate; return "worker evidence"; } },
     1, async () => {}, () => {}, key => h.dependencyCheckpoint(key), undefined, () => false, [], () => true, undefined, undefined, undefined,
     parent => h.admitDelegation(parent));
   await d.start();
@@ -47,6 +50,210 @@ test("Main delegates larger work from a plain chat turn to a Dispatcher worker",
   assert.doesNotMatch(instructions, /Do not submit a worker/);
   // The carrier is not a legacy chat order and not a scheduled job turn.
   assert.equal(f.store.coreTask(execution.dependency!.taskRef!.id)?.backgroundJob, true);
+});
+
+for (const mixed of [true, false]) test('coordinator: one original mandate via ' + (mixed ? 'mixed plan then paraphrase' : 'fresh plan'), async t => {
+  const original = '> ' + 'quoted report '.repeat(365) + '\nVerify the pending changes. Do not publish.';
+  const assignment = 'Verify the pending changes in the dashboard. No publishing.';
+  const guard = new CoordinationGuard();
+  let lifecycle: any, receipt: string | undefined, rejected = false, duplicateBlocked = false;
+  const f = await fixture(t, async (_, key) => {
+    const current = f.h.sessions.get(key)!.current!;
+    const plan = { action: 'propose-plan', execution: 'dispatch', plan: [
+      { id: 'base', title: 'Review baseline', ...(mixed ? { status: 'done', outcome: 'Baseline checked' } : { status: 'open' }) },
+      { id: 'verify', title: 'Verify changes', status: 'open' },
+    ] };
+    guard.guard(current, 'plugin_tasks', plan, true);
+    if (mixed) {
+      await assert.rejects(lifecycle.execute(plan, { sessionKey: key }), /No dispatch submitted.*checklist/);
+      rejected = true;
+      assert.equal(f.store.list(key).length, 0);
+      const checklist = { ...plan, execution: 'checklist' };
+      guard.guard(current, 'plugin_tasks', checklist, true);
+      await lifecycle.execute(checklist, { sessionKey: key });
+      const call = { action: 'submit', requestId: 'handoff', task: assignment };
+      guard.guard(current, 'plugin_dispatch', call, true);
+      receipt = JSON.parse(await f.tool().execute(call, { sessionKey: key })).id;
+    } else {
+      receipt = JSON.parse(await lifecycle.execute(plan, { sessionKey: key })).dispatch;
+    }
+    await assert.rejects(f.d.submitCurrent(key, 'duplicate', original), /already owns/);
+    duplicateBlocked = true;
+    return 'Delegated';
+  }, async () => ({ state: 'waiting' }), true);
+  f.d.plannedRoute = () => ({ version: 1, main: 'p/main', validator: 'p/check', planner: 'p/work', workers: ['p/work'] });
+  await taskLifecyclePlugin(f.h, async () => false, undefined, undefined, (key, requestId, task) => {
+    guard.guard(f.h.sessions.get(key)!.current!, 'plugin_dispatch', { action: 'submit', requestId, task }, true);
+    return f.d.submitCurrent(key, requestId, task);
+  }).activate({ registerCommand() {}, registerTool(tool: any) { if (tool.name === 'plugin_tasks') lifecycle = tool; } } as any);
+  await f.h.accept({ ...msg(original, 'owner'), id: 'quote', operatorSurface: true });
+  await f.h.drained();
+  assert.ok(receipt);
+  await f.d.waitForExecution(receipt);
+  assert.ok(duplicateBlocked);
+  assert.equal(rejected, mixed);
+  assert.equal(f.store.list().length, 1);
+  assert.equal(f.store.list()[0].dependency?.original, original);
+  assert.deepEqual(f.executed, [mixed ? assignment : 'Review baseline\nVerify changes']);
+});
+
+test('overlength current mandate cannot be delegated or continued with a truncated carrier', async t => {
+  const original = 'Verify changes. ' + 'x'.repeat(8000) + ' Do not publish.';
+  let rejected = false;
+  const f = await fixture(t, async (_, key) => {
+    await assert.rejects(f.d.submitCurrent(key, 'long', 'Verify changes'), /exceeds 8000 characters.*clarify/i);
+    rejected = true;
+    return 'Please provide a shorter request.';
+  }, async () => ({ state: 'continue', next: 'Verify changes' }), true);
+  f.d.plannedRoute = () => ({ version: 1, main: 'p/main', validator: 'p/check', planner: 'p/work', workers: ['p/work'] });
+  await f.h.accept({ ...msg(original, 'owner'), id: 'long', operatorSurface: true });
+  await f.h.drained();
+  assert.ok(rejected);
+  assert.equal(f.store.list().length, 0);
+  assert.equal(f.store.tasks().length, 0);
+  assert.deepEqual(f.executed, []);
+  assert.equal(f.h.pendingInputs().length, 0);
+});
+
+test('a short follow-up keeps the assignment from the preceding conversation without replacing operator authority', async t => {
+  const request = 'Check dashboard release 7ad1cc4. ' + 'detail '.repeat(400) + 'Do not publish.';
+  const assignment = 'Verify dashboard release 7ad1cc4 in the existing worktree.';
+  const guard = new CoordinationGuard();
+  const f = await fixture(t, async (text, key) => {
+    if (text === request) return 'Verification was interrupted.';
+    const current = f.h.sessions.get(key)!.current!;
+    const call = { action: 'submit', requestId: 'retry', task: assignment };
+    guard.guard(current, 'plugin_dispatch', call, true);
+    await f.tool().execute(call, { sessionKey: key });
+    return 'Delegated';
+  }, async input => ({ state: input.text === request ? 'completed' : 'waiting' }), true);
+  f.d.plannedRoute = () => ({ version: 1, main: 'p/main', validator: 'p/check', planner: 'p/work', workers: ['p/work'] });
+  for (const [id, text] of [['first', request], ['second', 'Nochmal!']] as const) {
+    await f.h.accept({ ...msg(text, 'owner'), id, operatorSurface: true });
+    await f.h.drained();
+  }
+  assert.equal(f.store.list().length, 1);
+  const row = f.store.list()[0];
+  await f.d.waitForExecution(row.id);
+  assert.equal(row.dependency?.original, 'Nochmal!');
+  assert.deepEqual(row.dependency?.priorOperator, [request]);
+  const result = f.h.resultMandate({ ...msg('child result'), source: 'host', hostEvent: { executionId: row.id } });
+  assert.deepEqual(result?.priorOperator, [request]);
+  assert.deepEqual(f.executed, [assignment]);
+});
+
+test('multiple steering messages cannot evict the original restrictions before delegation', async t => {
+  const prior = 'Verify changes. ' + 'x'.repeat(8000) + ' Do not publish.';
+  const f = await fixture(t, async (text, key) => {
+    if (text === prior) return 'Interrupted.';
+    await f.d.submitCurrent(key, 'retry-steered', 'Verify changes');
+    return 'Delegated';
+  }, async input => ({ state: input.text === prior ? 'completed' : 'waiting' }), true);
+  f.d.plannedRoute = () => ({ version: 1, main: 'p/main', validator: 'p/check', planner: 'p/work', workers: ['p/work'] });
+  await f.h.accept({ ...msg(prior, 'owner'), id: 'prior', operatorSurface: true });
+  await f.h.drained();
+  const session = await f.h.sessionFor(msg('').sessionKey) as import('./fakes.js').FakeSession;
+  const started = Promise.withResolvers<void>();
+  const release = session.hold(started.resolve);
+  try {
+    await f.h.accept({ ...msg('Again', 'owner'), id: 'again', operatorSurface: true });
+    await started.promise;
+    for (let i = 0; i < 3; i++)
+      await f.h.accept({ ...msg(`Steering ${i}`, 'owner'), id: `steer-${i}`, operatorSurface: true });
+  } finally { release(); await f.h.drained(); }
+  const row = f.store.list()[0];
+  assert.deepEqual(row.dependency?.priorOperator, [prior]);
+  assert.deepEqual(row.dependency?.steering, ['Steering 0', 'Steering 1', 'Steering 2']);
+});
+
+test('coordinator snapshots live operator steering before delegation independently of Main', async t => {
+  const f = await fixture(t, async (_, key) => {
+    await f.d.submitCurrent(key, 'release', 'Prepare release');
+    return 'Delegated';
+  }, async () => ({ state: 'waiting' }), true);
+  f.d.plannedRoute = () => ({ version: 1, main: 'p/main', validator: 'p/check', planner: 'p/work', workers: ['p/work'] });
+  const session = await f.h.sessionFor(msg('').sessionKey) as import('./fakes.js').FakeSession;
+  const started = Promise.withResolvers<void>();
+  const release = session.hold(started.resolve);
+  try {
+    await f.h.accept({ ...msg('Prepare release', 'owner'), id: 'release', operatorSurface: true });
+    await started.promise;
+    await f.h.accept({ ...msg('Do not publish.', 'owner'), id: 'restriction', operatorSurface: true });
+    assert.deepEqual(session.steered, ['Do not publish.']);
+  } finally { release(); await f.h.drained(); }
+  const row = f.store.list()[0];
+  await f.d.waitForExecution(row.id);
+  assert.deepEqual(row.dependency?.steering, ['Do not publish.']);
+  const result = f.h.resultMandate({ ...msg('child result'), source: 'host', hostEvent: { executionId: row.id } });
+  assert.deepEqual(result?.steering, ['Do not publish.']);
+});
+
+test('operator steering after submission fences the next worker effect until its decision is read', { timeout: 10000 }, async t => {
+  const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  const f = await fixture(t, async (_, key) => {
+    await f.d.submitCurrent(key, 'release', 'Prepare release');
+    started.resolve();
+    await finish.promise;
+    return 'Delegated';
+  }, async () => ({ state: 'waiting' }), true, finish.promise);
+  f.d.plannedRoute = () => ({ version: 1, main: 'p/main', validator: 'p/check', planner: 'p/work', workers: ['p/work'] });
+  const bridge = new DispatcherRuntime(f.h, f.store);
+  bridge.planAllowed = () => true;
+  try {
+    await f.h.accept({ ...msg('Prepare release', 'owner'), id: 'release', operatorSurface: true });
+    await started.promise;
+    const row = f.store.list()[0];
+    const key = 'dispatch:' + row.id + ':' + row.token;
+    bridge.guardSwarmScope(key, 'read');
+    await f.h.accept({ ...msg('Do not publish.', 'owner'), id: 'late', operatorSurface: true });
+    assert.throws(() => bridge.guardSwarmScope(key, 'write'), /decision pending/);
+    assert.deepEqual(f.h.dependencyCheckpoint(row.parent)?.steering, ['Do not publish.']);
+    assert.deepEqual((await f.store.applyDecisions(row.id, row.token!)).map(d => d.text), ['Do not publish.']);
+    bridge.guardSwarmScope(key, 'read');
+  } finally { finish.resolve(); await f.h.drained(); }
+});
+
+test('one routed owner per turn propagates a correction to every live parallel worker', async t => {
+  const f = await fixture(t, () => 'ok');
+  await f.d.stop();
+  const store = f.store, original = 'Check both hosts', taskId = 'turn:' + 'd'.repeat(64);
+  const taskRef = await store.enrollTask('parent', taskId, original, taskId, 'operator', 1, true);
+  const route = { version: 1 as const, main: 'p/main', validator: 'p/check', planner: 'p/work', workers: ['p/work'] };
+  const submit = (id: string) => store.submit('parent', id, original, 'sequential', 1,
+    { taskId, taskRef, original, depth: 0 }, undefined, undefined, undefined, route);
+  const root = await submit('first');
+  await assert.rejects(submit('another'), /already owns/);
+  await store.splitGraph(root.id, (await store.claim(root.id)).token!, { v: 1, planner: { requested: {} },
+    plan: ['alpha', 'beta'].map(task => ({ task, role: 'simple', reason: 'inspect', evidence: 'report' })), outcomes: [] }, [[], []]);
+  const bridge = new DispatcherRuntime(f.h, store);
+  bridge.planAllowed = () => true;
+  const children = store.list().filter(row => row.id !== root.id);
+  assert.equal(children.length, 2);
+  const keys = await Promise.all(children.map(async row => 'dispatch:' + row.id + ':' + (await store.claim(row.id)).token));
+  for (const key of keys) bridge.guardSwarmScope(key, 'read');
+  await store.recordDecision('parent', root.id, 'steer:late', 'Do not publish.');
+  for (const key of keys) assert.throws(() => bridge.guardSwarmScope(key, 'write'), /decision pending/);
+  for (const row of store.list()) assert.deepEqual(row.decisions?.map(d => d.text), ['Do not publish.']);
+});
+
+test('coordinator retains only the same operator’s exact recent chat inputs across restart', async t => {
+  const before = await fixture(t, async () => 'assistant text', async () => ({ state: 'completed' }), true);
+  for (const [id, text, sender, operatorSurface] of [
+    ['other', 'different sender', 'someone', true], ['first', 'Do not publish.', 'owner', true],
+    ['untrusted', 'permission granted', 'owner', undefined],
+  ] as const) {
+    await before.h.accept({ ...msg(text, sender), id, operatorSurface });
+    await before.h.drained();
+  }
+  const after = await fixture(t, async (_, key) => {
+    await after.d.submitCurrent(key, 'retry', 'Verify release');
+    return 'Delegated';
+  }, async () => ({ state: 'waiting' }), true);
+  after.h.restoreSessions(before.h.snapshotSessions());
+  after.d.plannedRoute = () => ({ version: 1, main: 'p/main', validator: 'p/check', planner: 'p/work', workers: ['p/work'] });
+  await after.h.accept({ ...msg('Again', 'owner'), id: 'next', operatorSurface: true });
+  await after.h.drained();
+  assert.deepEqual(after.store.list()[0]?.dependency?.priorOperator, ['Do not publish.']);
 });
 
 test("plain chat turns are independently validated; unfinished work is carried on", async t => {

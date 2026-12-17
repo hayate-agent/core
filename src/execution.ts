@@ -147,6 +147,9 @@ export interface Execution {
   id: string;
   /** Host-captured parent mandate; never accepted from model tool arguments. */
   dependency?: { taskId: string; depth: number; original: string; expiresAt?: number; anchor?: import("./types.js").Inbound["completionAnchor"]; taskRef?: TaskRef;
+    /** Earlier operator wording in this conversation, not an independent authorization. */
+    priorOperator?: string[];
+    steering?: string[];
     /** Scheduling snapshot; the live durable parent preference takes precedence. */
     priority?: import("./task-priority.js").TaskPriority };
   /** Host-captured address of the submitting turn (room/thread); never from model tool arguments. */
@@ -1401,7 +1404,14 @@ export class ExecutionStore {
         throw Error('Invalid planned route authority');
       if (dependency && draft.executions.some(x=>(x.fixedRead || x.plannedRoute || plannedRoute) && x.parent===parent && x.dependency?.taskId===dependency.taskId))
         throw Error('Routed execution already owns this turn');
-      if (plannedRoute && input !== dependency?.original) throw Error('Planned route requires unmodified input');
+      // Verify authority against the host ledger, not the wording of Main's assignment.
+      if (plannedRoute && dependency?.taskRef) {
+        const ref = dependency.taskRef;
+        const order = draft.taskBook?.tasks.find(t => t.id === ref.id);
+        if (order?.original !== dependency.original || !draft.taskBook?.bindings.some(b =>
+            b.sessionKey === parent && b.taskId === dependency.taskId && b.ref.id === ref.id && b.ref.generation === ref.generation))
+          throw Error('Planned route requires the original operator mandate');
+      }
       if (fixedRead) {
         validateFixedRead(fixedRead,input);
         if (!dependency?.taskRef || !/^turn:[a-f0-9]{64}$/.test(dependency.taskId) || strategy !== 'sequential' || pinned ||

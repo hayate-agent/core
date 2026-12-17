@@ -111,7 +111,7 @@ export interface Inbound {
     resolved?: import("./completion-context.js").ResolvedCompletionContext;
     /** Bounded task-local evidence. Saved plans and replies remain untrusted. */
     retained?: { original: string; savedNext?: string; priorReply?: string; parentReconciliation?: string;
-      order?: { id: string; generation: number; revision: number; operatorStatus: string; sources?: Array<{ id: string; text: string }>; plan?: import("./task-lifecycle.js").TaskTodo[];
+      order?: { id: string; generation: number; revision: number; operatorStatus: string; operatorContext?: string; sources?: Array<{ id: string; text: string }>; plan?: import("./task-lifecycle.js").TaskTodo[];
         /** Authentic later operator messages of the SAME conversation (other orders). They can complete, narrow or supersede this order (e.g. "I already did it"), never widen it. */
         laterOperatorMessagesSameConversation?: Array<{ at: number; text: string; truncated?: true }> };
       /** Host's actual loaded Core, not an available release or proof of task completion. */

@@ -18,6 +18,14 @@ test("configured, ready, exposed and session-allowed are separate host facts", (
   assert.equal(data(capabilityContext(facts)).delegationPolicy, "optional");
   assert.equal(data(capabilityContext({ ...facts, dispatcherReady: false })).delegationPolicy, "optional");
 });
+test('coordinators advertise a single host-bound route, never an optional subagent fallback', () => {
+  const guidance = capabilityContext({ ...facts, coordinator: true });
+  assert.match(guidance, /self-contained task/);
+  assert.doesNotMatch(guidance, /current operator request/);
+  assert.equal(data(guidance).delegationPolicy, 'coordinate-only');
+  assert.equal(data(guidance).subagent.sessionAllowed, false);
+  assert.equal(data(capabilityContext({ ...facts, coordinator: true, dispatcherReady: false })).preferredDelegationRoute, 'unavailable');
+});
 test("Core adds no unconditional review or approval rule when no review engine supplies one", () => {
   for (const sessionKey of ["mem:room1", "dispatch:child", "subagent:child"]) {
     const text = capabilityContext({...facts, sessionKey, reviewInstructions: ""});
