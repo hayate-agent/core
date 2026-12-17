@@ -423,7 +423,12 @@ export interface ChannelControl {
 }
 
 /** A messaging channel (Matrix, console, ...). */
+export interface CommandStatus {
+  runId: string; command: string; seq: number; state: "running" | "waiting" | "input" | "completed" | "failed" | "blocked" | "cancelled" | "unknown"; phase: string;
+}
+
 export interface Channel {
+  commandStatus?(to: Address, status: CommandStatus): void;
   readonly name: string;
   /** Trusted operator surface (e.g. the authenticated WebUI): inputs from this adapter with exactly this
    * sender are the operator, without enrolling it in `admins`. The adapter must admit only authenticated

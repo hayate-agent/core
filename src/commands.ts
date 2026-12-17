@@ -1069,13 +1069,26 @@ export function installCommands(ctx: CommandContext): void {
       if (plugin) {
         if (plugin.admin && !isAdmin(ctx, input)) reply(ctx, input, message(resolveLanguage(ctx.language?.get(), { kind: "system" }), "command.adminOnly"));
         else {
+          const runId = randomUUID();
+          let seq = 0, finished = false;
+          const reportProgress = (phase: string, state: import("./types.js").CommandStatus["state"] = "running") => {
+            if (finished || !input.replyTo || input.source !== "channel") return;
+            finished = ["completed", "failed", "blocked", "cancelled", "unknown"].includes(state);
+            try {
+              ctx.harness.channels.get(input.replyTo.channel)?.commandStatus?.(input.replyTo, {
+                command: plugin.name, runId, seq: ++seq, state, phase: phase.slice(0, 120)
+              });
+            } catch { /* display only; never retry the command */ }
+          };
           try {
-            const text = await plugin.run(parsed.args, { sessionKey: input.sessionKey, sender: input.sender, inputId: input.id, operatorSeq: input.operatorSeq, source: input.source,
+            reportProgress("Plugin");
+            const text = await plugin.run(parsed.args, { reportProgress, sessionKey: input.sessionKey, sender: input.sender, inputId: input.id, operatorSeq: input.operatorSeq, source: input.source,
               operatorAuthorized: ctx.harness.isAcceptingChannelInput(input) && isOperatorInput(input, ctx.admins), cwd: ctx.cwdFor?.(input.sessionKey),
               chatSurface: input.source === "channel" && input.operatorSurface === true,
               ui: input.replyTo?.channel === "console" && input.sessionKey === (ctx.localSessionKey?.() ?? "console:local") ? ctx.pluginUI?.() : undefined });
+            reportProgress("Handler returned", "completed");
             if (text) reply(ctx, input, text);
-          } catch { reply(ctx, input, `⚠️ /${plugin.name}: plugin command failed (details withheld)`); }
+          } catch { reportProgress("Plugin error", "failed"); reply(ctx, input, `⚠️ /${plugin.name}: plugin command failed (details withheld)`); }
         }
         return true;
       }

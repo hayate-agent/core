@@ -89,7 +89,10 @@ test("/orders through real ingress: the WebUI chat lists its own orders, a messe
     await ch.deliver!({ source: "channel", sessionKey: `${ch.name}:c1`, sender, text, id: `$o${n++}`, replyTo: { channel: ch.name, target: "c1" } });
     await harness.drained(); return ch.sent.map(m => m.text).join("\n");
   };
+  const states: string[] = [];
+  Object.assign(webui, { commandStatus: (_to: unknown, row: {state: string}) => states.push(row.state) });
   const own = await send(webui, "webui:local", "/orders");
+  assert.deepEqual(states, ["running", "completed"]);
   assert.match(own, new RegExp(mine.id)); assert.doesNotMatch(own, new RegExp(other.id), "another chat's order is not listed");
   assert.match(await send(webui, "webui:local", "/orders all"), new RegExp(other.id));
   const all = await send(matrix, "@owner:x", "/orders");
