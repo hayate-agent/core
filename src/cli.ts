@@ -121,7 +121,7 @@ import { Scheduler } from "./scheduler.js";
 import { BenchmarkService } from "./benchmark/index.js";
 import type { BenchmarkSubmitter } from "./benchmark/runner.js";
 import { cronReportPlugin } from "./builtin-plugins/cron-report-plugin.js";
-import { StateStore } from "./state.js";
+import { StateStore, type PersistedState } from "./state.js";
 import type { Inbound } from "./types.js";
 import { type SkillInfo } from "./skills.js";
 import { SkillCatalog } from "./skill-catalog.js";
@@ -327,9 +327,11 @@ async function main(argv: string[]): Promise<void> {
   };
   // One persistence foundation in both modes, also covering managed child turns.
   const ledgerStorage = await (await import("./ledger-storage.js")).resolveLedgerStorage(config.storage, config.home);
-  if (ledgerStorage.engine) log(`[ledger] storage engine: ${ledgerStorage.engine}`);
+  if (ledgerStorage.engine) log(`[ledger] storage engine: ${ledgerStorage.engine}${config.storage?.hostJournal ? " (host journal)" : ""}`);
+  const stateFile = path.join(config.home, "state.json");
+  const journal = config.storage?.hostJournal === true;
   const executions = new ExecutionStore(path.join(config.home, "executions.json"), {
-    storage: ledgerStorage,
+    storage: ledgerStorage, journalStateFile: journal ? stateFile : undefined,
     ...(config.storage?.activeLimitMiB !== undefined ? { activeLimitBytes: config.storage.activeLimitMiB * 1024 * 1024 } : {}),
     // Pending host inputs (protectedExecutions) are restored later; arm the limit then.
     deferActiveLimit: true,
@@ -454,8 +456,8 @@ async function main(argv: string[]): Promise<void> {
   const adaptiveSkills = config.skills.adaptive !== false ? new AdaptiveSkills(config.home, config.cwd, skillCatalog, learningScope) : undefined;
   const historyOperator = config.singleOperatorHistory ? { agent: config.agent, operator: config.singleOperatorHistory.operator } : undefined;
   // Read once, before any native writer or migration; also understands sharded v2 state.
-  const store = new StateStore(path.join(config.home, "state.json"));
-  const saved = await store.load();
+  const store = journal ? undefined : new StateStore(stateFile);
+  const saved = store ? await store.load() : executions.takeJournalState();
   if (historyOperator && config.singleOperatorHistory?.migrateLegacy) {
     const conversationKeys = await legacyHistoryConversationKeys(config.home, saved, executionContexts.keys(), config.singleOperatorHistory.legacyConversationKeys);
     const migration = await migrateSingleOperatorHistory(path.join(config.home, "sessions"), historyOperator, conversationKeys);
@@ -885,7 +887,7 @@ async function main(argv: string[]): Promise<void> {
     void agentLifecycle.refreshUpdate();
     if (ledgerRecoveryReady && Date.now() >= nextLedgerCompact) {
       nextLedgerCompact = Date.now() + 60 * 60 * 1000;
-      void executions.compact(undefined, dispatchPolicy.retentionDays * 86400000).catch(() => log("[execution] ledger archive failed; records retained"));
+      void executions.compact(undefined, dispatchPolicy.retentionDays * 86400000).then(() => executions.maintainJournal()).catch(() => log("[execution] ledger maintenance failed; records retained"));
     }
     void gatewayManager.tick().catch(() => log("[gateway] activation failed"));
     void dispatcher?.kick().catch(() => log("[dispatcher] scheduling failed"));
@@ -1000,10 +1002,9 @@ async function main(argv: string[]): Promise<void> {
   // streams. Legacy histories inherit their pre-upgrade host/worker context.
   for (const session of saved?.sessions ?? []) await executionContexts.capture(session.key);
   harness.addChannel(subagents.channel);
-  const persist = (pending?: Inbound[]) =>
-    store.capture(() => {
-      const inputs = pending ?? harness.pendingInputs();
-      return {
+  const snapshot = (pending?: Inbound[]): PersistedState => {
+    const inputs = pending ?? harness.pendingInputs(), outbox = harness.outboxEntries();
+    return {
       version: 1,
       paused: harness.paused,
       busyMode: harness.busyMode,
@@ -1015,10 +1016,11 @@ async function main(argv: string[]): Promise<void> {
       subagents: subagents.snapshot(),
       subagentOverrides: subagents.overrides(),
       pending: inputs.length ? inputs : undefined,
-      outbox: harness.outboxEntries().length ? harness.outboxEntries() : undefined,
+      outbox: outbox.length ? outbox : undefined,
       seen: harness.seenIds(),
-      };
-    });
+    };
+  };
+  const persist = (pending?: Inbound[]) => store ? store.capture(() => snapshot(pending)) : executions.captureHost(() => snapshot(pending));
   // Restore before scheduler execution, persistence callbacks, or channel startup can write state.
   // Historical permits/timers are not evidence of ongoing execution. Establish
   // the upgrade boundary before any scheduler/channel can release old input.
@@ -1029,6 +1031,7 @@ async function main(argv: string[]): Promise<void> {
   ledgerRecoveryReady = true;
   executions.armActiveLimit();
   harness.onStateChange = () => persist();
+  if (journal) harness.onChatAdmission = chat => executions.captureHost(snapshot, chat);
   // Persist held history before plugins, dispatcher or channels can execute.
   await persist();
   if (apiKey) {
@@ -1382,6 +1385,7 @@ async function main(argv: string[]): Promise<void> {
       unfinished = [...retained, structuredClone(cancelledInput)];
       console.error("[state] interruption could not be durably confirmed; input retained for reconciliation"); code = 1;
     }
+    harness.onChatAdmission = undefined;
     harness.onStateChange = undefined;
     // A graceful stop is not the turn's fault: only crashes (OOM, kill) count towards giving up.
     for (const input of unfinished) if (sessionEnabled(input.sessionKey)) input.started = undefined;

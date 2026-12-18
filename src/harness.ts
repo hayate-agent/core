@@ -377,6 +377,8 @@ export class Harness {
   commandCatalog?: (input: Inbound) => Promise<{ name: string; description?: string; kind?: "skill" }[]>;
   /** Called after anything that may change persistable state; resolves when written. */
   onStateChange?: () => void | Promise<void>;
+  /** Optional atomic alternative to the independent started-inbox and pre-effect writes. */
+  onChatAdmission?: (chat: { id: string; sessionKey: string }) => Promise<void>;
   private timer?: NodeJS.Timeout;
   private readonly now: () => number;
   private readonly log: (msg: string) => void;
@@ -5363,15 +5365,18 @@ export class Harness {
           input.started = true;
           input.memoryRecordedAt ??= Date.now();
           if (input.replyTo && this.channels.get(input.replyTo.channel)?.editableProgress && (this.channels.get(input.replyTo.channel)?.progressEnabled?.() ?? (gatewaySettings(this.opts.gateways, input.replyTo.channel).progress !== "off"))) input.progressId ??= input.waitRecheck ? taskStatusId(`wait:${s.key}:${input.taskId}`) : randomUUID();
+          const joint = parallelStart && this.onChatAdmission;
           const [checkpoint, admission] = await Promise.allSettled([
-            (async () => this.onStateChange?.())(),
-            parallelStart ? this.opts.executionStore!.beginTurn(input.executionTurnId!, s.key) : undefined,
+            (async () => joint ? joint({ id: input.executionTurnId!, sessionKey: s.key }) : this.onStateChange?.())(),
+            parallelStart && !joint ? this.opts.executionStore!.beginTurn(input.executionTurnId!, s.key) : undefined,
           ]);
           // Not durable: do not run it (a crash would go uncounted); the tick retries.
           if (checkpoint.status === "rejected" || admission.status === "rejected" || this.halting) {
             if (checkpoint.status === "rejected") this.log(`state save failed, turn held: ${checkpoint.reason}`);
             if (admission.status === "rejected") this.log(`turn admission failed, turn held: ${admission.reason}`);
             input.started = undefined;
+            if (joint && checkpoint.status === "rejected" && s.cancelling !== input && !this.opts.executionStore?.turn(input.executionTurnId!, s.key))
+              input.executionTurnId = undefined; // retry through joint admission, not the two-write fallback
             s.current = undefined;
             s.queue.unshift(input);
             break;
@@ -7064,7 +7069,7 @@ export class Harness {
 
   /** Sessions worth persisting (anything beyond a bare conversation). */
   snapshotSessions(copy = true): PersistedSession[] {
-    // Only the synchronous StateStore capture boundary may request a view.
+    // Only the synchronous state or journal capture boundary may request a view.
     // Public callers keep independent snapshots; no live view survives an await.
     const clone = <T>(value: T): T => copy ? structuredClone(value) : value;
     const out: PersistedSession[] = [];

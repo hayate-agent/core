@@ -2,22 +2,23 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { heavy } from "./heavy.js";
 import { spawn } from "node:child_process";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
 const delay = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
-for (const entry of ["dist/cli.js", "dist/launcher.js"]) test(`${entry}: real /restart closes a hung plugin within shared deadline, then boots a replacement`, heavy({ timeout: 45_000 }), async () => {
+for (const entry of ["dist/cli.js", "dist/launcher.js", "journal"]) test(`${entry}: real /restart closes a hung plugin within shared deadline, then boots a replacement`, heavy({ timeout: 45_000 }), async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "hy-rst-"));
   const stdout: string[] = [], stderr: string[] = [];
   await writeFile(path.join(home, "hung-plugin.mjs"), "export default {apiVersion:1,activate(api){api.onStop(()=>new Promise(()=>{}));}};");
   await writeFile(path.join(home, "hayate-agent.yaml"), JSON.stringify({ agent: "restart-process-fixture",
+    ...(entry === "journal" ? { storage: { engine: process.env.TEST_JOURNAL_ENGINE || path.resolve("test/journal-connector.mjs"), hostJournal: true } } : {}),
     softwareUpdates: { enabled: false }, lifecycle: { restartTimeoutSeconds: 2 }, loop: { drainSeconds: 60 },
     completionCheck: { provider: "legacy-llm" }, memory: { enabled: false }, dispatcher: { enabled: false }, mcp: { enabled: false }, plugins: ["hung-plugin.mjs"] }));
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("API_SERVER_") &&
     !key.startsWith("MATRIX_") && !key.startsWith("SLACK_") && !key.startsWith("HAYATE_AGENT_") && !key.startsWith("HERMES_")));
   Object.assign(env, { HOME: home, HAYATE_AGENT_HOME: home, API_SERVER_HOST: "127.0.0.1", API_SERVER_PORT: "0", API_SERVER_KEY: "restart-process-test-key" });
-  const child = spawn(process.execPath, ["--import", "tsx", entry, "run", "--home", home, "--console"], { env, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(process.execPath, ["--import", "tsx", entry === "journal" ? "dist/cli.js" : entry, "run", "--home", home, "--console"], { env, stdio: ["pipe", "pipe", "pipe"] });
   child.stdout.on("data", value => stdout.push(String(value))); child.stderr.on("data", value => stderr.push(String(value)));
   const ended = new Promise<void>((resolve, reject) => { child.once("error", reject); child.once("exit", () => resolve()); });
   const listeners = () => [...stderr.join("").matchAll(/listening on 127\.0\.0\.1:(\d+)/g)].map(m => m[1]);
@@ -28,12 +29,15 @@ for (const entry of ["dist/cli.js", "dist/launcher.js"]) test(`${entry}: real /r
   try {
     await waitFor(() => listeners().length >= 1 && stdout.join("").includes("Started and ready."));
     assert.doesNotMatch(stdout.join(""), /Restart complete/);
+    const marker = entry === "journal" ? JSON.parse(await readFile(path.join(home, "state.json"), "utf8")) : undefined;
+    if (marker) { assert.equal(marker.version, 3); assert.ok(marker.journal); }
     const oldPort = listeners()[0];
     const began = Date.now();
     child.stdin.write("/restart\n");
     await waitFor(() => listeners().length >= 2 && stdout.join("").includes("Restart complete — ready again."));
     assert.equal([...stdout.join("").matchAll(/Restart complete — ready again\./g)].length, 1);
     assert.match(stdout.join(""), /Software versions:/);
+    if (marker) assert.deepEqual(JSON.parse(await readFile(path.join(home, "state.json"), "utf8")), marker);
     assert.equal(child.exitCode, null, "foreground owner must survive its runtime restart");
     assert.match(stdout.join(""), /Restarting: new input is fenced/);
     assert.ok(Date.now() - began < 10_000, "restart must not wait for the never-resolving plugin cleanup or the 60s drain");
