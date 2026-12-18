@@ -9,6 +9,44 @@ storage:
   activeLimitMiB: 8                         # default 8, 0 disables
 ```
 
+## Optional shared host journal
+
+Set `storage.hostJournal: true` alongside a connector engine, **not**
+`partitioned-json`. This is an opt-in, one-way format upgrade. Stop the agent
+and back up the **whole home** (including connector files and native sessions)
+before enabling. Do not copy just the state or ledger pointer. Do not downgrade
+or disable the option on a migrated home: legacy readers reject the new format.
+To roll back, restore a consistent stopped backup and reconcile effects since
+that backup before accepting work. The separate review ledger is unchanged.
+
+Under the existing exclusive home lock, the main ledger writer also serializes
+host checkpoints. Its v4 document holds sessions, pending inputs, outbox, seen
+IDs, subagents, turns, worker records including dependencies, tasks and bindings
+as connector rows. The first commit imports legacy state and ledger data. The
+old state manifest is retained as `state.json.pre-journal`; it is **not** a
+standalone backup. A v3 state pointer names the same journal. Recovery of an
+interrupted switch requires the matching pointer or the exact pre-migration
+manifest hash recorded by the first commit. A later commit seals the switch.
+Ambiguous writes fence both writers until restart. Native Pi transcripts stay
+separate. No SQLite implementation is bundled in Core.
+
+A fresh ordinary chat commits its started input, pre-effect turn and (if
+present) Task Book sequence in one transaction. Tool-only commits reuse encoded
+worker, task and host sections. State checkpoints still enumerate live sessions
+and compare mutable values; changed rows alone need new encodings. Connectors
+receive a full row manifest; the SQLite connector writes changed positions only.
+Admission, permission to begin effects, native transcript binding, tool dispatch,
+result, settlement and delivery acknowledgement remain distinct where ordered
+recovery requires it. No model or external effect runs inside the transaction.
+The existing hourly maintenance job requests connector compaction outside the
+reply path. No new session shard or task page generations need foreground cleanup.
+The active limit counts worker and turn data (including inline dependencies), not
+session history or the Task Book.
+
+Use the offline benchmark below with and without `--journal`. Compare delivery
+and drain times, not raw publication counts: the old connector count excludes
+state and page files; journal counts include state transactions.
+
 ## Active size
 
 Every commit copies the active ledger, so its size bounds the cost per tool call. Two rules

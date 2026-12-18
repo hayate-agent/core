@@ -1,6 +1,7 @@
 // node --import tsx scripts/benchmark-dispatch-status.mjs
 // Optional argument: path to the ledger connector module used in production.
 // --persist: include synthetic retained history + durable inbox/outbox, no live data.
+// --journal: include the inbox/outbox and Task Book in connector transactions.
 // Same SDK, scripted offline model, disk sessions and status tool; no provider/network latency.
 // --tree: run the production tracked-byte progress check in the current Git workspace.
 import { workingTreeEvidence } from '../src/repetition-budget.ts';
@@ -35,22 +36,27 @@ assert.ok(model, 'Benchmark model unavailable');
 const persist = process.argv.includes('--persist');
 const engineArg = process.argv.slice(2).find(arg => !arg.startsWith('--'));
 const engine = engineArg && path.resolve(engineArg);
-const store = new ExecutionStore(path.join(cwd, 'ledger.json'), {storage:await resolveLedgerStorage({engine},cwd), reclaimTaskBookPages:true});
+const journal = process.argv.includes('--journal');
+if (journal) assert.ok(persist && engine, '--journal requires --persist and a connector');
+const stateFile = path.join(cwd, 'state.json');
+const store = new ExecutionStore(path.join(cwd, 'ledger.json'), {journalStateFile:journal ? stateFile : undefined,storage:await resolveLedgerStorage({engine},cwd), reclaimTaskBookPages:true});
 let saves = 0, saveTime = 0;
-const save = store.storage.save.bind(store.storage);
-store.storage.save = async (...args) => {
+const publication = journal ? 'publish' : 'save';
+const save = store.storage[publication].bind(store.storage);
+store.storage[publication] = async (...args) => {
   const start = performance.now(); await save(...args); saveTime += performance.now()-start; saves++;
 };
 await store.load();
 const input = msg('Check the existing worker status once.');
 const row = await store.submit(input.sessionKey, 'probe', 'read', 'direct');
-const state = new StateStore(path.join(cwd, 'state.json'));
+const state = new StateStore(stateFile);
+const capture = snapshot => journal ? store.captureHost(snapshot) : state.capture(snapshot);
 const history = [];
 if (persist) {
-  await state.load();
+  if (journal) store.takeJournalState(); else await state.load();
   // Approximate working set: 500 sessions, 210 retained executions, 640 orders.
   for (let i=0; i<500; i++) history.push({key:'mem:old'+i, tasks:[{id:'old'+i,state:'stopped',original:'x'.repeat(30000),depth:1}]});
-  await state.capture(() => ({version:1,paused:false,busyMode:'queue',sessions:history,seen:[]}));
+  await capture(() => ({version:1,paused:false,busyMode:'queue',sessions:history,seen:[]}));
   await store.mutate(draft => {
     const book = draft.taskBook = {tasks:[],bindings:[]};
     for (let i=0; i<640; i++) enrollTask(book, {sessionKey:'mem:old'+i,taskId:'task'+i}, 'order '+i+' '+ 'y'.repeat(6000), 'order'+i, 'operator', 1000+i);
@@ -88,7 +94,7 @@ const host = new Harness({runtime, executionStore:store, taskLifecycle:chat ? {e
   } : undefined});
 const channel = new MemoryChannel(); host.addChannel(channel);
 const profile = {};
-for (const [object, method] of [[store,'commit'],[store.dependencies,'stage'],[state,'capture'],[state.shards,'stage'],[state.shards,'retire'],[store.storage,'save'],[store.taskBooks,'verifyCommitted']]) {
+for (const [object, method] of [[store,'commit'],[store.dependencies,'stage'],[state,'capture'],[state.shards,'stage'],[state.shards,'retire'],[store.storage,publication],[store.taskBooks,'verifyCommitted']]) {
   const original = object[method].bind(object);
   const name = object.constructor.name + '.' + method;
   object[method] = async (...args) => {
@@ -97,8 +103,10 @@ for (const [object, method] of [[store,'commit'],[store.dependencies,'stage'],[s
     finally { profile[name] = (profile[name] ?? 0) + performance.now() - start; }
   };
 }
-if (persist) host.onStateChange = () => state.capture(() => ({version:1,paused:host.paused,busyMode:host.busyMode,
-  sessions:[...history,...host.snapshotSessions(false)],pending:host.pendingInputs(),outbox:host.outboxEntries(),seen:host.seenIds()}));
+const snapshot = () => ({version:1,paused:host.paused,busyMode:host.busyMode,
+  sessions:[...history,...host.snapshotSessions(false)],pending:host.pendingInputs(),outbox:host.outboxEntries(),seen:host.seenIds()});
+if (persist) host.onStateChange = () => capture(snapshot);
+if (journal) host.onChatAdmission = chat => store.captureHost(snapshot, chat);
 const samples = {pi:[],hayate:[],delivery:[]};
 const send = channel.send.bind(channel);
 let delivered;
@@ -129,7 +137,7 @@ try {
     else console.log('Warm-up:', key, elapsed.toFixed(2), 'ms');
   }
   if (tree) assert.ok(profile.tree, 'No tracked tree evidence');
-  console.log({engine:engine || 'json',persist,live,tree,chat,savesPerTurn:saves/rounds,meanSaveTimePerTurnMs:(saveTime/rounds).toFixed(2), inclusiveMs:Object.fromEntries(Object.entries(profile).map(([k,v])=>[k,(v/rounds).toFixed(2)]))});
+  console.log({engine:engine || 'json',persist,live,tree,chat,journal,publicationScope:journal?'host':'ledger-only',savesPerTurn:saves/rounds,meanSaveTimePerTurnMs:(saveTime/rounds).toFixed(2), inclusiveMs:Object.fromEntries(Object.entries(profile).map(([k,v])=>[k,(v/rounds).toFixed(2)]))});
   if (command.help.includes('status [id]')) {
     const before = faux.state.callCount, writes = saves;
     samples.command = [];

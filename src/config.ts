@@ -101,7 +101,7 @@ export interface HarnessConfig {
   /** Ledger storage engine: "partitioned-json" (default) or a connector module (path relative
    * to home or file: URL exporting createLedgerBackend, e.g. Plugins' ledger-sqlite).
    * Switching migrates at the first commit after restart. */
-  storage?: { engine?: string; activeLimitMiB?: number };
+  storage?: { engine?: string; activeLimitMiB?: number; hostJournal?: boolean };
   toolResultPruning?: Partial<import("./tool-result-pruning.js").PruningPolicy>;
   gateways?: GatewayConfig;
   memory: MemoryConfig;
@@ -234,9 +234,12 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
   modelRetryPolicy(overrides.modelRetry);
   contextPolicy(overrides.contextMaintenance);
   if (overrides.storage !== undefined && (!overrides.storage || typeof overrides.storage !== "object" || Array.isArray(overrides.storage) ||
-      Object.keys(overrides.storage).some(key => key !== "engine" && key !== "activeLimitMiB") ||
+      Object.keys(overrides.storage).some(key => key !== "engine" && key !== "activeLimitMiB" && key !== "hostJournal") ||
       (overrides.storage.engine !== undefined && (typeof overrides.storage.engine !== "string" || !overrides.storage.engine.trim() || overrides.storage.engine.length > 2000))))
     throw Error("storage.engine must be a non-empty engine name or connector module path");
+  if (overrides.storage?.hostJournal !== undefined && (typeof overrides.storage.hostJournal !== "boolean" ||
+      (overrides.storage.hostJournal && (!overrides.storage.engine || overrides.storage.engine === "partitioned-json"))))
+    throw Error("storage.hostJournal must be boolean and requires a ledger connector when enabled");
   if (overrides.storage?.activeLimitMiB !== undefined && (!Number.isSafeInteger(overrides.storage.activeLimitMiB) || overrides.storage.activeLimitMiB < 0 || overrides.storage.activeLimitMiB > 1024))
     throw Error("storage.activeLimitMiB must be an integer 0..1024 (0 disables)");
   if (overrides.waits !== undefined && (!overrides.waits || typeof overrides.waits !== "object" || Array.isArray(overrides.waits) ||

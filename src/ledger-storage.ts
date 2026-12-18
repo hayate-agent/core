@@ -235,6 +235,40 @@ export class PartitionedLedgerStorage extends PartitionedJson implements LedgerS
   }
 }
 
+export class LedgerEncoder {
+  private readonly encodings = new RowEncodingCache<{ raw: string; hash: string; bytes: number }>();
+  encodedBytes = 0;
+  constructor(private readonly arrays: Readonly<Record<string, number>>) {}
+  /** Encode synchronously (before any await) with the per-row cache: unchanged rows reuse
+   * their exact bytes and hash, so a commit costs only the rows that changed. */
+  encode(document: Record<string, unknown>): LedgerSnapshot {
+    const header = { ...document };
+    const collections: LedgerSnapshot["collections"] = [];
+    let bytes = 0;
+    for (const [name, chunk] of Object.entries(this.arrays)) {
+      const values = header[name];
+      delete header[name];
+      if (values === undefined) continue;
+      if (!Array.isArray(values)) throw Error(`Invalid partition array ${name}`);
+      const rows: { raw: string; hash: string }[] = [];
+      for (let i = 0; i < values.length; i += chunk) {
+        const value = chunk === 1 ? values[i] : values.slice(i, i + chunk);
+        const id = chunk === 1 && value && typeof value === "object" ? (value as { id?: unknown }).id : undefined;
+        const slot = typeof id === "string" ? `${name}\u0000id\u0000${id}` : `${name}\u0000at\u0000${i}`;
+        let encoded = this.encodings.lookup(slot, value);
+        if (!encoded) { const raw = `${JSON.stringify(value)}\n`; encoded = { raw, hash: hashOf(raw), bytes: Buffer.byteLength(raw) }; this.encodings.store(slot, value, encoded); }
+        rows.push({ raw: encoded.raw, hash: encoded.hash });
+        bytes += encoded.bytes;
+      }
+      collections.push({ name, chunk, rows });
+    }
+    this.encodings.sweep();
+    const raw = JSON.stringify(header);
+    this.encodedBytes = bytes + Buffer.byteLength(raw);
+    return { header: JSON.parse(raw), collections };
+  }
+}
+
 /** Ledger owned by a connector backend, with Core's pointer/intent authority protocol. */
 export class ConnectorLedgerStorage implements LedgerStorage {
   reclaim = false;
@@ -244,9 +278,9 @@ export class ConnectorLedgerStorage implements LedgerStorage {
   private pointer = false;
   /** Migration source (file or another connector) until the first commit. */
   private source?: { raw?: string; partitioned?: PartitionedJson; backend?: LedgerBackend };
-  private readonly encodings = new RowEncodingCache<{ raw: string; hash: string; bytes: number }>();
+  private readonly encoder: LedgerEncoder;
   constructor(readonly file: string, private readonly arrays: Readonly<Record<string, number>>,
-    readonly engine: string, private readonly backend: LedgerBackend) {}
+    readonly engine: string, private readonly backend: LedgerBackend) { this.encoder = new LedgerEncoder(arrays); }
 
   async load(): Promise<Record<string, unknown> | undefined> {
     this.initialized = true;
@@ -292,7 +326,14 @@ export class ConnectorLedgerStorage implements LedgerStorage {
 
   async save(document: Record<string, unknown>, _publishUnchanged = false): Promise<void> {
     this.assertWritable();
-    const snapshot = this.encode(document);
+    const snapshot = this.encoder.encode(document);
+    await this.publish(snapshot);
+    this.encodedBytes = this.encoder.encodedBytes;
+  }
+
+  /** A host journal supplies independently cached sections of one atomic document. */
+  async publish(snapshot: LedgerSnapshot): Promise<void> {
+    this.assertWritable();
     if (!this.initialized) await this.load();
     this.assertWritable();
     if (this.pointer) return this.write(snapshot);
@@ -316,34 +357,6 @@ export class ConnectorLedgerStorage implements LedgerStorage {
       await this.removeParts();
       if (previous?.backend) await previous.backend.remove?.().catch(error => console.warn(`[ledger] superseded connector data removal deferred: ${(error as Error).message}`));
     }
-  }
-
-  /** Encode synchronously (before any await) with the per-row cache: unchanged rows reuse
-   * their exact bytes and hash, so a commit costs only the rows that changed. */
-  private encode(document: Record<string, unknown>): LedgerSnapshot {
-    const header = { ...document };
-    const collections: LedgerSnapshot["collections"] = [];
-    let bytes = 0;
-    for (const [name, chunk] of Object.entries(this.arrays)) {
-      const values = header[name];
-      delete header[name];
-      if (values === undefined) continue;
-      if (!Array.isArray(values)) throw Error(`Invalid partition array ${name}`);
-      const rows: { raw: string; hash: string }[] = [];
-      for (let i = 0; i < values.length; i += chunk) {
-        const value = chunk === 1 ? values[i] : values.slice(i, i + chunk);
-        const id = chunk === 1 && value && typeof value === "object" ? (value as { id?: unknown }).id : undefined;
-        const slot = typeof id === "string" ? `${name}\u0000id\u0000${id}` : `${name}\u0000at\u0000${i}`;
-        let encoded = this.encodings.lookup(slot, value);
-        if (!encoded) { const raw = `${JSON.stringify(value)}\n`; encoded = { raw, hash: hashOf(raw), bytes: Buffer.byteLength(raw) }; this.encodings.store(slot, value, encoded); }
-        rows.push({ raw: encoded.raw, hash: encoded.hash });
-        bytes += encoded.bytes;
-      }
-      collections.push({ name, chunk, rows });
-    }
-    this.encodings.sweep();
-    this.encodedBytes = bytes + Buffer.byteLength(JSON.stringify(header));
-    return { header, collections };
   }
 
   private async write(snapshot: LedgerSnapshot, marker?: string): Promise<void> {

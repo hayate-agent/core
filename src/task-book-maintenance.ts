@@ -1,3 +1,4 @@
+import { journalRows } from "./host-journal.js";
 import { readLedgerDocument } from "./ledger-storage.js";
 import { SessionLock } from "./session-lock.js";
 import { TaskBookStorage } from "./task-book-storage.js";
@@ -9,7 +10,7 @@ export async function reclaimTaskBookOffline(home: string): Promise<number> {
   const lock = await SessionLock.acquire(path.join(home, "local-sessions", "home.lock"));
   try {
     const ledger = path.join(home, "executions.json");
-    const ref = (await readLedgerDocument(ledger, { executions: 1, events: 1, turns: 1, waitAuthorityDenials: 1 }))?.taskBookRef as { version: 1; root: string } | undefined;
+    const ref = (await readLedgerDocument(ledger, journalRows))?.taskBookRef as { version: 1; root: string } | undefined;
     if (!ref) return 0;
     const storage = new TaskBookStorage(ledger);
     await storage.hydrate(ref);

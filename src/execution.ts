@@ -6,7 +6,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { writeFileDurable, writeFileDurableExclusive, syncDirStrict } from "./durable.js";
-import { type LedgerStorage, type LedgerStorageOptions, ledgerStorageFactory } from "./ledger-storage.js";
+import { HostJournal, journalRows } from "./host-journal.js";
+import type { PersistedState } from "./state.js";
+import { ConnectorLedgerStorage, type LedgerStorage, type LedgerStorageOptions, ledgerStorageFactory } from "./ledger-storage.js";
 import { dispatchView, type DispatchView } from './dispatch-view.js';
 import { fixedRequestId, validateFixedRead, type FixedRead } from './work-routing.js';
 import { ExecutionDependencyStorage, freezeExecutionDependency } from "./execution-dependency-storage.js";
@@ -295,6 +297,7 @@ export class ExecutionStore {
   /** Resolves once every already queued mutation (e.g. a submission) has committed or failed. */
   quiesce(): Promise<void> { return this.queue.then(() => undefined, () => undefined); }
   private readonly storage: LedgerStorage;
+  private readonly journal?: HostJournal;
   private readonly dependencies: ExecutionDependencyStorage;
   private readonly taskBooks: TaskBookStorage;
   private stagedTaskBook?: { mirror: unknown; ref: { version: 1; root: string } };
@@ -309,6 +312,8 @@ export class ExecutionStore {
     reclaimTaskBookPages?: boolean;
     /** Exchangeable row storage engine (default partitioned-json); see ledger-storage.ts. */
     storage?: LedgerStorageOptions;
+    /** Main host only, under its exclusive home lock. */
+    journalStateFile?: string;
     /** Hard upper bound for the active ledger (encoded bytes). Every commit copies the active
      * ledger, so above it reconciled terminal records are archived immediately instead of
      * after the retention window. Default 8 MiB; 0 disables. */
@@ -320,7 +325,12 @@ export class ExecutionStore {
   } = {}) {
     this.dependencies = new ExecutionDependencyStorage(file);
     this.taskBooks = new TaskBookStorage(file);
-    this.storage = ledgerStorageFactory(retention.storage)(file, { executions: 1, events: 1, turns: 1, waitAuthorityDenials: 1 });
+    this.storage = ledgerStorageFactory(retention.storage)(file, retention.journalStateFile ? journalRows :
+      { executions: 1, events: 1, turns: 1, waitAuthorityDenials: 1 });
+    if (retention.journalStateFile) {
+      if (!(this.storage instanceof ConnectorLedgerStorage)) throw Error("Host journal requires a connector");
+      this.journal = new HostJournal(retention.journalStateFile, this.storage);
+    }
     // The exclusive home owner also removes ledger row payloads no committed index references.
     this.storage.reclaim = retention.reclaimTaskBookPages === true;
   }
@@ -331,13 +341,13 @@ export class ExecutionStore {
   private limitFutile?: string;
   private limitArmed?: boolean;
   /** Encoded size of the last committed active ledger. */
-  activeBytes(): number { return this.storage.encodedBytes; }
+  activeBytes(): number { return this.journal?.activeBytes ?? this.storage.encodedBytes; }
   /** Enable the active limit (deferActiveLimit) and apply it to the current ledger. */
   armActiveLimit(): void { this.limitArmed = true; this.enforceActiveLimit(); }
   /** Runs after a commit, outside the queue: archive reconciled terminal records at once. */
   private enforceActiveLimit(): void {
     const limit = this.retention.activeLimitBytes ?? 8 * 1024 * 1024;
-    const bytes = this.storage.encodedBytes;
+    const bytes = this.activeBytes();
     if (!(this.limitArmed ?? !this.retention.deferActiveLimit) || !limit || bytes <= limit) return;
     // A commit during a running archive pass may have made more records eligible: recheck after it.
     if (this.limitCompaction) { this.limitRecheck = true; return; }
@@ -356,7 +366,7 @@ export class ExecutionStore {
       return;
     }
     this.limitCompaction = this.compact(undefined, 0, true).then(count => {
-      const after = this.storage.encodedBytes;
+      const after = this.activeBytes();
       // Same candidates and nothing archived (unacknowledged results, protected inputs):
       // wait for a change of the candidate set instead of retrying on every commit.
       this.limitFutile = count ? undefined : candidates;
@@ -398,10 +408,11 @@ export class ExecutionStore {
       if (size > 32 * 1024 * 1024) throw Error("Execution ledger size limit exceeded");
       // The engine itself reports a missing ledger as undefined; any ENOENT it raises (missing
       // row file, connector module or data, recovery publication) is damage, never "no ledger".
-      const stored = await this.storage.load().catch((error: NodeJS.ErrnoException) => {
+      const document = await this.storage.load().catch((error: NodeJS.ErrnoException) => {
         if (error?.code !== "ENOENT") throw error;
         throw new Error(`Execution ledger storage damaged: ${error.message}`, { cause: error });
       });
+      const stored = this.journal ? await this.journal.open(document) : document;
       if (!stored) { this.loaded = true; return; }
       if (stored.version !== 1 && stored.version !== 2 && stored.version !== 3) throw Error("Unsupported execution ledger");
       if (stored.taskBook !== undefined && stored.taskBookRef !== undefined) throw Error("Ambiguous task book storage");
@@ -566,7 +577,7 @@ export class ExecutionStore {
       for (const task of data.executions) freezeExecutionDependency(task.dependency);
       this.data = data;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      if (this.journal || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     this.loaded = true;
     // Outside the missing-ledger handling: the ledger is fully loaded and verified. Only the
@@ -578,19 +589,89 @@ export class ExecutionStore {
       catch (error) { console.warn(`[task-book] startup page reclaim deferred: ${(error as Error).message}`); }
     }
   }
-  private mutate<T>(fn: (draft: Ledger) => T | Promise<T>, shouldCommit?: () => boolean, unchanged?: (data: Ledger) => boolean): Promise<T> {
+  takeJournalState(): PersistedState | undefined {
+    if (!this.journal || !this.loaded) throw Error("Host journal not loaded");
+    return this.journal.takeState();
+  }
+  /** One queue for both sides. A chat admission is never split, even if a
+   * previous async ledger mutation or a state checkpoint is still pending. */
+  private readonly admitting = new Set<string>();
+  // The writer can dequeue the next checkpoint before the failed pump resumes
+  // and clears its live input. Keep masking that exact failed attempt meanwhile.
+  private readonly rejectedStarts = new WeakMap<object, string>();
+  captureHost(snapshot: () => PersistedState, chat?: { id: string; sessionKey: string }): Promise<void> {
+    const journal = this.journal;
+    if (!journal || !this.loaded) return Promise.reject(Error("Host journal not loaded"));
+    if (chat) {
+      if (this.admitting.has(chat.id)) return Promise.reject(Error("Duplicate journal admission"));
+      this.admitting.add(chat.id);
+    }
+    this.openTurnBatch = undefined;
+    let candidate: object | undefined;
+    const next = this.queue.catch(() => {}).then(async () => {
+      journal.assertWritable();
+      let state = snapshot();
+      // A previously queued capture sees LIVE inputs. Do not let it publish
+      // another chat's started marker ahead of that chat's pre-effect row.
+      if (state.pending?.length) state = { ...state, pending: state.pending.map(input => {
+        if (!input.executionTurnId || input.executionTurnId === chat?.id ||
+            (!this.admitting.has(input.executionTurnId) && this.rejectedStarts.get(input) !== input.executionTurnId)) return input;
+        return { ...input, started: undefined, executionTurnId: undefined };
+      }) };
+      if (!chat) return journal.commit(this.data, "state", state);
+      const { id, sessionKey } = chat;
+      candidate = state.pending?.find(i => i.started && i.executionTurnId === id && i.sessionKey === sessionKey);
+      if (!candidate) throw Error("Missing started journal input");
+      if (!id || !sessionKey || this.data.turns?.some(t => t.id === id)) throw Error("Invalid new chat admission");
+      const draft = this.turnDraft();
+      this.appendTurn(draft.turns ??= [], { id, sessionKey, state: "running", preEffect: true });
+      await this.commit(draft, true, state);
+    }).catch(error => {
+      if (candidate && chat) this.rejectedStarts.set(candidate, chat.id);
+      throw error;
+    }).finally(() => { if (chat) this.admitting.delete(chat.id); });
+    this.queue = next;
+    return next;
+  }
+  /** Best effort, scheduled by the host's existing maintenance timer. */
+  maintainJournal(): Promise<void> {
+    if (!this.journal) return Promise.resolve();
+    this.openTurnBatch = undefined;
+    const previous = this.queue;
+    const work = previous.then(async () => {
+      this.journal!.assertWritable();
+      await this.storage.reclaimUnreferenced();
+    });
+    // Housekeeping failure is not a failed ledger commit. Conversely it must
+    // never turn a failed preceding write into a successful drain().
+    this.queue = work.catch(() => previous);
+    this.queue.catch(() => {});
+    return work;
+  }
+  private mutate<T>(fn: (draft: Ledger) => T | Promise<T>, shouldCommit?: () => boolean, unchanged?: (data: Ledger) => boolean,
+    turnScope?: { id: string; settlement?: TurnSettlement }): Promise<T> {
     // A general mutation closes the open turn batch: queue order stays exact.
     this.openTurnBatch = undefined;
     const next = this.queue.catch(() => {}).then(async () => {
       if (!this.loaded) throw Error("Execution store not loaded");
-      this.storage.assertWritable();
+      if (this.journal) this.journal.assertWritable(); else this.storage.assertWritable();
       // Only void idempotent mutations use this predicate, inside the queue and
       // after ownership validation. Do not clone the ledger for a proven no-op.
       if (unchanged?.(this.data)) return undefined as T;
       // Dependency snapshots are immutable host-owned evidence. Clone mutable
       // ledger state, but share frozen dependencies rather than copying tens of
       // MB on every status/turn barrier. Preserve exact key order for fences.
-      const draft = this.draft();
+      // Plain settlement and acknowledgement edit only turn rows. Decide under
+      // the lock: assignment receipts, graph holds and task outcomes need the full draft.
+      const settlement = turnScope?.settlement;
+      const scoped = this.journal && turnScope && !this.data.executions.some(row => row.graph) &&
+        (!settlement || (!settlement.taskOutcome && !settlement.scheduledSilence && !settlement.direct &&
+          !this.data.turns?.find(row => row.id === turnScope.id)?.assignment));
+      const draft = scoped ? this.turnDraft() : this.draft();
+      if (scoped && settlement && draft.turns) {
+        const index = draft.turns.findIndex(row => row.id === turnScope!.id);
+        if (index >= 0) draft.turns[index] = cloneJson(draft.turns[index]!);
+      }
       if (draft.taskBook && this.seqFloor > (draft.taskBook.sourceSeq ?? 0)) draft.taskBook.sourceSeq = this.seqFloor;
       const result = await fn(draft);
       if (draft.taskBook) this.seqFloor = Math.max(this.seqFloor, draft.taskBook.sourceSeq ?? 0);
@@ -598,8 +679,8 @@ export class ExecutionStore {
       // commit, AFTER joining the serialized queue and checking writability.
       // Never decide from an unlocked snapshot before preceding writes settle.
       if (shouldCommit && !shouldCommit()) return structuredClone(result);
-      this.reconcileGraphHolds(draft);
-      await this.commit(draft);
+      if (!scoped) this.reconcileGraphHolds(draft);
+      await this.commit(draft, !!scoped);
       return structuredClone(result);
     });
     this.queue = next;
@@ -629,13 +710,7 @@ export class ExecutionStore {
     const fail = (error: unknown): never => { for (const op of batch) op.reject(error); throw error; };
     if (!this.loaded) fail(Error("Execution store not loaded"));
     try { this.storage.assertWritable(); } catch (error) { fail(error); }
-    const copy: Record<string, unknown> = {};
-    for (const key of Object.keys(this.data)) setOwn(copy, key, key === "turns" ? [...this.data.turns ?? []] : (this.data as unknown as Record<string, unknown>)[key]);
-    const draft = copy as unknown as Ledger;
-    if (draft.taskBook && this.seqFloor > (draft.taskBook.sourceSeq ?? 0)) {
-      // Turn-only mutations never edit tasks or bindings.
-      draft.taskBook = { ...draft.taskBook, sourceSeq: this.seqFloor };
-    }
+    const draft = this.turnDraft();
     const applied: Array<{ op: (typeof batch)[number]; result: unknown }> = [];
     for (const op of batch) {
       const turns = draft.turns;
@@ -657,9 +732,16 @@ export class ExecutionStore {
       }
     }
     if (!applied.length) return;
-    try { await this.commit(draft); }
+    try { await this.commit(draft, true); }
     catch (error) { for (const { op } of applied) op.reject(error); throw error; }
     for (const { op, result } of applied) op.resolve(structuredClone(result));
+  }
+  private turnDraft(): Ledger {
+    const draft = { ...this.data };
+    if (draft.turns) draft.turns = [...draft.turns];
+    if (draft.taskBook && this.seqFloor > (draft.taskBook.sourceSeq ?? 0))
+      draft.taskBook = { ...draft.taskBook, sourceSeq: this.seqFloor };
+    return draft;
   }
   private async prepareTaskBook(book: Ledger["taskBook"]) {
     if (!book) return;
@@ -669,7 +751,14 @@ export class ExecutionStore {
     return { ref: await this.taskBooks.stage(book), reused: false };
   }
   /** Durable publication of a draft (the shared commit path of all mutations). */
-  private async commit(draft: Ledger): Promise<void> {
+  private async commit(draft: Ledger, turnOnly = false, state?: PersistedState): Promise<void> {
+      if (this.journal) {
+        if (!turnOnly) await this.dependencies.stage(draft.executions, true);
+        await this.journal.commit(draft, turnOnly ? "turn" : "all", state);
+        this.data = draft;
+        this.enforceActiveLimit();
+        return;
+      }
       await mkdir(path.dirname(this.file), { recursive: true });
       // Preserve immutable v2 dependency evidence and binding validation; partition
       // only the lightweight stored rows, never duplicate full dependencies in them.
@@ -857,7 +946,7 @@ export class ExecutionStore {
           ownsWorkerSession(task, sessionKey))) return;
       const consumed = new Set([id, ...(turn.settlement?.consumed ?? [])]);
       draft.turns = draft.turns?.filter(item => item.sessionKey !== sessionKey || !consumed.has(item.id) || item.toolEvidence?.calls.some(call => call.state !== "settled"));
-    });
+    }, undefined, undefined, { id });
   }
   /** Startup-only: the persisted inbox is authoritative before any pumps run.
    * Reclaims a crash after completion save but before acknowledgeTurn. */
@@ -888,6 +977,12 @@ export class ExecutionStore {
       (turn.toolEvidence?.calls ?? []).filter((call): call is typeof call & { state: "pending" | "unknown" } => call.state !== "settled")
         .map(call => ({ turnId: turn.id, id: call.id, name: call.name, state: call.state })));
   }
+  private appendTurn(turns: DurableTurn[], turn: DurableTurn): void {
+    // Unresolved evidence is retained until reconciled, outside the count limit.
+    if (turns.filter(row => !row.toolEvidence?.calls.some(call => call.state !== "settled")).length >= 10000)
+      throw Error("Retained turn limit reached; reconcile before executing more work");
+    turns.push(turn);
+  }
   beginTurn(id: string, sessionKey: string, scheduledOccurrence?: { taskId: string; ref: TaskRef }, takeoverTaskId?: string, reconcileRunningChildren = false, orderRef?: TaskRef, assignment?: AssignmentBinding): Promise<void> {
     // Admission reads worker claims and receipts, but only appends or edits
     // this turn. Concurrent admissions can share the same durable publication.
@@ -911,14 +1006,8 @@ export class ExecutionStore {
       // yield must not make their NEXT claim race this reconciliation turn.
       const takeoverExecutionIds = takeoverTaskId ? draft.executions.filter(task => task.parent === sessionKey && task.dependency?.taskId === takeoverTaskId && !["completed", "cancelled"].includes(task.status)).map(task => task.id) : undefined;
       if (!old) {
-        // Unresolved evidence is retained until reconciled; it must not prevent
-        // unrelated turns from being recorded. Storage grows with that evidence,
-        // so only turns without unresolved tool evidence count toward the limit.
-        if (turns.filter(turn => !turn.toolEvidence?.calls.some(call => call.state !== "settled")).length >= 10000)
-          throw Error("Retained turn limit reached; reconcile before executing more work");
-        // Only a NEW record can assert that nothing has run yet. An existing record (restart,
-        // yield, legacy) keeps whatever phase evidence it already has.
-        turns.push({ id, sessionKey, state: "running", preEffect: true, ...(assignment ? {assignment:structuredClone(assignment)} : {}), ...(orderRef ? { orderRef: structuredClone(orderRef) } : {}), ...(scheduledOccurrence ? { scheduledOccurrence: structuredClone(scheduledOccurrence) } : {}), ...(takeoverTaskId ? { takeoverTaskId, takeoverExecutionIds } : {}) });
+        // Only a NEW record can assert that nothing has run yet.
+        this.appendTurn(turns, { id, sessionKey, state: "running", preEffect: true, ...(assignment ? {assignment:structuredClone(assignment)} : {}), ...(orderRef ? { orderRef: structuredClone(orderRef) } : {}), ...(scheduledOccurrence ? { scheduledOccurrence: structuredClone(scheduledOccurrence) } : {}), ...(takeoverTaskId ? { takeoverTaskId, takeoverExecutionIds } : {}) });
       } else if (takeoverTaskId && old.state === "running") {
         old.takeoverTaskId = takeoverTaskId;
         old.takeoverExecutionIds ??= takeoverExecutionIds;
@@ -1107,7 +1196,7 @@ export class ExecutionStore {
       const turn = draft.turns?.find(item => item.id === id && item.sessionKey === sessionKey);
       if (!turn) throw Error("Unknown durable turn");
       return this.commitTurnSettlement(draft, turn, id, sessionKey, settlement);
-    });
+    }, undefined, undefined, { id, settlement });
   }
   private async commitTurnSettlement(draft: Ledger, turn: DurableTurn, id: string, sessionKey: string, settlement: TurnSettlement): Promise<TurnSettlement> {
       this.validateSettlement(sessionKey, settlement);

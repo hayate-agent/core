@@ -16,6 +16,8 @@ import {createAssistantMessageEventStream} from '@earendil-works/pi-ai';
 import {PiRuntime} from './src/runtime/pi.ts';
 import {ExecutionStore} from './src/execution.ts';
 import {StateStore} from './src/state.ts';
+import {resolveLedgerStorage} from './src/ledger-storage.ts';
+import {resolve} from 'node:path';
 import {Harness} from './src/harness.ts';
 const home=process.env.TEST_HOME, phase=process.env.PHASE, mode=process.env.MODE;
 const shutdown=phase==='shutdown'||phase==='shutdown-again';
@@ -38,9 +40,13 @@ runtime.open=async (...args)=>{opens++;if(phase==='open-failure') throw Error('f
  s.recoverInterruptedResults=async (...a)=>{const r=await recover(...a);decision={action:r.action,reason:r.reason,owner:a[1]};return r};
  if(phase==='crash') s.prompt=async (text,opts)=>prompt(text,{...opts,afterToolExecution:async c=>{await opts.afterToolExecution(c);process.exit(0)}});
  return s;};
-const store=new StateStore(home+'/state.json');const ledger=new ExecutionStore(home+'/ledger.json');await ledger.load();
+const journal=mode==='journal';
+const engine=process.env.TEST_JOURNAL_ENGINE || resolve('test/journal-connector.mjs');
+const ledger=new ExecutionStore(home+'/ledger.json',journal?{journalStateFile:home+'/state.json',storage:await resolveLedgerStorage({engine},home)}:{});await ledger.load();
+const store=journal?{load:()=>ledger.takeJournalState(),capture:factory=>ledger.captureHost(factory)}:new StateStore(home+'/state.json');
 if(phase!=='crash') ledger.acknowledgeTurn=async()=>{}; // retain settled evidence for assertions
 const h=new Harness({runtime,executionStore:ledger,tickMs:60000,busyMode:'queue',taskLifecycle:{enabled:true,explicitChatJobs:true},beforeTurn:async()=>{appendFileSync(home+'/before-turn',phase+'\\n')},beforeRecoveryContinuation:async()=>{appendFileSync(home+'/recovery-admission',phase+'\\n')}});
+if(journal) h.onChatAdmission=chat=>ledger.captureHost(()=>({version:1,paused:h.paused,busyMode:h.busyMode,sessions:h.snapshotSessions(false),pending:h.pendingInputs()}),chat);
 h.onStateChange=()=>{if(phase==='checkpoint-failure' && h.pendingInputs().some(i=>i.recoverySession)){writeFileSync(home+'/checkpoint-failed','yes');throw Error('fixture checkpoint failure');}return store.capture(()=>({version:1,paused:h.paused,busyMode:h.busyMode,sessions:h.snapshotSessions(false),pending:h.pendingInputs()}));};
 if(phase==='checkpoint-failure'){await h.submit({source:'channel',sessionKey:'main',text:'do it'});await new Promise(r=>setTimeout(r,1500));process.exit(0);}
 if(phase==='crash') {await h.submit({source:'channel',sessionKey:'main',text:'do it'});await new Promise(r=>setTimeout(r,15000));throw Error('fixture did not crash');}
@@ -88,11 +94,11 @@ const fixtureHome = async (t: { after(fn: () => unknown): void }) => {
   t.after(() => rm(home, { recursive: true, force: true }));
   return home;
 };
-test("native harness restart: verified binding continues the same turn without repeating the effect", heavy({ timeout: 70000 }), async t => {
+for (const mode of ["separate", "journal"]) test(`native harness restart: verified binding continues the same turn without repeating the effect (${mode})`, heavy({ timeout: 70000 }), async t => {
   const home = await fixtureHome(t);
-  await run(home, "crash");
+  await run(home, "crash", mode);
   assert.equal(await readFile(path.join(home, "inference"), "utf8"), "called\n");
-  const result = await run(home, "match");
+  const result = await run(home, "match", mode);
   assert.equal(result.verified, true);
   assert.equal(result.decision.action, "attach");
   assert.equal(result.decision.owner.hookBoundaryProven, true);

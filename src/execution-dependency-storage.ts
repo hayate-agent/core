@@ -32,7 +32,7 @@ export class ExecutionDependencyStorage{
   try{const s=await handle.stat();if(!s.isFile()||s.size>32*1024*1024||typeof process.getuid==='function'&&s.uid!==process.getuid()||(s.mode&0o117)!==0)throw Error('Unsafe execution dependency file');const raw=await handle.readFile('utf8');if(durable){if((s.mode&0o777)!==0o600)await handle.chmod(0o600);await handle.sync();await syncDir(path.dirname(file));}return raw;}finally{await handle.close();}
  }
  async preserveLegacy(raw:string):Promise<void>{const file=this.ledger+'.legacy-v1';try{await writeFileDurableExclusive(file,raw,undefined,syncDir);}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST'||await this.bytes(file,true)!==raw)throw error;}}
- async stage(executions:readonly Execution[]):Promise<Stored[]>{
+ async stage(executions:readonly Execution[], inline=false):Promise<Stored[]>{
   const pending=new Map<string,string>();const rows=executions.map(task=>{
    if(Object.hasOwn(task,'dependencyRef'))throw Error('Unexpected in-memory execution dependency reference');
    if(!task.dependency || typeof task.dependency !== 'object')return task;
@@ -52,6 +52,9 @@ export class ExecutionDependencyStorage{
    return Object.fromEntries(Object.entries(task).map(([name,value])=>name==='dependency'?[ 'dependencyRef',{version:1 as const,sha256:key} ]:[name,value])) as Stored;
   });
   if([...pending.values()].reduce((n,raw)=>n+Buffer.byteLength(raw),this.sizeOf(rows))>64*1024*1024)throw Error('Expanded execution dependency budget exceeded');
+  // The host journal keeps the complete bound row in the connector. Apply the same
+  // immutability and expansion limits, without publishing redundant shard files.
+  if(inline)return rows;
   if(pending.size){await this.directory();const items=[...pending];let next=0;const results=await Promise.allSettled(Array.from({length:Math.min(16,items.length)},async()=>{
    while(next<items.length){const[key,raw]=items[next++]!;const file=path.join(this.dir,key+'.json');
     try{const s=await lstat(file);if(s.isFile()&&!s.isSymbolicLink()&&this.known.get(key)===this.identity(s))continue;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
