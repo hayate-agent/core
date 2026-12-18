@@ -4,9 +4,55 @@ import { heavy } from "./heavy.js";
 import { mkdtemp, writeFile, readFile, rm, mkdir, symlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { runForeground, runtimeEntrypoint } from "../src/launcher.js";
+import { exitWatchdog, runForeground, runtimeEntrypoint } from "../src/launcher.js";
 import { spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
+
+test("watchdog requires a shutdown fence, honors one budget and disarms on close", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const signals: unknown[] = [];
+  const runtime = { pid: 123, signalCode: null, exitCode: null, kill: (name: unknown) => !!signals.push(name) };
+  const guard = exitWatchdog(runtime);
+  const saved = { type: "hayate-restart-saved", restart: true };
+  guard.observe({ type: "hayate-runtime-ready", timeoutSeconds: 1 });
+  guard.observe({ type: "hayate-restart" }); // session selection only
+  guard.observe({ type: "hayate-shutdown", restart: true, timeoutSeconds: 0 });
+  guard.observe(saved);
+  t.mock.timers.tick(3_700_000);
+  const fence = { type: "hayate-shutdown", restart: true, timeoutSeconds: 3 };
+  guard.observe(fence);
+  t.mock.timers.tick(4999);
+  guard.observe({ ...fence, timeoutSeconds: 3600 });
+  guard.arm();
+  assert.deepEqual(signals, []);
+  t.mock.timers.tick(1);
+  assert.deepEqual(signals, ["SIGKILL"]);
+  guard.observe(saved); // too late, and the earlier unsolicited receipt was invalid
+  assert.equal(guard.close(null, "SIGKILL"), null);
+  const next = exitWatchdog(runtime);
+  next.observe(fence);
+  next.observe(saved);
+  assert.equal(next.close(null, "SIGKILL"), null, "external kill must not activate updates");
+  t.mock.timers.tick(3_700_000);
+  assert.deepEqual(signals, ["SIGKILL"]);
+});
+
+test("supervisor termination and failed kill never become restart authority", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const stop of [true, false]) {
+    let killed = false;
+    const guard = exitWatchdog({ pid: 123, exitCode: null, signalCode: null, kill: () => { killed = true; return stop; } });
+    guard.observe({ type: "hayate-runtime-ready", timeoutSeconds: 2 });
+    if (stop) guard.arm();
+    guard.observe({ type: "hayate-shutdown", restart: true, timeoutSeconds: 2 });
+    guard.observe({ type: "hayate-restart-saved", restart: true });
+    t.mock.timers.tick(3999);
+    assert.equal(killed, false);
+    t.mock.timers.tick(1);
+    assert.equal(killed, true);
+    assert.equal(guard.close(null, "SIGKILL"), null);
+  }
+});
 
 test("foreground restart waits for the old owner, retains arguments and the requested session", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "foreground-restart-"));

@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { test, mock } from "node:test";
+import { createHash } from "node:crypto";
+import { heavy } from "./heavy.js";
+import { runForeground } from "../src/launcher.js";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, mkdir, readdir, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { NativeSoftwareUpdates, softwareUpdatePolicy, updateCommand, type UpdateCommand } from "../src/software-updates.js";
@@ -358,6 +361,45 @@ test("prepared transaction survives owner restart without blind build/install re
     const restored = new NativeSoftwareUpdates(f.home, softwareUpdatePolicy(), e => events.push(e), async () => { throw Error("must not repeat build"); }, false);
     await restored.open(); restored.start(); assert.deepEqual(events, ["prepared"]);
     await restored.afterExit(); assert.notEqual(restored.entrypoint("incumbent"), "incumbent"); restored.stop();
+  } finally { await f.cleanup(); }
+});
+
+for (const saved of [false, true]) test(`headless update: blocked exit with saved=${saved} only selects after confirmed checkpoint and death`, heavy({ timeout: 20000 }), async () => {
+  const f = await fixture();
+  try {
+    const entry = path.join(f.home, "runtime.cjs");
+    const pidFile = path.join(f.home, "incumbent");
+    const source = `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+      setTimeout(() => process.exit(6), 12000).unref();
+      process.once('message', msg => {
+        if (msg.event !== 'prepared') process.exit(9);
+        process.send({type:'hayate-shutdown',restart:true,timeoutSeconds:1});
+        if (${saved}) process.send({type:'hayate-restart-saved',restart:true});
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10000);
+        process.exit(8);
+      });
+      process.send({type:'hayate-runtime-ready',webui:false,timeoutSeconds:1});`;
+    await writeFile(entry, source);
+    const baseline = await realpath(entry) + ":" + createHash("sha256").update(source).digest("hex");
+    const policy = softwareUpdatePolicy();
+    const owner = new NativeSoftwareUpdates(f.home, policy, () => {}, f.command, false, baseline);
+    try {
+      await owner.open();
+      await owner.request("update");
+      for (let n = 0; n < 500 && !["prepared", "failed"].includes(owner.snapshot().phase); n++) await new Promise(r => setTimeout(r, 10));
+    } finally { await owner.close(); }
+    const candidate = owner.snapshot().pendingSelection;
+    assert.ok(candidate);
+    const updates = path.join(f.home, "software-updates");
+    await writeFile(path.join(updates, "releases", candidate.release, "core/dist/cli.js"), `
+      const pid=Number(require('fs').readFileSync(${JSON.stringify(pidFile)},'utf8'));
+      try {process.kill(pid,0); process.exit(7)} catch (e) {if(e.code!=='ESRCH') throw e;}`);
+    const code = await runForeground(entry, [], [], { updates: { home: f.home, policy, external: false } });
+    assert.equal(code, saved ? 0 : 1);
+    const status = JSON.parse(await readFile(path.join(updates, "status.json"), "utf8"));
+    assert.equal(status.phase, saved ? "activated" : "prepared");
+    if (saved) assert.equal(status.selection.release, candidate.release);
+    else await assert.rejects(readFile(path.join(updates, "selected.json")), { code: "ENOENT" });
   } finally { await f.cleanup(); }
 });
 
