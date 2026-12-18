@@ -69,7 +69,7 @@ export async function assessCompletion(backend: ReviewBackend, input: Inbound, r
   authorization: CompletionAuthorization | undefined, signal: AbortSignal,
   model: string | undefined = undefined, now = Date.now, promptStrategy?: CompletionPrompt,
   diagnostic?: CompletionDiagnosticSink, timeoutMs = 10000, registry?: ValidatorRegistry,
-  crossCheck?: () => Promise<CompletionCrossCheck | undefined>, progressNeeded = false): Promise<NonNullable<Inbound["continuation"]> | undefined> {
+  crossCheck?: () => Promise<CompletionCrossCheck | undefined>, progressNeeded = false, requireScopeProof = false): Promise<NonNullable<Inbound["continuation"]> | undefined> {
   gaps.delete(input);
   const finalize = (result: NonNullable<Inbound["continuation"]> | undefined) => {
     if (result?.state !== "continue" || !input.doneContract) return result;
@@ -131,7 +131,11 @@ export async function assessCompletion(backend: ReviewBackend, input: Inbound, r
   try { result = provider.requiresModel !== false && backend.admit ? await backend.admit(execute, signal) : await execute(); }
   catch { held = undefined; original?.(signal.aborted ? "unavailable" : "technical"); return; }
   diagnostic = original;
-  if (classifier && !result && held?.[0] === "inconclusive" && permitted()) {
+  // A finite step bank has no answer carrying the exact step/decision pair for
+  // scope reconciliation. Only the configured cross-check can supply that proof.
+  // Never bypass a refused export, transport error or missing provider.
+  if (classifier && (requireScopeProof && result || !result && held?.[0] === "inconclusive") && permitted()) {
+    if (requireScopeProof) result = undefined;
     let judge: CompletionCrossCheck | undefined;
     try { judge = await crossCheck!(); } catch { judge = undefined; }
     // Reuse the frozen classifier prompt, including its evidence projection and
