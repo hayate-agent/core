@@ -1,5 +1,5 @@
 {
-  "contentDigest": "adad5c4dc0d7ace0065a63061c3281d503ac919644eb2931853944b15ee29fb8",
+  "contentDigest": "62d105ed12b8a9d1ce6111f17fd3e7e04d16d42a1c3b6080b160685b4384ea5c",
   "files": [
     {
       "mode": "100644",
@@ -339,7 +339,7 @@
     {
       "mode": "100644",
       "path": "docs/native-lifecycle.md",
-      "sha256": "c6f4740f4f597b40fc3d993a2fa8d06c3be0fe549206528cb34b4c7996992fca"
+      "sha256": "45630f299fcba6fcac6cfd16d2bf29c2b24cab37982384ce39cde0b507cd16d2"
     },
     {
       "mode": "100644",
@@ -574,7 +574,7 @@
     {
       "mode": "100644",
       "path": "plugins.lock.json",
-      "sha256": "d084d78a67c54876b3a15789242d98a168142b03d04ca3f8339f659a9593a4b3"
+      "sha256": "0ee32f13b921a211a2a251ca91d1727127ac8a18c28a0bc283de0001dcb3902f"
     },
     {
       "mode": "100644",
@@ -804,7 +804,7 @@
     {
       "mode": "100644",
       "path": "src/cli.ts",
-      "sha256": "3d7711805f1232963dac9d93958ebe99f3870616fb4c83b9b5e84cbceb1a500d"
+      "sha256": "0c71cd1ad678589c3a1bc71c2de165671d29de3d9b6f2a9907625a0f5f4e5938"
     },
     {
       "mode": "100644",
@@ -1154,7 +1154,7 @@
     {
       "mode": "100644",
       "path": "src/launcher.ts",
-      "sha256": "6057c198d1c8cc6706b61656635e0712f9426a9fc8ac00421e30ea8edc66472f"
+      "sha256": "2984027c65e2476d29362547b485782c6d9442dada3f3954fca10fa68f8b78bb"
     },
     {
       "mode": "100644",
@@ -3034,7 +3034,7 @@
     {
       "mode": "100644",
       "path": "test/foreground-launcher.test.ts",
-      "sha256": "b8e9d7363496ff9b4ff84fc1a96f49e1c43bc8c524730f2e38dd727a57e6330a"
+      "sha256": "7ea7bc51a9431b0a7a206ea121fdd34493ac93c286f5bc7c8c06c192f96cad81"
     },
     {
       "mode": "100644",
@@ -3889,7 +3889,7 @@
     {
       "mode": "100644",
       "path": "test/native-restart-process.test.ts",
-      "sha256": "f8dd42c7dc3299afaa449d94cbf0622a17f2a1f5ae5a16e476bb93a88eafb01b"
+      "sha256": "738ff5bf5c1cfd18c0f0b1794b4d4fe34f56b0761f5c0d29d5833d7377f58cc4"
     },
     {
       "mode": "100644",
@@ -4914,7 +4914,7 @@
     {
       "mode": "100644",
       "path": "test/software-updates.test.ts",
-      "sha256": "81d91730e98332b12a0099f8359432056ab6a09c973b8170ba44f19c6d107dad"
+      "sha256": "1fa5f5d5785307032daf63bf5dfdd7b7be63585f6d5de8ab6bd1a16aa733cdce"
     },
     {
       "mode": "100644",
@@ -5853,7 +5853,7 @@
     }
   ],
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
-  "pluginSHA": "a6b494c2cdb24e664a5031ce74c64ee7ac877e49",
+  "pluginSHA": "ab6cb1b1fe4ac49f54a91eb354285c4763bc0916",
   "schema": 1,
-  "sourceSHA": "c27e6db78d25dcf4525bd278da2bc72b737d90be"
+  "sourceSHA": "d16b443b6e34b280ced06d54feca601e90bdf450"
 }

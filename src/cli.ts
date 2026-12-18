@@ -1342,8 +1342,18 @@ async function main(argv: string[]): Promise<void> {
     updateRestart?.cancel();
     agentLifecycle.state(code === 75 ? "restarting" : "stopping");
     harness.stopping = true; // fence synchronously, before any ordered cleanup awaits
+    // A native hang inside process.exit() also stops this process's JS timers.
+    // Notify the independent owner even without an interactive session. The
+    // first message is a fence, NOT evidence that we can activate an update.
+    const timeoutSeconds = config.lifecycle?.restartTimeoutSeconds ?? 60;
+    const notifyOwner = (type: "hayate-shutdown" | "hayate-restart-saved") => {
+      if (!process.connected || !process.send) return;
+      try { process.send({ type, restart: code === 75, timeoutSeconds }, () => {}); }
+      catch { /* owner disconnected; still finish the local checkpoint */ }
+    };
+    notifyOwner("hayate-shutdown");
     let persisted = false;
-    const deadline = new ShutdownDeadline((config.lifecycle?.restartTimeoutSeconds ?? 60) * 1000, () => {
+    const deadline = new ShutdownDeadline(timeoutSeconds * 1000, () => {
       console.error(`[lifecycle] shutdown deadline reached; ${persisted ? "checkpoint saved" : "previous durable inbox retained; final checkpoint unconfirmed"}`);
       process.exit(persisted ? code : 1);
     });
@@ -1396,6 +1406,7 @@ async function main(argv: string[]): Promise<void> {
       } catch { console.error("[state] shutdown save failed; retaining ownership for a bounded retry"); }
     }
     if (!persisted) { console.error("[state] shutdown snapshot was NOT saved; previous durable inbox retained"); code = 1; }
+    if (persisted && code === 75) notifyOwner("hayate-restart-saved");
     if (unfinished.length) console.error(`[harness] ${unfinished.length} pending input(s) retained for their owning conversations`);
     const cleanup = Promise.allSettled([owners, versionPublications, mcp.close(), memoryProvider.close(), extensionManager.stop(), policyManager.stop(), sessionProviderOwner?.close(), plugins.stop().then(() => executionContexts.drain())]);
     await deadline.wait(cleanup.then(() => undefined), 3000, () => undefined);
@@ -1620,7 +1631,7 @@ async function main(argv: string[]): Promise<void> {
   await recordActiveVersions();
   if (stopping) return;
   announceStartup();
-  if (process.send && process.connected) process.send({ type: "hayate-runtime-ready", webui: gatewayManager.webuiLoaded() }, () => {});
+  if (process.send && process.connected) process.send({ type: "hayate-runtime-ready", webui: gatewayManager.webuiLoaded(), timeoutSeconds: config.lifecycle?.restartTimeoutSeconds ?? 60 }, () => {});
   // Structural recovery, revocations and durable inbox publication above are
   // readiness fences. External semantic judgments are NOT: a large backlog of
   // slow/unavailable reviewers must not withhold launcher readiness for minutes

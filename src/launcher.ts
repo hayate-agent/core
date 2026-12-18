@@ -70,6 +70,43 @@ function baseline(entrypoint: string): string {
 }
 const ownEntrypoint = path.join(path.dirname(fileURLToPath(import.meta.url)), import.meta.url.endsWith(".ts") ? "cli.ts" : "cli.js");
 
+/** One timer per child. A prepared update, session handoff or quiet runtime
+ * never arms it. Allow a small IPC/reap margin beyond the shared JS budget. */
+export function exitWatchdog(runtime: Pick<ReturnType<typeof spawn>, "pid" | "kill" | "exitCode" | "signalCode">) {
+  let timeoutSeconds = 60;
+  let timer: NodeJS.Timeout | undefined;
+  let restarting = false, saved = false, forced = false, closed = false;
+  const arm = () => {
+    if (closed || timer) return; // repeated signals cannot extend the deadline
+    timer = setTimeout(() => {
+      if (closed || runtime.exitCode !== null || runtime.signalCode !== null) return;
+      try { forced = runtime.kill("SIGKILL"); }
+      catch { /* never release ownership on a failed kill */ }
+      console.error(`[lifecycle] shutdown watchdog: ${forced ? "sent SIGKILL" : "could not signal"} to runtime ${runtime.pid}; ${saved ? "restart checkpoint saved" : "no confirmed restart checkpoint"}; waiting for close`);
+    }, timeoutSeconds * 1000 + 2000);
+  };
+  return {
+    arm,
+    observe(value: { type?: string; timeoutSeconds?: unknown; restart?: unknown }) {
+      if (closed || forced) return;
+      const seconds = value.timeoutSeconds;
+      if (value.type === "hayate-restart-saved" && restarting && value.restart === true) saved = true;
+      if (timer || typeof seconds !== "number" || !Number.isInteger(seconds) || seconds < 1 || seconds > 3600) return;
+      if (value.type === "hayate-runtime-ready") timeoutSeconds = seconds;
+      if (value.type !== "hayate-shutdown" || typeof value.restart !== "boolean") return;
+      timeoutSeconds = seconds;
+      restarting = value.restart;
+      arm();
+    },
+    close(code: number | null, signal: NodeJS.Signals | null) {
+      closed = true;
+      clearTimeout(timer);
+      // Neither a crash nor an external SIGKILL is a restart receipt.
+      return forced && saved && signal === "SIGKILL" ? 75 : code;
+    },
+  };
+}
+
 export async function runForeground(entrypoint: string, args: string[], nodeArgs: string[] = process.execArgv, options: ForegroundOptions = {}): Promise<number> {
   let stopping = false, stopCode = 143;
   let child: ReturnType<typeof spawn> | undefined, updates: NativeSoftwareUpdates | undefined, lock: SessionLock | undefined;
@@ -136,7 +173,11 @@ export async function runForeground(entrypoint: string, args: string[], nodeArgs
         updates?.request(action) ?? { phase: "external-owner" as const, detail: "Native update owner unavailable", updatedAt: Date.now() }));
     } catch { control = undefined; } // Optional operator convenience; never block the agent start.
   }
-  const signal = (name: NodeJS.Signals) => { stopping = true; updates?.stop(); stopCode = name === "SIGINT" ? 130 : name === "SIGHUP" ? 129 : 143; child?.kill(name); };
+  let watchdog: ReturnType<typeof exitWatchdog> | undefined;
+  const signal = (name: NodeJS.Signals) => {
+    stopping = true; updates?.stop(); stopCode = name === "SIGINT" ? 130 : name === "SIGHUP" ? 129 : 143;
+    watchdog?.arm(); child?.kill(name);
+  };
   const interrupt = () => signal("SIGINT"), terminate = () => signal("SIGTERM"), hangup = () => signal("SIGHUP");
   const removeSignals = () => { process.off("SIGINT", interrupt); process.off("SIGTERM", terminate); process.off("SIGHUP", hangup); };
   process.on("SIGINT", interrupt); process.on("SIGTERM", terminate); process.on("SIGHUP", hangup);
@@ -147,8 +188,12 @@ export async function runForeground(entrypoint: string, args: string[], nodeArgs
       if (options.updates) runningWebui.begin();
       runtimeReady = false;
       child = spawn(process.execPath, [...nodeArgs, updates?.entrypoint(entrypoint) ?? entrypoint, ...args], { stdio: ["inherit", "inherit", "inherit", "ipc"], env });
+      const guard = exitWatchdog(child);
+      watchdog = guard;
       child.on("message", message => {
         const value = message as { type?: string; id?: string; action?: string; session?: string; webui?: unknown };
+        if (!value) return;
+        guard.observe(value);
         if (value?.type === "hayate-restart" && /^[a-f0-9-]{36}$/.test(value.session ?? "")) resumeSession = value.session;
         if (value?.type === "hayate-webui-state") { runningWebui.report(value.webui); void refresh().catch(() => {}); }
         if (value?.type === "hayate-runtime-ready") { runtimeReady = true; runningWebui.report(value.webui); void refresh().then(() => { if (!stopping) { updates?.start(); flush(); } }).catch(() => {}); }
@@ -160,10 +205,13 @@ export async function runForeground(entrypoint: string, args: string[], nodeArgs
           const timer = setTimeout(() => ack(id), 1000); timer.unref(); receipts.set(id, timer);
         }).catch(() => { send({ type: "hayate-software-status", id, status: { phase: "failed", detail: "Inspect retained lifecycle status", updatedAt: Date.now() } }); ack(id); });
       });
-      const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
-        child!.once("error", reject); child!.once("close", (code, signal) => resolve({ code, signal }));
+      const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => {
+        // A failed signal can emit 'error' while the writer is still alive.
+        // Only 'close' releases the ownership fence (also emitted on spawn failure).
+        child!.on("error", () => console.error("[lifecycle] runtime process error; awaiting close"));
+        child!.once("close", (code, signal) => resolve({ code: guard.close(code, signal), signal }));
       });
-      child = undefined; runtimeReady = false; clearReceipts();
+      watchdog = undefined; child = undefined; runtimeReady = false; clearReceipts();
       if (stopping) return result.code === 1 ? 1 : stopCode;
       if (result.code !== 75) return result.code ?? (result.signal === "SIGINT" ? 130 : 1);
       await refresh(); if (stopping) return stopCode;

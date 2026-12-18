@@ -29,11 +29,21 @@ new work was saved. A restart budget is not a guarantee of provider/network
 readiness by that exact deadline.
 
 The foreground launcher stays outside the runtime and waits for its exit before
-starting the replacement. Exit75 requests a restart. Direct `node dist/cli.js run`
+starting the replacement. Exit 75 requests a restart. Direct `node dist/cli.js run`
 and `npm start` establish the same owner, so a native service with `Restart=no` or
 launchd `KeepAlive=false` still supports `/restart`. Supervisor SIGTERM stops the
 owner and its runtime without respawning during a pointer handoff. Disconnecting
 from the owner checkpoints gateway work too; it is not a user cancellation.
+
+The launcher arms an independent shutdown watchdog only on the runtime's shutdown
+fence or a supervisor stop signal, never on a prepared update or a slow turn.
+If the runtime is stuck even inside native exit, the launcher sends `SIGKILL` to
+that child after the configured budget plus a two-second exit margin. It still
+waits for process close. Only a watchdog kill **after** the runtime confirmed its
+restart checkpoint follows the exit-75 path, including normal update verification.
+Without confirmation the owner reports failure and leaves recovery to the service
+supervisor; an operator stop never triggers a replacement. Look for
+`[lifecycle] shutdown watchdog` in the launcher log.
 
 ## User-visible readiness after restart
 
