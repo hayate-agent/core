@@ -32,7 +32,9 @@ enrollment or budgets. Waiting/paused tasks, runnable durable queues and undeliv
 settled results are retained, not reasons to wait for all-task-idle. In-flight
 operations and approvals remain blockers. An unsafe unresolved dispatcher intent
 or an orphan running claim returns an identifier-bound reconciliation diagnostic;
-neither is cleared or stolen. Unsupported plugin/gateway owners remain unsupported.
+neither is cleared or stolen. A terminal cancellation with parent revocation,
+a terminal timestamp and no claim token retains its intent for audit but cannot
+resume or deliver. It does not block maintenance once its worker has exited. Unsupported plugin/gateway owners remain unsupported.
 
 After executing work drains, the host awaits ledger/context persistence, writes
 state (tasks, continuations, inbox/outbox and original authority), then fsyncs

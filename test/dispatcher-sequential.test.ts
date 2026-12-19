@@ -75,7 +75,7 @@ async function setup(t: import("node:test").TestContext, script: Script, opts: {
       if (options.assessmentPurpose === "supervisor") {
         calls.review.push(text);
         calls.reviewModels.push(o.model);
-        if (text.startsWith("Select at most ONE")) return typeof script.ready === "function" ? script.ready() : script.ready ?? '{"state":"blocked"}';
+        if (text.includes("\nSelect at most ONE")) return typeof script.ready === "function" ? script.ready() : script.ready ?? '{"state":"blocked"}';
         const raw = (typeof script.verdict === "function" ? await script.verdict(text) : script.verdict) ?? '{"state":"completed"}';
         // Legacy routing fixtures provide semantic verdicts, not protocol tests.
         // Bind their explicit correction to the host's actual frozen contract.
@@ -694,6 +694,108 @@ test("a report above 64K reaches independent validation with material evidence i
   assert.equal(env.calls.worker.length, 1, "independent rejection does not replay the worker");
 });
 
+test("scope correction retires only the excluded plan step before a worker can act", async t => {
+  const ran: string[] = [];
+  const env = await setup(t, {
+    plan: steps(["inventory", "simple"], ["core", "medium"], ["quoted issue", "simple"], ["panel and copy", "medium"], ["verify changes", "high"]),
+    worker: async prompt => {
+      const name = prompt.match(/STEP \d+\/5:\n([^\n]+)/)![1]!;
+      ran.push(name);
+      if (name === "inventory") await env.dispatcher.decide("parent", env.store.list()[0]!.id, "clarification", "Quoted issue is only context. Do not work on it; preserve core, panel and copy, verification.");
+      return name === "quoted issue" ? "excluded\nSTEP-STATUS: blocked: out of scope" : name + " verified\nSTEP-STATUS: complete";
+    },
+    verdict: prompt => {
+      const data = JSON.parse(prompt.slice(prompt.lastIndexOf("DATA: ") + 6));
+      if (prompt.includes("PLAN SCOPE CHECK")) return data.step.task === "quoted issue" && data.decisions[0].requestId === "clarification"
+        ? '{"state":"continue","next":"omit:2:clarification"}' : '{"state":"blocked"}';
+      return data.reply.includes("excluded") ? '{"state":"blocked"}' : '{"state":"completed"}';
+    },
+  });
+  const task = await env.run("Fix core, panel and copy; verify. Quoted issue is context only.");
+  assert.deepEqual(ran, ["inventory", "core", "panel and copy", "verify changes"]);
+  assert.equal(task.status, "completed");
+  assert.equal(state(task.checkpoint).outcomes[2]?.omittedBy, "clarification");
+  assert.match(task.result!, /entfallen.*clarification/i);
+  assert.ok(!env.events.some(e => /externe Voraussetzung/.test(e.text)));
+});
+
+test("clarification during a working turn is checked against the settled no-op, not replayed", async t => {
+  const env = await setup(t, {
+    plan: steps(["context", "simple"], ["requested work", "medium"]),
+    worker: async p => {
+      if (p.includes("STEP 2/2")) return "verified\nSTEP-STATUS: complete";
+      await env.dispatcher.decide("parent", env.store.list()[0]!.id, "narrow", "The first step is only context. Do not execute it.");
+      return "Nothing changed\nSTEP-STATUS: blocked: excluded by clarification";
+    },
+    verdict: p => p.includes("PLAN SCOPE CHECK") ? '{"state":"continue","next":"omit:0:narrow"}' :
+      JSON.parse(p.slice(p.lastIndexOf("DATA: ") + 6)).reply.includes("Nothing changed") ? '{"state":"blocked"}' : '{"state":"completed"}',
+  });
+  const done = await env.run("Fix the requested work; quoted example is context only.");
+  assert.equal(done.status, "completed");
+  assert.equal(state(done.checkpoint).outcomes[0]?.omittedBy, "narrow");
+  assert.equal(state(done.checkpoint).outcomes[1]?.omittedBy, undefined, "a mismatched stable step id is not a permit");
+  assert.deepEqual(env.calls.worker.map(c => c.model), ["p/cheap", "p/mid"]);
+});
+
+test("retained no-op with a corrected assignment is retired without replay after restart", async t => {
+  const first = await setup(t, { plan: steps(["context only", "simple"], ["actual repair", "medium"]),
+    worker: () => "No changes\nSTEP-STATUS: blocked: outside scope", verdict: '{"state":"blocked"}' });
+  const held = await first.run("The example is context only. Repair the independent defect.");
+  assert.equal(held.diagnosticCode, "assessment-blocked");
+  await first.dispatcher.stop(); await first.harness.stop(1000);
+  const validators = new ValidatorRegistry();
+  validators.register({ apiVersion: 1, name: "typesafe-dispatch", version: 1, requiresModel: false,
+    async assess(request) { return { state: request.input.id?.startsWith("validate:scope:") ? "blocked" : "completed" }; } });
+  validators.select("typesafe-dispatch");
+  const second = await setup(t, { verdict: prompt => {
+    const data = JSON.parse(prompt.slice(prompt.lastIndexOf("DATA: ") + 6));
+    return data.stepId === 0 ? '{"state":"continue","next":"omit:0:context"}' : '{"state":"blocked"}';
+  } }, { home: first.home, file: first.file, validators });
+  await second.dispatcher.start();
+  await second.dispatcher.decide("parent", held.id, "context", "The first step was excluded as context only. Preserve the actual repair.");
+  await second.dispatcher.waitForExecution(held.id);
+  const done = second.store.list()[0]!;
+  assert.equal(done.status, "completed", JSON.stringify(second.errors));
+  assert.equal(state(done.checkpoint).outcomes[0]?.omittedBy, "context");
+  assert.equal(second.calls.worker.length, 1);
+  assert.match(second.calls.worker[0]!.prompt, /STEP 2\/2:\nactual repair/);
+  assert.deepEqual(second.calls.reviewModels, ["p/review", "p/review"]);
+});
+
+test("explicit dependencies still gate a sequential plan even if the reviewer selects a dependent slot", async t => {
+  const plan = JSON.parse(steps(["approval", "simple"], ["deploy", "medium"], ["inspect", "simple"]));
+  const env = await setup(t, { plan: JSON.stringify({ ...plan, dependencies: [[], [0], []] }),
+    ready: '{"state":"continue","next":"2"}', verdict: '{"state":"blocked"}', worker: () => "Approval missing\nSTEP-STATUS: blocked" });
+  env.bridge.swarmEligible = () => true;
+  env.bridge.swarmPolicy = () => ({ enabled: true, approval: "dispatcher", maxSize: 4 });
+  const held = await env.run("Approval before deploy; separate inspection.");
+  const prompt = env.calls.review.find(p => p.includes("Select at most ONE"))!;
+  assert.deepEqual(JSON.parse(prompt.slice(prompt.lastIndexOf("DATA: ") + 6)).candidates.map((c: any) => c.number), [3]);
+  assert.equal(env.calls.worker.length, 1); assert.equal(held.status, "paused");
+});
+
+for (const hold of ["blocked", "waiting"]) test("local hold admits only independent work without replay: " + hold, async t => {
+  let selections = 0;
+  const env = await setup(t, {
+    plan: steps(["approval", "simple"], ["deploy after approval", "high"], ["panel", "medium"], ["copy", "medium"]),
+    worker: prompt => prompt.includes("\napproval\n") ? "no approval\nSTEP-STATUS: blocked: gate" : "verified\nSTEP-STATUS: complete",
+    toolEvents: () => [{ name: "read", detail: "audit", result: "retained evidence" }],
+    verdict: p => JSON.parse(p.slice(p.lastIndexOf("DATA: ") + 6)).reply.includes("no approval") ? JSON.stringify({ state: hold }) : '{"state":"completed"}',
+    ready: async () => selections < 2 ? JSON.stringify({ state: "continue", next: String(3 + selections++) }) : '{"state":"blocked"}',
+  });
+  const task = await env.run("Deploy only with approval. Independently fix panel and copy.");
+  assert.deepEqual(env.calls.worker.map(c => c.prompt.match(/STEP \d+\/4:\n([^\n]+)/)?.[1]), ["approval", "panel", "copy"]);
+  const saved = state(task.checkpoint);
+  assert.deepEqual(saved.stepIds, [2, 3, 0, 1]);
+  assert.equal(saved.outcomes.length, 2);
+  assert.equal(saved.assessment?.receipt?.criteria, saved.contracts?.["0"]?.version);
+  assert.equal(saved.assessment?.evidence[0]?.result, "retained evidence");
+  assert.equal(task.settledEffect?.key, 'step:' + task.id + ':0:simple');
+  assert.equal(task.diagnosticCode, 'assessment-' + hold);
+  assert.ok(!env.events.some(e => /externe Voraussetzung|externe Blockade/.test(e.text)));
+  assert.equal(env.calls.review.filter(p => p.includes("Select at most ONE")).length, 3);
+});
+
 for (const next of [undefined, "1", "99", "2extra"]) test(`no independent readiness admission (${next ?? "blocked"}) never runs later work`, async t => {
   const env = await setup(t, { plan: steps(["approval gate", "simple"], ["deploy", "medium"]),
     ready: JSON.stringify(next ? { state: "continue", next } : { state: "blocked" }),
@@ -719,6 +821,7 @@ test("a new parent restriction after the ready checkpoint invalidates the unstar
     }
   });
   const task = await env.run("Verify live service and independently publish source within the original constraints.");
+  assert.ok(restricted, "the permit actually reached its durable boundary");
   assert.equal(task.status, "paused"); assert.equal(env.calls.worker.length, 1);
   assert.equal(state(task.checkpoint).plan[0]!.task, "live verification");
   assert.equal(state(task.checkpoint).readyAdmission, undefined);
@@ -737,6 +840,7 @@ for (const gate of ["pause", "cancel", "expiry"] as const) test(`ready-step sche
   const task = await env.run("Verify the external dependency, independently publish source. Required gates stay binding.", { expiresAt: Date.now() + 1000 });
   assert.equal(env.calls.worker.length, 1);
   assert.equal(state(task.checkpoint).outcomes.length, 0);
+  assert.ok(env.calls.review.some(p => p.includes("Select at most ONE")));
   assert.equal(state(task.checkpoint).stepIds, undefined, "no ordering checkpoint committed after authority was lost");
 });
 
@@ -770,9 +874,10 @@ for (const gate of ["current", "manual-pause", "held-legacy", "expired", "opaque
   const final = env.store.list()[0]!, current = state(final.checkpoint);
   if (gate === "current") {
     assert.equal(current.readyStepPolicy, 1);
-    // The validator never reorders the plan: the held live step is re-assessed once, read-only, and stays held.
-    assert.equal(current.outcomes.length, 0, "no validator-selected reordering; held step stays first");
-    assert.equal(env.calls.worker.length, 0, "never replays old live effects");
+    assert.equal(current.outcomes.length, 1, "only the independent source step completed");
+    assert.equal(env.calls.worker.length, 1);
+    assert.match(env.calls.worker[0]!.prompt, /STEP 1\/2:\npublish source/);
+    assert.match(current.assessment!.reply, /Live gate missing/);
     assert.ok(current.assessment!.attempts >= 16, "old inference budget is retained");
     const before = final.checkpoint, retry = final.workerRetry;
     await env.store.recover(new Map([["sequential", env.bridge.sequential]]));
@@ -1259,8 +1364,8 @@ test("five independent validator continuations resume the SAME step before any s
   const task = await env.run("two steps");
   assert.equal(task.status, "completed");
   assert.equal(env.calls.worker.length, 7);
-  assert.equal(env.calls.review.filter(prompt => !prompt.startsWith("Select at most ONE")).length, 7);
-  assert.equal(env.calls.review.filter(prompt => prompt.startsWith("Select at most ONE")).length, 0, "validator never reorders the plan");
+  assert.equal(env.calls.review.filter(prompt => !prompt.includes("\nSelect at most ONE")).length, 7);
+  assert.equal(env.calls.review.filter(prompt => prompt.includes("\nSelect at most ONE")).length, 0, "validator never reorders the plan");
   for (const call of env.calls.worker.slice(1, 6)) {
     assert.match(call.prompt, /^CONTINUE STEP 1\/2/);
     assert.equal(call.model, "p/cheap");
@@ -1284,10 +1389,10 @@ test("five continuations stop on semantic block but defer technical validator fa
     assert.equal(env.calls.worker.length, 6);
     assert.equal(state(task.checkpoint).outcomes.length, 0);
     if (finalVerdict === 'invalid') assert.ok(task.assessmentRetryAt);
-    else assert.ok(env.events.some(e => /externe Blockade/.test(JSON.stringify(e))));
+    else assert.ok(env.events.some(e => /Schritt nicht freigegeben/.test(JSON.stringify(e))));
     assert.equal(reviews, 6);
   }
-  for (const [verdict, text] of [['{"state":"blocked"}', /externe Blockade/], ['invalid', /technisch fehlgeschlagen/]] as const) {
+  for (const [verdict, text] of [['{"state":"blocked"}', /Schritt nicht freigegeben/], ['invalid', /technisch fehlgeschlagen/]] as const) {
     const other = await setup(t, { plan: steps(["first", "simple"]), verdict });
     await other.run("one step");
     assert.equal(other.calls.worker.length, 1);
@@ -1316,7 +1421,7 @@ test("worker blocked claim with reviewer continue runs the next same-step turn, 
 });
 
 test("true external blocked holds: no continuation, no successor; invalid/uncertain assessment grants no execution", async t => {
-  for (const [verdict, text] of [['{"state":"blocked"}', /externe Blockade/], ['{"state":"waiting"}', /Warten auf externe/],
+  for (const [verdict, text] of [['{"state":"blocked"}', /Schritt nicht freigegeben/], ['{"state":"waiting"}', /Entscheidung oder Voraussetzung ausstehend/],
     ['invalid', /technisch fehlgeschlagen/], ['{"state":"uncertain"}', /Validator kann den erhaltenen Bericht nicht entscheiden/]] as const) {
     const env = await setup(t, { plan: steps(["first", "simple"], ["second", "simple"]), worker: blockedWorker, verdict });
     const task = await env.run("two steps");
@@ -1337,7 +1442,7 @@ test("blocked claim with independently assessed progress survives five correctio
   assert.equal(task.status, "paused");
   assert.equal(env.calls.worker.length, 6);
   assert.equal(state(task.checkpoint).outcomes.length, 0);
-  assert.ok(env.events.some(e => /externe Blockade/.test(JSON.stringify(e))));
+  assert.ok(env.events.some(e => /Schritt nicht freigegeben/.test(JSON.stringify(e))));
 });
 
 test("blocked claim: parent stop and expired deadline preserved", async t => {
@@ -2202,7 +2307,7 @@ for (const initial of ["semantic-block", "technical-backoff"] as const) {
       return "published with original CI satisfied\nSTEP-STATUS: complete";
     }, verdict: prompt => {
       sawDecision ||= prompt.includes("accept documented temporary-file deviation");
-      assert.match(prompt, /original task and constraints/);
+      if (!prompt.includes("PLAN SCOPE CHECK")) assert.match(prompt, /original task and constraints/);
       return '{"state":"completed"}';
     } }, { file });
     await second.dispatcher.start();
@@ -2229,7 +2334,8 @@ for (const initial of ["semantic-block", "technical-backoff"] as const) {
     assert.equal(sawDecision, true);
     assert.equal(second.calls.plan.length, 0);
     assert.equal(second.calls.worker.length, 2, "tool-free consistency report then original step 2; step 1 effects never replay");
-    assert.equal(second.calls.review.length, 3, "consistency report and both original steps remain independently checked");
+    assert.equal(second.calls.review.filter(p => !p.includes("PLAN SCOPE CHECK")).length, 3, "consistency report and both original steps remain independently checked");
+    assert.equal(second.calls.review.filter(p => p.includes("PLAN SCOPE CHECK")).length, 1, "only the unstarted step is eligible");
     assert.equal(state(done.checkpoint).outcomes.length, 2);
     const reload = new ExecutionStore(file); await reload.load();
     assert.equal(reload.list()[0]!.decisions![0]!.state, "applied");
@@ -2270,7 +2376,7 @@ test("decision arriving DURING assessment fences the stale verdict without worke
   }
   assert.equal(env.store.list()[0]!.status, "completed");
   assert.equal(env.calls.worker.length, 3, "two original working turns plus tool-free consistency report");
-  assert.equal(reviews, 4, "stale assessment discarded; retained report consistency and step 2 verified");
+  assert.equal(env.calls.review.filter(p => !p.includes("PLAN SCOPE CHECK")).length, 4, "stale assessment discarded; retained report consistency and step 2 verified");
   assert.equal(env.store.list()[0]!.decisions![0]!.state, "applied");
 });
 
@@ -2412,7 +2518,7 @@ test("Akira d3ff43d9: inadequate step with tool effects holds for Main once, kee
   assert.ok(env.calls.worker.length > 1 && env.calls.worker.length <= 1 + 3, `bounded continuation, got ${env.calls.worker.length}`);
   assert.equal(task.workerRetry, undefined);
   assert.equal(saved.stepIds, undefined, "no validator reordering of plan steps");
-  assert.equal(env.calls.review.filter(p => p.startsWith("Select at most ONE")).length, 0);
+  assert.equal(env.calls.review.filter(p => p.includes("\nSelect at most ONE")).length, 0);
   const texts = env.events.map(e => String(e.text));
   assert.ok(texts.some(t => /Plan \(0\/2 erledigt\):\n▶ 1\. write records of the new experiment\n○ 2\. run the new experiment/.test(t)), "plan visible at start");
   assert.equal(texts.filter(t => /Validator verlangt Fortsetzung desselben Schritts/.test(t)).length, 1, "same unmet criterion cannot cause another unchanged worker turn");

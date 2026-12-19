@@ -131,6 +131,11 @@ export class Dispatcher {
     if (this.delivering) blockers.push("dispatcher delivery in flight");
     for (const task of this.store.list()) {
       if (task.status === "running" && !this.active.has(task.id)) blockers.push(`dispatcher stale claim: ${task.id}`);
+      // cancelParent durably revokes delivery and the claim. Its unsafe intent is
+      // audit evidence, not runnable work. Never clear it or infer success.
+      // Active workers still fence maintenance above, even after revocation.
+      if (task.status === "cancelled" && task.parentStopped === true &&
+          task.terminalAt !== undefined && task.token === undefined) continue;
       // The existing trusted decision boundary certifies an exact durable worker
       // report bound to this intent. Recovery may reassess it, never rerun effects.
       const settledReport = this.strategyFor(task)?.reconcile && this.strategyFor(task)?.decisionBoundary?.(task);

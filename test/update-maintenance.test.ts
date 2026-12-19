@@ -134,6 +134,32 @@ test("exact host-retained sequential report is resumable; mismatched bare intent
   assert.equal(strategy.decisionBoundary!(mismatched), false);
 });
 
+test("parent-revoked cancellations retain unsafe evidence without fencing every future checkpoint", async t => {
+  const { dir, store, harness, setDispatcher } = await fixture(t);
+  const job = await store.submit("p", "revoked", "do not replay", "opaque");
+  const owned = await store.claim(job.id);
+  await store.intent(job.id, owned.token!, "external-action", "unsafe");
+  const strategy = { name: "opaque", version: 1, replaySafe: false, execute: async () => assert.fail("cancelled work must not run") };
+  const dispatcher = new Dispatcher(store, strategy, 1, async () => {}, () => {});
+  setDispatcher(dispatcher);
+  assert.ok(dispatcher.maintenanceBlockers().some(b => b.includes("unresolved effect")));
+  await store.cancelParent("p");
+  const cancelled = store.list()[0];
+  assert.equal(cancelled.status, "cancelled");
+  assert.equal(cancelled.intent?.key, "external-action");
+  assert.deepEqual(dispatcher.maintenanceBlockers(), []);
+  assert.equal((await harness.prepareUpdateAdmission("revoked", 1000, 1000)).status, "admitted");
+  const restored = new ExecutionStore(path.join(dir, "executions.json"));
+  await restored.load();
+  const after = new Dispatcher(restored, strategy, 1, async () => {}, () => {});
+  await after.start();
+  try {
+    assert.equal(restored.list()[0].status, "cancelled");
+    assert.deepEqual(restored.list()[0].intent, cancelled.intent);
+    assert.deepEqual(after.maintenanceBlockers(), []);
+  } finally { await after.stop(); }
+});
+
 for (const effect of ["push", "merge"]) test(`uncertain ${effect} receipt blocks only unsafe admission, never automatically replays`, async t => {
   const { store, journal, harness, setDispatcher } = await fixture(t);
   const job = await store.submit("p", effect, effect, "opaque"); const owned = await store.claim(job.id);

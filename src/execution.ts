@@ -2336,7 +2336,7 @@ export class ExecutionStore {
       }
       this.event(draft, task, "status", scheduled
         ? "Interne Ausführungsunterbrechung; automatischer Wiederanlauf nach Backoff, keine Nutzeraktion erforderlich."
-        : task.assessmentHold ? "Aufgabe wartet auf eine externe Voraussetzung. Ohne neue Informationen keine weiteren automatischen Prüfungen; bisherige Ergebnisse bleiben erhalten."
+        : task.assessmentHold ? `Schritt ${task.assessmentHold.step + 1}: ${task.assessmentHold.state === "waiting" ? "Entscheidung oder Voraussetzung ausstehend" : "Prüfung hat den Schritt nicht freigegeben"}. Keine unabhängige Fortsetzung freigegeben. Bisherige Ergebnisse bleiben erhalten; neue Informationen oder explizite Fortsetzung erforderlich.`
         : this.technicalBlocker(task) ? 'Technische Prüfung erschöpft; Runtime-Operator muss den erhaltenen Bericht prüfen.'
         : code === "assessment-stalled" ? message(resolveLanguage({}, { kind: "conversation", language: task.dependency?.anchor?.language }), "dispatcher.assessmentStalled")
         : code === "deadline-expired" ? `${task.status}: deadline-expired`

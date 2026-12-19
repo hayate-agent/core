@@ -265,8 +265,8 @@ scheduler, ledger and worker bridge. It requires enabled [model roles](model-rol
    mandate cannot bypass a stagnant execution. Independent mandates remain
    available, and independently admitted later steps can still run.
    Failed/inconclusive inference backs off from one minute up to one hour,
-   without re-running the worker, replanning or upgrading its model. Genuine
-   external holds stop immediately.
+   without re-running the worker, replanning or upgrading its model. A
+   semantic hold stops corrections of that step, not necessarily other work.
 2. Plan, step index and outcomes are persisted in the execution checkpoint before
    any worker turn; each step saves an unsafe intent with its exact route first.
 3. Steps run sequentially as ordinary worker turns in the task-bound session with
@@ -275,10 +275,22 @@ scheduler, ledger and worker bridge. It requires enabled [model roles](model-rol
    passed as untrusted data.
 4. A step counts only with a final `STEP-STATUS: complete` line AND independent
    completion. A missing line can be repaired by a bounded report-only correction,
-   never by silently inferring success. A genuinely held step does not automatically
+   never by silently inferring success. There is a separate **omitted** outcome:
+   an applied parent clarification can identify an entirely excluded derived step.
+   A tool-free scope check against the mandate must return the exact stable step ID
+   and decision ID. A generic completion, a worker claim, missing approval or no
+   tool calls alone is insufficient. Only unstarted work or an independently
+   blocked, effect-free report without a correction episode qualifies. The plan
+   retains the step, contract and omission receipt; this is not evidence that an
+   effect occurred. A finite classifier cannot supply this proof: an explicitly
+   configured model cross-check must confirm it on the same input. A refused
+   export or transport failure never triggers a fallback.
+
+   A genuinely held step does not automatically
    hold every later deliverable: the selected independent validator may admit one
    exact existing later step only when it is authorized and independent of the hold.
-   Required ordering, approvals, CI and unknown-effect reconciliation remain binding.
+   Explicit plan dependencies (including linear chains) filter candidates before
+   selection. Required ordering, approvals, CI and unknown-effect reconciliation remain binding.
    The same execution retains the blocked step's report, correction budget, original
    route/session and stable intent identity, persists the reordered suffix, and runs
    only the admitted work. The held step stays open and is reassessed without replay;
@@ -385,10 +397,10 @@ saved steps (for example fixing compatibility after a source publication milesto
 The sequential strategy attaches that exact receipt once at the retained assessment
 boundary. It preserves the existing open step and all completed outcomes, and uses
 the same independent readiness admission before moving to the follow-up. That
-admission is checked even when the old step's validator asks for more same-step
-corrections: a local `continue` must not indefinitely starve an explicit independent
-parent follow-up. Before switching, the host atomically settles the old worker's
-intent with its preserved assessment and selected order. A rejected readiness
+admission is checked on a semantic hold, not during productive same-step
+corrections. Before switching, the host settles the old worker’s intent with its
+preserved assessment, then checkpoints the selected order under the same decision
+revision before starting any other worker. A rejected readiness
 assessment never permits follow-up effects. Readiness evaluates the first safe
 in-scope action, not whether the candidate has already produced its deliverable;
 a failed test assigned to be repaired is open work, not itself a prohibition on
