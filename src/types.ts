@@ -389,6 +389,8 @@ export interface SendMeta {
   jobQuestion?: { jobId: string; questionId: string };
   /** Durable normal turn answer, not a lifecycle or tool message. Only Core sets this. */
   finalReply?: true;
+  /** Original channel input that owns this final answer, not the last reply address. */
+  finalReplyInputId?: string;
   /** The turn behind this reply failed or was cancelled (text is the error/partial output). */
   outcome?: TurnOutcome;
   /** Host-staged, origin-conversation-bound bytes; never arbitrary adapter paths. */

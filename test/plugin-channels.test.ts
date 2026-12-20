@@ -143,8 +143,10 @@ test("a literal-input channel (external clients) never runs commands, is never t
       assert.equal(harness.paused, false, "the command did not run");
       assert.equal((globalThis as any).testPluginReplies.at(-1).text, "echo: /pause");
       assert.equal((globalThis as any).testPluginReplies.at(-1).meta.finalReply, true);
+      assert.equal((globalThis as any).testPluginReplies.at(-1).meta.finalReplyInputId, 'plugin:clients:run-1');
       await harness.deliver({ channel: 'clients', target: 'run-1' }, 'internal detail', { presentation: 'progress' });
       assert.equal((globalThis as any).testPluginReplies.at(-1).meta.finalReply, undefined);
+      assert.equal((globalThis as any).testPluginReplies.at(-1).meta.finalReplyInputId, undefined);
       await deliver({ session: "c1", target: "run-2", text: "weiter", sender: "operator", id: "run-2" });
       await harness.drained();
       assert.equal((globalThis as any).testPluginReplies.at(-1).text, "echo: weiter", "a budget phrase is a literal turn too");

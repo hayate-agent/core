@@ -6757,7 +6757,8 @@ export class Harness {
     if (replyInput.literal && replyInput.replyTo && !outcome && (!reply || reply === NO_REPLY)) {
       // A polling channel needs to distinguish an empty settled answer from a
       // reply still in the durable outbox. Do not copy wait/status text into it.
-      s.outbox.push({ ...this.outbox.create(s.key, replyInput.replyTo, ""), finalReply: true });
+      s.outbox.push({ ...this.outbox.create(s.key, replyInput.replyTo, ""), finalReply: true,
+        ...(replyInput.id ? { finalReplyInputId: replyInput.id } : {}) });
     }
     if (!reply || reply === NO_REPLY) {
       const locale = this.conversationLocale(s.key, input.language ?? input.completionAnchor?.language);
@@ -6781,7 +6782,10 @@ export class Harness {
     // Recorded together with the turn's completion; pump delivers it (and retries on failure).
     const routine = !foregroundReply && routineWait(input, outcome);
     const entry = { ...this.outbox.create(s.key, dest, reply, outcome, input.outputTags),
-      ...(routine ? { statusKey: `wait:${s.key}:${input.taskId}` } : !outcome ? { finalReply: true as const } : {}),
+      ...(routine ? { statusKey: `wait:${s.key}:${input.taskId}` } : !outcome ? { finalReply: true as const,
+        // A steered turn can contain several inputs; do not attest it as the
+        // exclusive response to any one of them.
+        ...(replyInput.replyTo && replyInput.id && !s.steered?.length ? { finalReplyInputId: replyInput.id } : {}) } : {}),
       ...(replyInput.progressId ? { progressId: replyInput.progressId } : {}) };
     routeTrace()?.mark('outbox',entry.id);
     s.outbox.push(entry);

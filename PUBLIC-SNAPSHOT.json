@@ -1,5 +1,5 @@
 {
-  "contentDigest": "32ccae6e68da16f87ba17ec3909c123c26f5e24f43395ee2d10232792d303b7e",
+  "contentDigest": "396124791070b18a4696dca764784ff2e10e2e095f6b7ae128bbca6c23604722",
   "files": [
     {
       "mode": "100644",
@@ -574,7 +574,7 @@
     {
       "mode": "100644",
       "path": "plugins.lock.json",
-      "sha256": "0ee32f13b921a211a2a251ca91d1727127ac8a18c28a0bc283de0001dcb3902f"
+      "sha256": "ebfb75a8bc7aa53972496d20ade2fd1065e0846871976a0c0a723492dd2976a5"
     },
     {
       "mode": "100644",
@@ -919,7 +919,7 @@
     {
       "mode": "100644",
       "path": "src/delivery/outbox.ts",
-      "sha256": "fe0e516c411406781f4563c09d2c5ad935d5d1d121c741b42ec80f3edbef04de"
+      "sha256": "5276a8fc831ec4dc0e8f5c546ca6f638f6d5b707bf10346cf3f454593ef2861c"
     },
     {
       "mode": "100644",
@@ -1069,7 +1069,7 @@
     {
       "mode": "100644",
       "path": "src/harness.ts",
-      "sha256": "32fe010599c657db0b8b94b70055ac4b141d1117016836f20dffcf1e38d1de6a"
+      "sha256": "970af7371ea98657e153c147ea487fa5c4711b538e18030dc917afd2703c7977"
     },
     {
       "mode": "100644",
@@ -1404,7 +1404,7 @@
     {
       "mode": "100644",
       "path": "src/plugins.ts",
-      "sha256": "26cfbdd1e7823aede1ebbf8742f3052a7e2a6b3affa9743928865335c01fbae3"
+      "sha256": "ee3d4794afeadb42b0dd89d693980d33d34993133fcece6e3d43e2300480239b"
     },
     {
       "mode": "100644",
@@ -1789,7 +1789,7 @@
     {
       "mode": "100644",
       "path": "src/types.ts",
-      "sha256": "a3bbe0e1054bf22bbb28c6a00d677e1ff86de6d78a099a42256f2071294f10f4"
+      "sha256": "30e1810a1edbe0f56c659e6e765a4d53ae4462eec67e581879f933ff14e5a2e3"
     },
     {
       "mode": "100644",
@@ -4224,7 +4224,7 @@
     {
       "mode": "100644",
       "path": "test/plugin-channels.test.ts",
-      "sha256": "1f057feb3a88567142dd9b9d0a746e71a16ea8ac54e673ca1cbe04cb708a8828"
+      "sha256": "a12d1cb823b8e4a0e3f6a4540b6a3e51f5dc7cdf20ba7a246658223b6d3f7c2e"
     },
     {
       "mode": "100644",
@@ -5853,7 +5853,7 @@
     }
   ],
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
-  "pluginSHA": "ab6cb1b1fe4ac49f54a91eb354285c4763bc0916",
+  "pluginSHA": "8440457c7c40757587f9e898e8674c01e170d3e1",
   "schema": 1,
-  "sourceSHA": "9ec0ae95369556ca7d80f85367d3c3ec68653109"
+  "sourceSHA": "b7b710b62a2a0ac8a91622ea26233f2c2027fa92"
 }
