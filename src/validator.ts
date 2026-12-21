@@ -10,7 +10,9 @@ export interface CompletionAuthorization {
 }
 export type CompletionDiagnostic = "unavailable" | "inconclusive" | "invalid_response" | "technical";
 /** Technical errors use a fixed vocabulary. Uncertainty may carry bounded, untrusted model rationale. */
+const invalidShapes = ["not_text", "oversize", "empty", "json_syntax", "not_object", "state", "next", "context_preparation"] as const;
 export interface CompletionFailureDetail {
+  shape?: typeof invalidShapes[number];
   cause: "timeout" | "provider_error" | "invalid_shape" | "uncertain";
   reason?: string;
   /** The reason is a host placeholder, not an actual assessor rationale/question. */
@@ -26,6 +28,8 @@ export function completionFailureDetail(value: unknown): CompletionFailureDetail
     const { cause, code, status } = raw;
     if (!["timeout", "provider_error", "invalid_shape", "uncertain"].includes(cause)) return;
     const detail: CompletionFailureDetail = { cause };
+    const shape = raw.shape;
+    if (cause === "invalid_shape" && shape && invalidShapes.includes(shape)) detail.shape = shape;
     if (cause === "uncertain" && typeof raw.reason === "string" && raw.reason.trim()) detail.reason = raw.reason.trim().slice(0, 1500);
     if (cause === "uncertain" && raw.generated === true) detail.generated = true;
     if (code && ["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_SOCKET"].includes(code)) detail.code = code;
@@ -35,6 +39,24 @@ export function completionFailureDetail(value: unknown): CompletionFailureDetail
 }
 export type CompletionDiagnosticSink = (diagnostic: CompletionDiagnostic, detail?: CompletionFailureDetail) => void;
 export type CompletionPrompt = (input: Inbound, reply: string, authorization: CompletionAuthorization, now: () => number) => string;
+
+const formatHints: Record<NonNullable<CompletionFailureDetail["shape"]>, string> = {
+  empty: "The final answer was empty. Put the verdict in the final answer.",
+  not_text: "The response was not text. Return one JSON object as final text.",
+  oversize: "The response exceeded 8000 characters. Summarize the decisive evidence, not the transcript.",
+  json_syntax: "The response could not be decoded as JSON. Use double quotes, escape embedded quotes and omit commentary, fences and trailing commas.",
+  not_object: "Return an object, not a string, list or null.",
+  state: "Set state to exactly one lowercase value from the list. Report labels are not verdicts.",
+  next: "A continue verdict needs a nonempty string next with one concrete authorized action (at most 4000 characters).",
+  context_preparation: "Omit contextPreparation; do not emit null or a placeholder.",
+};
+
+/** Reuse the due read-only assessment. No extra inference or raw model output in prompts. */
+export function reassessmentPrompt(prompt: CompletionPrompt, failure?: CompletionFailureDetail): CompletionPrompt {
+  const shape = completionFailureDetail(failure)?.shape;
+  if (!shape) return prompt;
+  return (...args) => `Previous response format feedback: ${formatHints[shape]} This is not a judgment about the work. Reassess the retained evidence independently; do not request new work to fix your response.\n${prompt(...args)}`;
+}
 
 /** Trusted extension request. All answers are advisory, never execution receipts or authority. */
 export interface ValidatorRequest {

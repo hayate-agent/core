@@ -41,7 +41,8 @@ for (const state of ["waiting", "blocked", "completed"] as const) {
         assert.equal(h.pendingInputs().length, 0, "uncertainty never admits productive work");
         assert.deepEqual(task.supervisorDecision, { proposal: state, verdict: "unresolved",
           diagnostic: failure === "missing" ? "unavailable" : failure === "error" ? "technical" : "invalid_response",
-          ...(failure === "missing" ? {} : { detail: { cause: failure === "error" ? "provider_error" : "invalid_shape" } }) });
+          ...(failure === "missing" ? {} : { detail: failure === "error" ? { cause: "provider_error" } :
+            { cause: "invalid_shape", shape: failure === "undefined" ? "empty" : "next" } }) });
         const restored = new Harness({ runtime: new FakeRuntime(), tickMs: 60000,
           now: () => Math.max(Date.now(), task.recoveryRetry?.nextAt ?? 0),
           completionCheck: async () => ({ state: "continue", next: "Inspect the isolated test result without repeating uncertain effects" }) });

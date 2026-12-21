@@ -73,7 +73,7 @@ import { IdleRestartGate, IDLE_RESTART_MAX_WAIT_MS, IDLE_RESTART_MAX_WAIT_LIMIT_
 import { containerRuntime } from "./software-updates.js";
 import { DispatcherRuntime } from "./dispatcher-runtime.js";
 import { dispatcherEventPresentation, workspaceCheckpointDelivery } from "./notification-routing.js";
-import { CoordinationGuard, allowsPlan, decideWork, decisionBinding, plannedRoute, routeJudge, routeWork, sameRoute, readScope, requireLocalEvidence } from './work-routing.js';
+import { CoordinationGuard, allowsFallback, allowsPlan, decideWork, decisionBinding, plannedRoute, routeJudge, routeWork, sameRoute, readScope, requireLocalEvidence } from './work-routing.js';
 import { dispatcherConfig } from "./dispatcher-config.js";
 import { dispatcherPlugin } from "./builtin-plugins/dispatcher-plugin.js";
 import { workerTasksPlugin } from "./worker-tasks-plugin.js";
@@ -1193,6 +1193,7 @@ async function main(argv: string[]): Promise<void> {
       return !!read && cwdFor(task.parent) === read.root && dispatchPolicy.routing?.mode === 'active' && profileReady(read.main) &&
         (read.decisions ?? 'legacy') === decisionsFor(read.main) &&
         routeJudge(dispatchPolicy.routing,settings.effective().modelRoles,read.main) === read.validator &&
+        allowsFallback(read.validatorFallback, dispatchPolicy.routing.profiles.find(p => p.main === read.main)?.validatorFallback) &&
         sameRoute(read, decideWork(dispatchPolicy.routing, settings.effective().modelRoles, read.main, task.input));
     };
     dispatchRuntime.planAllowed = (task, model) => {

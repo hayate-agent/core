@@ -46,6 +46,29 @@ for(const restart of [true,false]) test(`technical continue recovers with real p
  }finally{await h.stop(0);}
 });
 
+test('main recovery asks the same configured validator to reassess evidence after malformed JSON',async()=>{
+ let now=1000;
+ const prompts:string[]=[], models:(string|undefined)[]=[];
+ const h=setup({runtime:new FakeRuntime(()=>{throw Error('must not replay work')}),now:()=>now,
+  completionCheck:(input,report,signal,diagnostic)=>assessCompletion({review:async(p,m)=>{
+    prompts.push(p);models.push(m);
+    return prompts.length===1 ? 'private-broken-reply' : '{"state":"completed"}';
+  }},input,report,{task:original},signal,'configured/judge',()=>now,completionPrompt,diagnostic)});
+ try{
+  h.restoreSessions([{key,replyTo:{channel:'mem',target:'room1'},tasks:[{id:'p',original,state:'active',next,depth:0,lastReply:reply}]}]);
+  await h.recoverTasks();
+  const retry=h.state(key).tasks![0].recoveryRetry!;
+  assert.equal(retry.detail?.shape,'json_syntax');
+  now=retry.nextAt;await h.tick();await h.recoverTasks();
+  assert.deepEqual(models,['configured/judge','configured/judge']);
+  assert.doesNotMatch(prompts[0],/Previous response format feedback/);
+  assert.match(prompts[1],/could not be decoded as JSON/);
+  assert.match(prompts[1],/PRIOR_RESULT_SENTINEL/);
+  assert.doesNotMatch(prompts[1],/private-broken-reply/);
+  assert.equal(h.pendingInputs().length,0);
+ }finally{await h.stop(0);}
+});
+
 test('technical retries survive repeated JSON restores beyond three, without early inference or worker replay',async()=>{
  let now=1000,checks=0;let h:Harness;
  const make=()=>setup({runtime:new FakeRuntime(),now:()=>now,completionCheck:async()=>{checks++;throw Error('SECRET');}});

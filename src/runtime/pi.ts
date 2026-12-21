@@ -14,6 +14,7 @@ import { executionMetadata } from "../builtin-plugins/execution-metadata.js";
  * PI runtime adapter. The only module that imports the PI SDK.
  */
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/compat";
+import { getCurrentSystemPrompt, normalizeContext } from "@earendil-works/pi-ai";
 import { modelInputEstimate, modelInputLimit } from "../model-input-budget.js";
 import { currentRunContext, retireRunContexts, runContextPressure } from "../run-context.js";
 import { reasoningEffortNoneModels as reasoningEffortNoneModelsFromEnv } from "../product-paths.js";
@@ -188,6 +189,7 @@ function safeKey(key: string): string {
 /** Per-run host context, read by the session's inline extension (one run at a time). */
 interface TurnSlot {
   active?: boolean;
+  stepReport?: "requested" | "active";
   operatorTurn?: PromptOptions["operatorTurn"];
   beforeExecution?: () => void;
   beforeToolDispatch?: PromptOptions["beforeToolDispatch"];
@@ -435,6 +437,8 @@ export function toTurnEvent(event: AgentSessionEvent): TurnEvent | undefined {
     const m = event.message;
     return {
       type: "usage",
+      ...(m.stopReason === "length" && !m.content.some(c => c.type === "text" && c.text.trim())
+        ? { outputLimitWithoutText: true as const } : {}),
       model: `${m.provider}/${m.model}`,
       ...(m.thinkingLevel ? { thinking: m.thinkingLevel } : {}),
       input: m.usage.input,
@@ -648,6 +652,7 @@ export class PiSession implements RuntimeSession {
       turn.nativeEnded = true;
       this.sweepUndelivered();
       this.slot.active = false;
+      this.slot.stepReport = undefined;
       this.slot.recoveryContinuation = undefined;
       this.slot.operatorTurn = undefined;
       this.slot.beforeExecution = undefined;
@@ -699,6 +704,12 @@ export class PiSession implements RuntimeSession {
     if (last?.stopReason === "aborted") throw Object.assign(new Error("Model request interrupted without host cancellation"),{providerInterrupted:true});
     if (!last) return "";
     return last.content.filter(c => c.type === "text").map(c => c.text).join("").trim();
+  }
+
+  requestStepReport(): boolean {
+    if (!this.slot.active || !this.turn?.nativeStarted || this.turn.aborted || this.turn.nativeEnded) return false;
+    this.slot.stepReport ??= "requested";
+    return true;
   }
 
   async steer(text: string, images?: import("../types.js").PromptImage[], identity?: object): Promise<void> {
@@ -1608,6 +1619,7 @@ export class PiRuntime implements AgentRuntime {
               const evidenceDenial = await persistToolDispatch(slot, { callId: event.toolCallId, name: event.toolName, input: event.input, ...(event.parentToolCallId ? { parentToolCallId: event.parentToolCallId } : {}) });
               if (evidenceDenial) return evidenceDenial;
               const block = (reason: string) => blockDispatched(slot, { callId: event.toolCallId, name: event.toolName }, reason);
+              if (slot.stepReport === "active") return block("Tool-free step report requested. Report retained evidence and the remaining gap; do not call tools.");
               try { await this.opts.toolGuard?.(sessionKey, event.toolName, event.input); }
               catch (error) { return block(toolGuardDenialReason(error)); }
               const final = () => {
@@ -1675,6 +1687,17 @@ export class PiRuntime implements AgentRuntime {
         if (this.opts.localModelScheduling?.length) slot.beforeExecution?.();
         this.opts.beforeModel?.(sessionKey, model.provider + '/' + model.id);
         const receipt = routeTrace()?.request(model.provider + '/' + model.id);
+        // A tool-end event may precede other calls in the same SDK batch.
+        // Fence only the NEXT foreground inference, never the active batch,
+        // compaction, or a later independently authorized correction turn.
+        if (slot.stepReport && !background && sessionKey.startsWith("dispatch:")) {
+          slot.stepReport = "active";
+          // Tool declarations are transcript deltas, not a top-level tools
+          // property. Project the resolved prompt without changing session history.
+          context = normalizeContext({ messages: context.messages.filter(m => m.role !== "system"),
+            systemPrompt: getCurrentSystemPrompt(context.messages) +
+            "\nHost checkpoint: return a concise tool-free STEP-STATUS report now. Cite concrete evidence, completed effects and the exact remaining gap for independent validation. Follow the original final-line contract. If work remains, report progress, not success. This checkpoint is not a blocker, permission to replay effects or a change of authority." });
+        }
         const response = await stream(model, context, local && (model.api === "openai-completions" || model.api === "openai-responses")
           ? { ...requestOptions, fetch: modelWorkFetch(requestOptions?.fetch ?? globalThis.fetch, this.workProof,
             sessionKey, background, slot.modelWork) }

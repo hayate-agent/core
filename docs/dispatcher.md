@@ -1,5 +1,24 @@
 # Optional durable dispatcher
 
+## Sequential evidence checkpoints
+
+For ordinary sequential Pi workers, after 12 observations (or at least
+three after five minutes in the turn), the next foreground model request
+asks for a tool-free evidence report. Successful write/edit/apply_patch
+calls reset the observation count. This is not a timeout: already issued
+calls settle normally, and a long tool call is never interrupted by it.
+Direct jobs, fixed reads, swarm members and consistency-only reports are
+excluded. A finished worker turn is not a completed plan step. Independent
+validation decides whether to accept the evidence, continue the same
+step on a specific gap, or retain an unresolved result. Only a committed
+sequential outcome counts as done.
+
+When a provider returns a length cutoff with no visible text, the
+dispatcher retains that fact separately from the evidence. It does not
+advance the worker report timestamp. A correction, if independently
+admitted, asks for a short observation or the first missing check.
+This does not grant retries, raise token limits or change the model.
+
 ## Startup and restored ingress
 
 The CLI waits for durable structural Dispatcher recovery before releasing restored

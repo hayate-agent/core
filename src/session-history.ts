@@ -41,9 +41,9 @@ const MAX_FILE = 8 * 1024 * 1024, MAX_INPUT = 16 * 1024 * 1024, MAX_EVENTS = 500
  * Each request is a bounded fresh snapshot, not an eventually consistent cache.
  */
 export class LocalSessionHistory implements SessionHistorySource {
-  // Only immutable content-addressed artifact leaf names are cached. Never
-  // cache authorization, conversation owners, files' text, or mutable sessions.
-  private readonly artifactLeaves = new Map<string, { stamp: string; until: number; names: string[] }>();
+  // Cache only directory membership, never permissions, content or mutable
+  // file metadata. The indexer still checks all mutable files on every sync.
+  private readonly directoryNames = new Map<string, { stamp: string; until: number; names: string[] }>();
   private cachedNames = 0;
   constructor(private readonly home: string, private readonly provider: () => SessionProvider | undefined = () => undefined,
     private readonly operator?: HistoryOperator) {}
@@ -133,13 +133,17 @@ export class LocalSessionHistory implements SessionHistorySource {
         // Keep the existing directory scan ceiling and explicitly report it if hit.
         const directories = await this.names(["sessions"], /^[a-zA-Z0-9._-]{1,120}$/, completeCatalog ? 10000 : 1000, reasons, true);
         if (completeCatalog && !directories.includes(currentDirectory)) directories.push(currentDirectory);
-        for (const directory of directories) {
+        const policy = this.operator;
+        for (let i = 0; i < directories.length; i += 12) {
           signal?.throwIfAborted();
-          try {
-            const identity = JSON.parse(await this.read(["sessions", directory, ".hayate-history-operator.json"], 4096));
-            if (matchesHistoryOperator(identity, this.operator, directory)) keys.push(directory);
-            else reasons.add("other_operator_excluded");
-          } catch { reasons.add("operator_identity_unproven"); }
+          const identified = await Promise.all(directories.slice(i, i + 12).map(async directory => {
+            try {
+              const identity = JSON.parse(await this.read(["sessions", directory, ".hayate-history-operator.json"], 4096));
+              if (matchesHistoryOperator(identity, policy, directory)) return directory;
+              reasons.add("other_operator_excluded");
+            } catch { reasons.add("operator_identity_unproven"); }
+          }));
+          for (const directory of identified) if (directory) keys.push(directory);
         }
       } catch { reasons.add("operator_identity_unproven"); }
     } else if (this.operator && provider) {
@@ -158,10 +162,10 @@ export class LocalSessionHistory implements SessionHistorySource {
       const dir = path.join(root, ...parts), names: string[] = [];
       try {
         if (await realpath(dir) !== dir) { reasons.add("unsafe_source"); return []; }
-        const leaf = parts.length === 4 && parts[1] === "tool-results";
-        const info = leaf ? await lstat(dir, { bigint: true }) : undefined;
-        const stamp = info ? [info.dev,info.ino,info.mtimeNs,info.ctimeNs].join(":") : "";
-        const previous = this.artifactLeaves.get(dir);
+        const info = await lstat(dir, { bigint: true });
+        if (!info.isDirectory()) { reasons.add("unsafe_source"); return []; }
+        const stamp = [info.dev,info.ino,info.mtimeNs,info.ctimeNs].join(":");
+        const previous = this.directoryNames.get(dir);
         if (previous && previous.stamp === stamp && previous.until > Date.now()) return previous.names;
         let safe = true;
         for await (const entry of await opendir(dir)) {
@@ -169,21 +173,22 @@ export class LocalSessionHistory implements SessionHistorySource {
           if (entry.isSymbolicLink() || !(directories ? entry.isDirectory() : entry.isFile())) { safe = false; reasons.add("unsafe_source"); continue; }
           names.push(entry.name);
         }
-        if (leaf && safe && names.length <= 100_000) {
-          if (previous) { this.cachedNames -= previous.names.length; this.artifactLeaves.delete(dir); }
-          while (this.cachedNames + names.length > 100_000 || this.artifactLeaves.size >= 4096) {
-            const first = this.artifactLeaves.keys().next().value!;
-            this.cachedNames -= this.artifactLeaves.get(first)!.names.length;
-            this.artifactLeaves.delete(first);
+        if (safe && names.length <= 100_000) {
+          const cached = this.directoryNames.get(dir);
+          if (cached) { this.cachedNames -= cached.names.length; this.directoryNames.delete(dir); }
+          while (this.cachedNames + names.length > 100_000 || this.directoryNames.size >= 16_384) {
+            const first = this.directoryNames.keys().next().value!;
+            this.cachedNames -= this.directoryNames.get(first)!.names.length;
+            this.directoryNames.delete(first);
           }
           this.cachedNames += names.length;
-          this.artifactLeaves.set(dir, { stamp, until: Date.now() + 60_000, names });
+          this.directoryNames.set(dir, { stamp, until: Date.now() + 60_000, names });
         }
       } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") reasons.add("source_directory_unavailable"); }
       return names.sort();
     };
     const claimed = new Map<string, string>();
-    for (const conversation of keys) {
+    const collect = async (conversation: string, files: HistoryFile[], allowed: string[]) => {
       signal?.throwIfAborted();
       if (provider) {
         try {
@@ -197,29 +202,29 @@ export class LocalSessionHistory implements SessionHistorySource {
             }
             if (rows.length < 100) break;
           }
-          out.allowed.push(safeKey(conversation));
+          allowed.push(safeKey(conversation));
         } catch { reasons.add("provider_unavailable"); }
-        continue;
+        return;
       }
       const directory = safeKey(conversation);
-      if (directory === "." || directory === "..") { reasons.add("unsafe_conversation_key"); continue; }
+      if (directory === "." || directory === "..") { reasons.add("unsafe_conversation_key"); return; }
       if (scope !== "agent-operator" && !(scope === "local-workspace" && /^local-[a-f0-9]{24}-[a-f0-9-]{36}$/.test(conversation))) {
         try {
           const owner = JSON.parse(await this.read(["sessions", directory, ".hayate-history-owner.json"], 4096));
           if (owner.version !== 1 || owner.key !== conversation) throw Error("Wrong history owner");
-        } catch { reasons.add("native_owner_not_proven"); continue; }
+        } catch { reasons.add("native_owner_not_proven"); return; }
       }
       try {
         const identity = JSON.parse(await this.read(["sessions", directory, ".hayate-history-operator.json"], 4096));
         if (!this.operator || !matchesHistoryOperator(identity, this.operator, directory)) throw Error("Operator changed");
       } catch (error) {
-        if (scope === "agent-operator" || (error as NodeJS.ErrnoException).code !== "ENOENT") { reasons.add("operator_identity_unproven"); continue; }
+        if (scope === "agent-operator" || (error as NodeJS.ErrnoException).code !== "ENOENT") { reasons.add("operator_identity_unproven"); return; }
       }
-      if (claimed.has(directory) && claimed.get(directory) !== conversation) { reasons.add("ambiguous_native_conversation_key"); continue; }
+      if (claimed.has(directory) && claimed.get(directory) !== conversation) { reasons.add("ambiguous_native_conversation_key"); return; }
       claimed.set(directory, conversation);
-      out.allowed.push(directory);
+      allowed.push(directory);
       for (const name of await list(["sessions", directory], n => /^[^/]+\.jsonl$/.test(n)))
-        out.files.push({ path: path.join(root, "sessions", directory, name), rel: `${directory}/${name}`, dir: directory, key: conversation, kind: "session" });
+        files.push({ path: path.join(root, "sessions", directory, name), rel: `${directory}/${name}`, dir: directory, key: conversation, kind: "session" });
       // Archives/artifacts are addressed by sha256 of the real conversation key. Operator
       // scope only knows the directory, so also try the owner marker and the reversed encoding.
       const keyCandidates = new Set([conversation]);
@@ -228,10 +233,24 @@ export class LocalSessionHistory implements SessionHistorySource {
       for (const candidate of keyCandidates) {
         const digest = hash(candidate);
         for (const name of await list(["session-archives", digest], n => /^[a-zA-Z0-9._-]+\.json$/.test(n)))
-          out.files.push({ path: path.join(root, "session-archives", digest, name), rel: `session-archives/${digest}/${name}`, dir: directory, key: conversation, kind: "archive" });
+          files.push({ path: path.join(root, "session-archives", digest, name), rel: `session-archives/${digest}/${name}`, dir: directory, key: conversation, kind: "archive" });
         for (const sessionHash of await list(["sessions", "tool-results", digest], n => /^[a-f0-9]{64}$/.test(n), true))
           for (const name of await list(["sessions", "tool-results", digest, sessionHash], n => /^[a-f0-9]{64}\.txt$/.test(n)))
-            out.files.push({ path: path.join(root, "sessions", "tool-results", digest, sessionHash, name), rel: `tool-results/${digest}/${sessionHash}/${name}`, dir: directory, key: conversation, kind: "artifact", sessionHash, hash: name.slice(0, -4) });
+            files.push({ path: path.join(root, "sessions", "tool-results", digest, sessionHash, name), rel: `tool-results/${digest}/${sessionHash}/${name}`, dir: directory, key: conversation, kind: "artifact", sessionHash, hash: name.slice(0, -4) });
+      }
+    };
+    // Overlap independent filesystem I/O, not provider requests. Merge in
+    // catalog order so deltas, duplicate selection and pagination are stable.
+    const width = scope === "agent-operator" && !provider ? 12 : 1;
+    for (let start = 0; start < keys.length; start += width) {
+      const batch = await Promise.all(keys.slice(start, start + width).map(async conversation => {
+        const files: HistoryFile[] = [], allowed: string[] = [];
+        await collect(conversation, files, allowed);
+        return { files, allowed };
+      }));
+      for (const { files, allowed } of batch) {
+        out.allowed.push(...allowed);
+        for (const file of files) out.files.push(file);
       }
     }
     out.reasons = [...reasons];
