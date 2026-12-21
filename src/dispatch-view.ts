@@ -1,4 +1,34 @@
+import { createHash } from 'node:crypto';
 import type { Execution } from './execution.js';
+
+// Display only: bind the host plan receipt to its original channel input.
+// A requestId prefix, similar text or the current chat focus is insufficient.
+export function isChatPlanDispatch(row: Execution): boolean {
+  const d = row.dependency;
+  if (!row.plannedRoute || !row.requestId?.startsWith('plan:') || !d?.taskId?.startsWith('turn:') ||
+      !Array.isArray(d.anchor?.inputIds) || row.fixedRead || (row.graph && row.graph.group !== row.id)) return false;
+  return d.anchor.inputIds.some(id =>
+    typeof id === 'string' && !!id &&
+    row.requestId === 'plan:' + createHash('sha256').update(id).digest('hex') &&
+    d.taskId === 'turn:' + createHash('sha256').update(JSON.stringify([row.parent, id])).digest('hex'));
+}
+
+function planAssignment(row: Execution): DispatchView['planAssignment'] {
+  if (!isChatPlanDispatch(row)) return;
+  const assignment = { scope: 'submitted-plan' as const };
+  if (!row.checkpoint || row.graph || row.strategy !== 'sequential') return assignment;
+  try {
+    const s = JSON.parse(row.checkpoint);
+    if (s?.v === 1 && !s.swarm && Array.isArray(s.plan) && s.plan.length &&
+        Array.isArray(s.outcomes) && s.outcomes.length <= s.plan.length) {
+      // Internal plan slots are NOT chat todos; one slot can cover many todos.
+      return { ...assignment, windowSteps: s.plan.length, settledSlots: s.outcomes.length,
+        ...(s.correction?.index === s.outcomes.length && Number.isSafeInteger(s.correction.rounds) && s.correction.rounds > 0
+          ? { correctionRound: s.correction.rounds } : {}) };
+    }
+  } catch { /* Never infer progress from unreadable checkpoints. */ }
+  return assignment;
+}
 
 // Host state only. No exception/worker text, paths, prompts, checkpoint contents or inferred activity times.
 export interface DispatchView {
@@ -23,6 +53,7 @@ export interface DispatchView {
   previousReportHistorical?: true;
   nextAt?: number;
   hostRead?: true;
+  planAssignment?: { scope: 'submitted-plan'; windowSteps?: number; settledSlots?: number; correctionRound?: number };
 }
 export function dispatchView(
   task: Execution,
@@ -33,8 +64,10 @@ export function dispatchView(
 ): DispatchView | undefined {
   const seen = new Set<string>();
   let row = task;
+  const assignment = planAssignment(task);
   const view = (phase: DispatchView['phase'], nextAt?: number): DispatchView => ({
     phase,
+    ...(assignment ? { planAssignment: assignment } : {}),
     ...(row.lastWorkerReportAt !== undefined && { lastWorkerReportAt: row.lastWorkerReportAt }),
     ...(row.lastMilestoneAt !== undefined && { lastMilestoneAt: row.lastMilestoneAt }),
     ...(reason && reason !== 'dependency' && reason !== 'not_ready' && reason !== 'claimed' ? {reason} : {}),

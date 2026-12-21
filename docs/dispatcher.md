@@ -1,5 +1,16 @@
 # Optional durable dispatcher
 
+## Plan ownership in coordinator chats
+
+An accepted `plugin_tasks` plan dispatch assigns all submitted titles together.
+Open checklist items still need proof; they are not a queue for another submit.
+On status, `planAssignment` distinguishes the submitted bundle from the current
+window of internal dispatcher steps. Settled slots are not a count of successful
+chat todos. The host matches a saved checklist only to a unique, still outstanding
+assignment in its own conversation, using the original input and turn binding
+and exact ordered titles. Absent or ambiguous evidence is not permission to retry.
+This projection cannot mark a todo done, authorize work or release a hold.
+
 ## Sequential evidence checkpoints
 
 For ordinary sequential Pi workers, after 12 observations (or at least
