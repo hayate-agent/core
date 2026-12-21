@@ -518,7 +518,16 @@ async function main(argv: string[]): Promise<void> {
     }
     if (profile.coordinate || owner?.plannedRoute || owner?.fixedRead) {
       if (tool === 'plugin_dispatch' && (args as {action?: unknown} | null)?.action === 'status') return;
-      coordinator.guard(current, tool, args, !!dispatcher?.ready && profileReady(profile.main), owner);
+      // An automatic continuation owns the graph root. Resolve a held
+      // prerequisite only inside that same graph and mandate. Host events
+      // remain strictly scoped to their emitting node.
+      const request = args as { action?: string; id?: string } | null;
+      const member = !current.hostEvent && owner?.plannedRoute && owner.graph?.group === owner.id &&
+        tool === 'plugin_dispatch_recovery' && (request?.action === 'evidence' || request?.action === 'continue') &&
+        request.id && current.taskId && current.taskId === owner.dependency?.taskId
+        ? executions.findExecution(row => row.id === request.id && row.graph?.group === owner.id &&
+          row.dependency?.taskId === current.taskId && !!row.plannedRoute, key) : undefined;
+      coordinator.guard(current, tool, args, !!dispatcher?.ready && profileReady(profile.main), member ?? owner);
     }
   };
   const skipMemory = (key: string) => routing?.mode === 'active' &&

@@ -2576,6 +2576,65 @@ test("verified milestones permit more than twelve corrections of the same step",
   assert.equal(turns, 100);
 });
 
+test('setup and implementation share the implementing worker and one acceptance contract', async t => {
+  const plan = steps(['Check main, project rules and skills', 'preparation'], ['Fix navigation and test it', 'medium']);
+  const env = await setup(t, { plan, worker: () => 'rules checked; verified change\nSTEP-STATUS: complete', verdict: '{"state":"completed"}' });
+  assert.equal((await env.run('Fix navigation')).status, 'completed');
+  assert.equal(env.calls.worker.length, 1);
+  assert.equal(env.calls.worker[0]!.model, 'p/mid');
+  assert.equal(env.calls.review.length, 1);
+  for (const prompt of [env.calls.worker[0]!.prompt, env.calls.review[0]!]) {
+    assert.match(prompt, /evidence of Check main/);
+    assert.match(prompt, /evidence of Fix navigation/);
+  }
+  assert.match(planPrompt("fix"), /INSIDE its implementation step/);
+});
+
+test('folding setup preserves publication order, separate gates and strict checkpoint schema', () => {
+  const raw = JSON.parse(steps(['rules','preparation'], ['patch','medium'], ['approval','simple'], ['merge','high']));
+  const chain = JSON.stringify({ ...raw, dependencies: [[],[0],[1],[2]] });
+  const result = parsePlanned(chain, 0)!;
+  assert.deepEqual(result.steps.map(s => s.role), ['medium','simple','high']);
+  assert.deepEqual(result.dependencies, [[],[0],[0,1]]);
+  assert.equal(parsePlan(JSON.stringify(raw)), undefined);
+  assert.equal(parsePlanned(JSON.stringify({ ...raw, dependencies: [[],[],[1],[2]] }), 0), undefined);
+  assert.equal(parsePlanned(steps(['orphan','preparation'])), undefined);
+  assert.equal(parsePlanned(steps(['a'.repeat(800),'preparation'], ['b'.repeat(800),'high'])), undefined);
+});
+
+test('first completion after progress is assessed immediately, without a retry delay', async t => {
+  let turns = 0;
+  const env = await setup(t, {
+    worker: () => ++turns === 1 ? 'pending\nSTEP-STATUS: progress: inspect' : 'proof\nSTEP-STATUS: complete',
+    verdict: () => turns === 1 ? '{"state":"continue","next":"verify patch"}' : '{"state":"completed"}',
+  }, { manualProgress: true });
+  assert.equal((await env.run('verify patch')).status, 'completed');
+  assert.equal(turns, 2);
+});
+
+for (const accepted of [true,false]) test('four progress reports then first merge receipt: one read-only reconciliation, accepted=' + accepted, async t => {
+  let turns = 0, checks = 0;
+  const env = await setup(t, {
+    worker: () => ++turns < 5 ? 'pending CI\nSTEP-STATUS: progress: verify' : 'merged 33f3134\nSTEP-STATUS: complete',
+    verdict: prompt => {
+      if (++checks === 6) {
+        assert.match(prompt, /Read-only reconciliation:/);
+        if (accepted) return '{"state":"completed"}';
+      }
+      return JSON.stringify({ state:'continue', next:'Read CI receipt ' + checks,
+        repetitionReview:{evidence:'CI fact ' + checks, reason:'Verify alternate ' + checks} });
+    }
+  });
+  const result = await env.run('Merge after CI');
+  assert.equal(checks, 6);
+  assert.equal(turns, 5, 'no replay of merge');
+  assert.equal(result.status, accepted ? 'completed' : 'blocked');
+  if (!accepted) {
+    assert.equal(state(result.checkpoint).progress?.completionRechecked, true);
+    assert.equal(state(result.checkpoint).progress?.stalls, 4);
+  }
+});
+
 test('rephrased demands for complete handoffs do not perpetually re-run workers', async t => {
   let turns = 0;
   const env = await setup(t, {

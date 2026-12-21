@@ -371,6 +371,27 @@ test('coordinator can clarify and inspect its execution without taking over or r
   assert.throws(() => owned('plugin_dispatch', 'submit'));
   assert.throws(() => owned('bash', 'run'));
 });
+test('only bound automatic assessment holds may reach evidence-checked recovery', () => {
+  const guard = new CoordinationGuard();
+  const taskId = 'turn:one';
+  const owner = {id:'mine', plannedRoute:{version:1 as const,main:'p/main',validator:'p/check',planner:'p/work',workers:['p/work']},
+    status:'paused' as const, diagnosticCode:'assessment-blocked' as const, dependency:{ taskId, depth:0, original:'fix' }};
+  const input = {...msg('resume'),source:'cron' as const,taskId};
+  const action = {action:'continue',id:'mine'};
+  guard.guard(input,'plugin_dispatch_recovery',action,true,owner);
+  const event = {...input,source:'host' as const,hostEvent:{executionId:'mine',assessmentStalled:{eventId:'notice'}}};
+  guard.guard(event,'plugin_dispatch_recovery',action,true,{...owner,status:'blocked',diagnosticCode:'assessment-stalled'});
+  for (const request of [{...action,id:'other'}, {...action,action:'resume-paused'}])
+    assert.throws(() => guard.guard(input,'plugin_dispatch_recovery',request,true,owner));
+  for (const wrong of [{...owner,status:'running' as const}, {...owner,diagnosticCode:'manual-pause' as const},
+      {...owner,parentContinuation:{requestId:'old',executionHash:'hash',evidence:'prior',fingerprint:'old',at:1}},
+      {...owner,plannedRoute:undefined}])
+    assert.throws(() => guard.guard(input,'plugin_dispatch_recovery',action,true,wrong));
+  assert.throws(() => guard.guard({...input,taskId:'turn:other'},'plugin_dispatch_recovery',action,true,owner));
+  assert.throws(() => guard.guard({...event,hostEvent:{executionId:'other'}},'plugin_dispatch_recovery',action,true,owner));
+  assert.throws(() => guard.guard(input,'plugin_dispatch_recovery',action,false,owner));
+});
+
 test('a later operator turn can control prior dispatches via the parent-scoped tools without a planner', () => {
   const guard = new CoordinationGuard();
   const next = { ...msg('Warum nicht weiter?'), operatorSurface: true as const, id: 'later' };

@@ -207,7 +207,8 @@ function freshMandate(input: Inbound): boolean {
 export class CoordinationGuard {
   private redirected = new WeakSet<Inbound>();
   guard(input: Inbound, tool: string, args: unknown, ready: boolean,
-        owner?: Pick<import('./execution.js').Execution, 'id' | 'plannedRoute'>) {
+        owner?: Pick<import('./execution.js').Execution, 'id' | 'plannedRoute' | 'dependency' | 'diagnosticCode' | 'parentContinuation'> &
+          Partial<Pick<import('./execution.js').Execution, 'status'>>) {
     const request = args as { action?: unknown; execution?: unknown; id?: unknown;
       taskId?: unknown; state?: unknown; evidence?: unknown } | null;
     const action = request?.action;
@@ -229,6 +230,13 @@ export class CoordinationGuard {
     }
     if (owner && request?.id === owner.id) {
       if (tool === 'plugin_dispatch_recovery' && action === 'evidence') return;
+      // Let the recovery plugin validate the complete transcript, fingerprint,
+      // live authority and inactive claim. Never clear a manual hold or submit.
+      if (tool === 'plugin_dispatch_recovery' && action === 'continue' && ready && owner.plannedRoute && !owner.parentContinuation &&
+          ((owner.status === 'blocked' && owner.diagnosticCode === 'assessment-stalled') ||
+           (owner.status === 'paused' && owner.diagnosticCode === 'assessment-blocked')) &&
+          (input.hostEvent ? input.hostEvent.executionId === owner.id && !!input.hostEvent.assessmentStalled :
+            input.taskId?.startsWith('turn:') && input.taskId === owner.dependency?.taskId)) return;
       if (tool === 'plugin_dispatch' && action === 'decide' && (owner.plannedRoute || input.hostEvent?.assessmentStalled)) return;
       if (tool === 'plugin_dispatch' && action === 'answer' && input.hostEvent?.question) return;
     }

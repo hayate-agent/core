@@ -265,12 +265,26 @@ receive one execution admission without credit. Status polling and receipts alon
 never supply either. Refusals, explicit blocks, stops, expiry and operator holds
 remain enforced. No worker effect is replayed.
 
-Sequential workers use the same distinction: independently verified milestones or
-novel evidence-bound useful corrections can exceed twelve rounds of one step. The
-three/twelve observation signals request semantic reconciliation rather than vetoing
-a valid review. An unchanged acceptance gap without advancement or a useful new
-justification remains held; differing tool output or reworded requests alone cannot
-sustain an unbounded loop. Worker/validator scope and effect fences remain binding.
+Plan outcomes, not setup reports. Routine baseline, skill and project-rule checks
+belong to the implementation and its tests. In a fresh linear plan a planner-only
+`preparation` role is folded into the following worker before preflight, retaining
+both tasks and evidence. Parallel plans must inline setup. Existing checkpoints,
+independent investigations, real approvals and deployment gates are not rewritten.
+
+A correction transitioning to complete is assessed immediately. A disputed first
+completion following progress at the stagnation threshold receives one durable
+read-only reconciliation, not worker replay or progress credit. Technical failures
+still back off; repeated unverified corrections and unchanged gaps remain bounded.
+For a profiled worker two in-turn checkpoint requests can interrupt prolonged
+exploration (32 top-level tool completions without a successful edit/write per
+request). These are not stall verdicts, cancellations or new execution grants.
+
+A pending parent decision fences tools until reconciled, without claiming the
+operator stopped the task. An automatic coordinator can offer the recovery plugin
+fresh evidence once for its own inactive assessment hold (including a prerequisite
+of its own graph). Host notices stay node-bound. The plugin and store still check
+authority, transcript completeness, evidence identity and recovery policy. Manual
+pauses, expired mandates and unresolved effects cannot be bypassed.
 
 Native `bash` operations default to **120 seconds per command**, not per task.
 Intentional longer builds can supply an explicit finite `timeout` in seconds.
