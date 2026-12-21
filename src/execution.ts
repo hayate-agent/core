@@ -185,6 +185,7 @@ export interface Execution {
   workerRetry?: { attempts: number; nextAt: number };
   /** Independent semantic hold: retain actionable attention while rechecking. */
   assessmentHold?: { state: "blocked" | "waiting"; step: number };
+  retiredAssessment?: { request: AssessmentRetirement; at: number; intent?: Execution["intent"] };
   contradictoryCompletionReopen?: { requestId: string; checkpointHash: string; text: string; at: number };
   /** Bounded host event dedup receipts, committed atomically with checkpoints. */
   checkpointNotices?: string[];
@@ -222,6 +223,10 @@ export interface Execution {
   intent?: { key: string; replay: "safe" | "unsafe"; result?: string; route?: import("./model-roles.js").ModelPair };
   /** Last committed effect outcome, retained across the completion commit gap. */
   settledEffect?: { key: string; result: string };
+}
+export interface AssessmentRetirement {
+  parent: string; id: string; requestId: string; text: string; checkpointHash: string;
+  expectedRevision: number; orderRevision: number; occurrence: string; source: string;
 }
 export interface ExecutionEvent {
   id: string;
@@ -445,6 +450,13 @@ export class ExecutionStore {
             !Number.isSafeInteger(item.strategyVersion) || item.strategyVersion < 1 ||
             !["ready", "running", "paused", "blocked", "completed", "cancelled"].includes(item.status) ||
             !Number.isSafeInteger(item.restarts) || item.restarts < 0) throw Error("Invalid execution record");
+        if (item.retiredAssessment !== undefined) {
+          const receipt = item.retiredAssessment, r = receipt?.request;
+          if (!r || item.status !== "cancelled" || item.intent || item.token || r.id !== item.id || r.parent !== item.parent ||
+              r.occurrence !== item.dependency?.taskId || !Number.isSafeInteger(receipt.at) ||
+              !item.checkpoint || createHash("sha256").update(item.checkpoint).digest("hex") !== r.checkpointHash ||
+              !validDecisionInput(r.requestId, r.text)) throw Error("Invalid assessment retirement");
+        }
         if (item.plannedRoute !== undefined && (!item.plannedRoute || item.strategy !== 'sequential' || item.pinned || item.fixedRead || !item.dependency?.taskRef ||
             !item.dependency.taskId.startsWith('turn:') || item.plannedRoute.version !== 1 || !Array.isArray(item.plannedRoute.workers) || item.plannedRoute.workers.length > 16 ||
             !item.plannedRoute.workers.includes(item.plannedRoute.planner))) throw Error('Invalid planner binding');
@@ -1470,6 +1482,42 @@ export class ExecutionStore {
   laterOperatorInput(sessionKey: string, ref: TaskRef): Array<{ at: number; text: string; truncated?: true }> {
     return this.data.taskBook ? laterOperatorInput(this.data.taskBook, sessionKey, ref) : [];
   }
+  /** Retire a superseded assessment, never certify the child or replay its effects.
+   * Keep the original intent alongside the owner's evidence in the same commit. */
+  retireScheduledAssessment(request: AssessmentRetirement, boundary: (task: Readonly<Execution>) => boolean): Promise<boolean> {
+    const r = structuredClone(request);
+    return this.mutate(draft => {
+      const task = this.find(draft, r.id);
+      if (task.parent !== r.parent || !validDecisionInput(r.requestId, r.text)) throw Error("Invalid retirement scope");
+      if (task.retiredAssessment) {
+        if (task.status !== "cancelled" || JSON.stringify(task.retiredAssessment.request) !== JSON.stringify(r)) throw Error("Retirement conflict");
+        return false;
+      }
+      this.checkDecisionRevision(task, r.expectedRevision);
+      const ref = task.dependency?.taskRef, book = draft.taskBook;
+      const order = book?.tasks.find(t => t.id === ref?.id);
+      if (!ref || !book || !order?.scheduled || order.technical.state !== "completed" || order.revision !== r.orderRevision ||
+          this.authority(ref, draft) || task.dependency?.taskId !== r.occurrence ||
+          !book.bindings.some(b => b.sessionKey === r.parent && b.taskId === r.occurrence &&
+            b.ref.id === ref.id && b.ref.generation === ref.generation)) throw Error("Completed scheduled owner changed");
+      if (task.strategy !== "sequential" || task.strategyVersion !== 1 || task.graph || task.token || task.question ||
+          !((task.status === "paused" && task.diagnosticCode === "assessment-blocked" && !task.intent) ||
+            (task.status === "blocked" && task.diagnosticCode === "assessment-stalled" && task.intent)) ||
+          task.parentStopped || task.ownershipHold || task.recoveryEnrollment !== "current" || task.recoveryReason ||
+          task.workerRetry || task.assessmentRetryAt || task.classifierReceipt || task.contradictoryCompletionReopen ||
+          task.dependency.expiresAt !== undefined && task.dependency.expiresAt <= this.now() ||
+          !task.checkpoint || createHash("sha256").update(task.checkpoint).digest("hex") !== r.checkpointHash ||
+          draft.events.some(e => e.executionId === task.id) ||
+          draft.turns?.some(t => t.sessionKey.startsWith(`dispatch:${task.id}:`) || t.sessionKey === task.parent) ||
+          !boundary(task)) throw Error("Assessment not eligible for retirement");
+      task.status = "cancelled";
+      task.terminalAt = this.now();
+      task.retiredAssessment = { request: r, at: task.terminalAt, intent: task.intent };
+      delete task.intent;
+      return true;
+    });
+  }
+
   /** Same-owner exact duplicate retirement: both authority fences and child
    * custody are checked in the writer transaction, not against a stale snapshot. */
   retireScheduledDuplicate(parent: string, duplicate: TaskRef, keeper: TaskRef, revision: number,

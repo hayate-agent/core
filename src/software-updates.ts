@@ -415,6 +415,19 @@ export class NativeSoftwareUpdates {
         await this.command("npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], workspaceDirectory, buildEnv);
         await this.command(process.execPath, ["--input-type=module", "-e", "await import('sharp')"], workspaceDirectory, buildEnv);
       }
+      // The PostgreSQL adapter loads pg from the dashboard plugin's own tree.
+      // Older plugin revisions without that dependency remain valid update inputs.
+      stage = "dashboard-api plugin dependencies";
+      const dashboardDirectory = path.join(root, "plugins", "dashboard-api");
+      const dashboardPackage = path.join(dashboardDirectory, "package.json");
+      if (existsSync(dashboardPackage)) {
+        const pkg = JSON.parse(await readFile(dashboardPackage, "utf8"));
+        if (pkg.dependencies?.pg) {
+          if (!existsSync(path.join(dashboardDirectory, "package-lock.json"))) throw Error("dashboard-api requires a lockfile for its production dependencies");
+          await this.command("npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], dashboardDirectory, buildEnv);
+          await this.command(process.execPath, ["--input-type=module", "-e", "import { createRequire } from 'node:module'; createRequire(process.cwd() + '/workspace-storage/postgres.mjs')('pg')"], dashboardDirectory, buildEnv);
+        }
+      }
       for (component of ["core", "webui"] as const) {
         stage = "dependency installation";
         const cwd = path.join(root, component);

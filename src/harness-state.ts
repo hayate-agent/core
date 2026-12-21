@@ -137,7 +137,7 @@ export interface DurableTask {
   wait?: { reason: string; nextAt: number; deadline: number; operatorMark?: string };
   /** When the operator last saw this task's state (status notice or visible answer) while waiting. */
   waitNoticeAt?: number;
-  /** Paused after the single evidence-stalled question; the next operator message re-arms one reassessment. */
+  /** Paused on an internal evidence gap; the next operator message re-arms one reassessment. */
   evidenceStalled?: true;
   /** Highest ledgered operator ingress sequence of the conversation when the order paused. Newer operator input that
    * never re-armed it was lost on its way: the host re-arms it itself, once per such input. */
@@ -147,11 +147,11 @@ export interface DurableTask {
   silentTurns?: number;
   /** Order generation for which the single evidence-stalled question was already issued (never repeated). */
   evidenceQuestion?: number;
-  /** Latest concrete acceptance gap the independent assessor named for a refused closure (shown in the question). */
+  /** Latest concrete acceptance gap the independent assessor named for a refused closure or uncertainty (not a chat prompt). */
   evidenceMissing?: string;
   /** This stalled order carries the conversation's one unanswered question (others pause silently). */
   evidenceAsked?: true;
-  /** Visible assessor questions issued for this order (bounded; one per operator round). */
+  /** Legacy persisted question count; no new notices are emitted. */
   assessmentQuestions?: number;
   /** Host evidence policy under which this order stalled; a newer policy re-arms one reassessment. */
   evidencePolicy?: number;

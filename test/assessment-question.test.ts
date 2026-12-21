@@ -10,7 +10,15 @@ import { hostTimeContext, renderCompletionPrompt } from "../src/completion-budge
 
 const QUESTION = "Bitte bestätigen, ob „heute Abend nach 18 Uhr“ den 30.11.2026 ab 18:00 Europe/Berlin meint.";
 
-test("a repeated assessor question is shown to the operator once, pauses the order, and the answer re-arms it", async t => {
+test("restart drops only retired internal questions, not real operator-facing messages", () => {
+  const h = new Harness({runtime:new FakeRuntime(() => "unused")});
+  const entry = {sessionKey:"mem:room1",to:ROOM,text:"❓ Question"};
+  h.restoreOutbox(["assessment-question:task:1:0","evidence-stalled:task:1","answer","approval:1"]
+    .map(id => ({...entry,id})));
+  assert.deepEqual(h.outboxEntries().map(e => e.id), ["answer","approval:1"]);
+});
+
+test("assessor uncertainty stays internal, pauses the order and new input re-arms review", async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "assess-q-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   const store = new ExecutionStore(path.join(home, "executions.json"), { now: () => Date.now() }); await store.load();
@@ -29,8 +37,10 @@ test("a repeated assessor question is shown to the operator once, pauses the ord
   for (let i = 0; i < 12; i++) { now += 3_700_000; await h.tick(); await h.drained(); }
   const task = () => h["tasks"](h.sessions.get("mem:room1")!).find((item: { id: string }) => item.id === "order");
   const questions = () => channel.sent.filter(m => m.text.includes("heute Abend nach 18 Uhr") && m.text.includes("❓"));
-  assert.equal(questions().length, 1, `the operator must see the assessor's question exactly once: ${JSON.stringify(channel.texts())}`);
-  assert.match(questions()[0].text, /30\.11\.2026 ab 18:00/);
+  assert.equal(questions().length, 0);
+  assert.equal(task().evidenceMissing, QUESTION);
+  assert.equal(store.taskIsOpen(ref), true);
+  assert.equal(task().recoveryAdmission, undefined);
   assert.equal(task().state, "blocked", "paused instead of silently retrying the same question");
   assert.ok(calls <= 3, `no endless invisible reassessment (${calls})`);
   const before = calls;
@@ -41,7 +51,7 @@ test("a repeated assessor question is shown to the operator once, pauses the ord
   for (let i = 0; i < 3; i++) { now += 3_700_000; await h.tick(); await h.drained(); }
   assert.ok(calls > before, "the operator's answer re-arms a reassessment");
   assert.notEqual(task().evidenceStalled, true);
-  assert.equal(questions().length, 1, "still exactly one question");
+  assert.equal(questions().length, 0, "still no internal chat question");
 });
 
 test("relative operator times are resolved against the agent timezone and the task's received date", () => {
@@ -92,7 +102,7 @@ test("changing explicit questions also pause after three assessment attempts; no
     recoveryEnrollment: "current", lastReply: "Notiert.", anchor: { id: "order", task: "STA neu starten", receivedAt: 1, replyTo: ROOM } }] }]);
   for (let i = 0; i < 4; i++) { now += 3_700_000; await h.tick(); await h.drained(); }
   assert.equal(calls, 3, "changing question wording cannot purchase indefinite assessment");
-  assert.equal(channel.sent.filter(m => m.text.includes("Frage Nummer")).length, 1, "show the latest concrete question once");
+  assert.equal(channel.sent.filter(m => m.text.includes("Frage Nummer")).length, 0, "no assessor reasoning in chat");
   for (let i = 0; i < 4; i++) { now += 3_700_000; await h.tick(); await h.drained(); }
   assert.equal(calls, 3, "no more inference until operator input");
 });

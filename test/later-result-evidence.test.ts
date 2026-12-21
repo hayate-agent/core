@@ -72,7 +72,7 @@ for (const legacy of [false, true]) test(`an earlier order's result is not offer
   assert.equal(seen[0]!.completionContext?.retained?.laterResultsSameConversation, undefined);
 });
 
-test("a silently exhausted completion recheck of an open order asks the operator once instead of a silent stall", async t => {
+test("silent exhaustion holds the order without a chat prompt", async t => {
   const executionStore = await store(t);
   let turns = 0, h!: Harness;
   const runtime = new FakeRuntime(() => { turns++; h.planContinuation("mem:room1", { state: "completed" }); return "NO_REPLY"; });
@@ -84,10 +84,7 @@ test("a silently exhausted completion recheck of an open order asks the operator
   assert.equal(turns, 2, "bounded: one recheck only");
   assert.equal(task.state, "blocked", "never ratified as completed");
   assert.equal(task.supervisorDecision?.silentCompletionRecheck, "exhausted");
-  assert.equal(channel.sent.length, 1, JSON.stringify(channel.texts()));
-  assert.match(channel.sent[0]!.text, /❓/);
-  assert.match(channel.sent[0]!.text, new RegExp(`/orders done ${task.taskRef!.id}`));
-  assert.doesNotMatch(channel.sent[0]!.text, /could not make progress/i);
+  assert.deepEqual(channel.texts(), []);
   assert.equal(task.evidenceStalled, true, "the next operator message re-arms one reassessment");
   assert.ok(executionStore.taskIsOpen(task.taskRef!), "order stays open until the operator or evidence closes it");
   assert.equal(task.closureOnly, true, "fenced read-only before pausing");
@@ -137,14 +134,14 @@ for (const verdict of ["completed", "continue"] as const) test(`a pre-fix silent
     assert.ok(executionStore.taskIsOpen(older));
     assert.equal(task.state, "blocked");
     assert.ok(seen.length <= 3, `bounded (${seen.length})`);
-    assert.equal(channel.sent.filter(m => m.text.includes("/orders done")).length, 1, JSON.stringify(channel.texts()));
+    assert.equal(channel.sent.filter(m => m.text.includes("/orders done")).length, 0, JSON.stringify(channel.texts()));
   }
   const reassessments = seen.length;
   await h.recoverTasks(); for (let i = 0; i < 3; i++) { now += 3_700_000; await h.tick(); await h.drained(); }
   assert.equal(seen.length, reassessments, "once per order generation");
 });
 
-test("the operator's answer to a silent-exhaustion question re-arms a read-only reassessment; continue never restarts work", async t => {
+test("fresh input re-arms read-only assessment; continue never restarts work", async t => {
   const executionStore = await store(t);
   let checks = 0, now = 1_000_000, h!: Harness;
   const work: string[] = [];
@@ -167,5 +164,5 @@ test("the operator's answer to a silent-exhaustion question re-arms a read-only 
   assert.ok(checks > checksAfterAnswer, "the answer re-armed a reassessment of the paused order");
   assert.equal(work.length, workBefore, "a continue verdict never restarts work on the paused order");
   assert.equal(task.state, "blocked");
-  assert.equal(channel.sent.filter(m => m.text.includes("/orders done")).length, 1, "no second question");
+  assert.equal(channel.sent.filter(m => m.text.includes("/orders done")).length, 0, "no automatic question");
 });

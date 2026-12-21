@@ -5,7 +5,7 @@
     "compaction-strategy-plugin.ts": "8dadb434b15443524827b302af9c98c22ce40e892e0c0c2bc60e558dae33c932",
     "completion-prompt.ts": "c1aaab17c37efc24e8139f095fe090c8bb165d15ebfa4608235a56a6beebc0ea",
     "completion-strategy-plugin.ts": "5f69464b4648d9b360020eac5b967e924549236eaff92f3c5e68f79826503b6f",
-    "completion-validator-plugin.ts": "02cf75e600fd1133410c5e8ae843ef28222a28e3d845cdfdcf0776c63a30f5ea",
+    "completion-validator-plugin.ts": "074f522df61e72abac15784feb1edf798d9aa0326b5e02ed983af7056e0553ba",
     "context-plugin.ts": "1da424038b5f5dd8e88999d86c4b26fecca5d21ca4170b83fdba9958eef787f0",
     "context-strategy-plugin.ts": "104c0e4a9b9619d361a8089b43724986366bc3665993c2146268e5f847698643",
     "continuation-plugin.ts": "e5485881f09b871912fa5574af6fe9c7b323abe01b03b8876cd235b436595a7d",
@@ -47,8 +47,8 @@
     "review-summary.ts": "097d9138cfb09ff69c49e282854a8c4e13462f40e8502e5d1bb68083db8649dd",
     "review.ts": "43f8f31a3cabeee3ea85a6599093e924124f8e5eadea8ab4c95a84a2c7ec4124",
     "session-observer-plugin.ts": "53de3d2a70d69f6a37ed8abfedd44ec234486a31ddfd36ee63757bb69d2d8a38",
-    "session-query-plugin.ts": "6d1221571935d761a5306e2fef63c7e5a542e8b4ef8184f2b211154310b2b25a",
-    "session-query-worker.py": "721b9aab97325cc1c4b3a30d27eba16fd2ccea6ae01da569fba9f9ea4c7415d9",
+    "session-query-plugin.ts": "715b03af8740524cb75279fc9e38f67c87bf2ac183c8caa413446b20f6dec659",
+    "session-query-worker.py": "800d9eb884a8ca3e8f24aa80b4db51c06ea46431a3270f5b458b5b917a91fe04",
     "subagent-plugin.ts": "5b7ae55c28e50c48ce0a3671c400245ee0fd725ce7c5ad6866a8e63f0b65cd5e",
     "tool-result-projector.ts": "330b5c3a536153222e879abda872c366c0fc09fa47db351395a5dae357edc890",
     "typesafe-api-plugin.ts": "62b7d06bdd696027099a9f77af713cafa071f91144d611c1ec4d06d95769d0df",
@@ -58,6 +58,6 @@
     "wasm-tools-plugin.ts": "438c6ac8899e283e4268f51ef451275bf16a37b584db84ee8302a26200cc70de"
   },
   "repository": "https://git.vanillacore.net/harness/plugins",
-  "revision": "4a0fdee4032b89744fea5f93d645ab60785499f9",
+  "revision": "bff4374a2b993fa126df6d70c3b2c65b0f3d47da",
   "schema": 1
 }

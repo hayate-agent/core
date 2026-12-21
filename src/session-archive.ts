@@ -1,7 +1,12 @@
+import { gzip, gunzip } from "node:zlib";
+import { promisify } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { writeFileDurable } from "./durable.js";
+
+const compress = promisify(gzip), decompress = promisify(gunzip);
+const maxCompressedSource = 128 * 1024 * 1024;
 
 export interface ArchiveEntry { id: string; role: string; text: string; truncated?: boolean; source?: "archive" | "current" }
 export interface SessionArchive {
@@ -29,10 +34,18 @@ export class SessionArchives {
   private async save(key: string, archive: SessionArchive): Promise<void> {
     const file = this.file(key, archive.id);
     await mkdir(path.dirname(file), { recursive: true });
-    await writeFileDurable(file, `${JSON.stringify(archive)}\n`);
+    // Each archive is independently addressable. Keep the durable path and
+    // never require a directory-wide unpack to follow a predecessor link.
+    const bytes = Buffer.from(JSON.stringify(archive) + "\n");
+    const packed = bytes.length >= 4096 && bytes.length <= maxCompressedSource
+      ? await compress(bytes, { level: 3 }) : bytes;
+    await writeFileDurable(file, packed.length < bytes.length ? packed : bytes);
   }
   async load(key: string, id: string): Promise<SessionArchive> {
-    const archive = JSON.parse(await readFile(this.file(key, id), "utf8"));
+    const input = await readFile(this.file(key, id));
+    const bytes = input[0] === 31 && input[1] === 139
+      ? await decompress(input, { maxOutputLength: maxCompressedSource }) : input;
+    const archive = JSON.parse(bytes.toString("utf8"));
     if (!archive || archive.version !== 1 || archive.id !== id ||
         typeof archive.sourceSessionId !== "string" || typeof archive.createdAt !== "string" ||
         typeof archive.retrospective !== "string" || typeof archive.forward !== "string" ||

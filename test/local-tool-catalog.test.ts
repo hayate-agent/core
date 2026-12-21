@@ -36,7 +36,8 @@ test('real SDK local tool schemas are deferred/discoverable, restrictions preser
   const projected=await session.extensionRunner.emitToolResult({type:'tool_result',toolCallId:'large-read',toolName:'read',input:{path:'fixture'},content:[{type:'text',text:original}],isError:false,structuredContent:{receipt:'unchanged'}});
   assert.ok(projected.content[0].text.length<4000);assert.deepEqual(projected.structuredContent,{receipt:'unchanged'});
   const match=/Complete original at (.*?); sha256=([a-f0-9]{64})/.exec(projected.content[0].text)!;assert.ok(match);assert.equal(await readFile(match[1]!,'utf8'),original);
-  const view=match[1]!.replace(/\.txt$/,'.lines.txt');assert.equal((await readFile(view,'utf8')).split('\n').join(''),original);
+  await assert.rejects(readFile(match[1]!.replace(/\.txt$/,'.lines.txt')), { code:'ENOENT' });
+  assert.match(projected.content[0].text,/charOffset/);
   const nested=await session.extensionRunner.emitToolResult({type:'tool_result',toolCallId:'script/read',parentToolCallId:'script',toolName:'read',input:{},content:[{type:'text',text:original}],isError:false});
   assert.equal(nested,undefined,'script/codemode receives full data for internal filtering');
   const image={type:'image',data:'fixture-image',mimeType:'image/png'};

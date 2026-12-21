@@ -12,7 +12,7 @@ import { NativeSoftwareUpdates, softwareUpdatePolicy, updateCommand, type Update
 import { defaultConfig } from "../src/config.js";
 
 const revisions = { core: "a".repeat(40), plugins: "b".repeat(40), webui: "c".repeat(40) };
-async function fixture(options: { vendored?: boolean; tags?: string; history?: string; metadataFailure?: boolean; webuiRestart?: string[]; webuiEnabled?: boolean; mismatchedPairLock?: boolean; noAgentLink?: boolean; linkBuildFails?: boolean; noLock?: boolean; noWorkspace?: boolean; sharpMissing?: boolean; noWorkspaceLock?: boolean } = {}) {
+async function fixture(options: { vendored?: boolean; tags?: string; history?: string; metadataFailure?: boolean; webuiRestart?: string[]; webuiEnabled?: boolean; mismatchedPairLock?: boolean; noAgentLink?: boolean; linkBuildFails?: boolean; noLock?: boolean; noWorkspace?: boolean; sharpMissing?: boolean; noWorkspaceLock?: boolean; noDashboard?: boolean; noDashboardLock?: boolean; pgMissing?: boolean } = {}) {
   const home = await mkdtemp(path.join(os.tmpdir(), "hy-update-"));
   const events: string[] = [], commands: Array<{ command: string; args: string[]; cwd: string; env?: NodeJS.ProcessEnv }> = [];
   let fail = "";
@@ -42,6 +42,11 @@ async function fixture(options: { vendored?: boolean; tags?: string; history?: s
         await writeFile(path.join(cwd, "workspace/package.json"), '{"dependencies":{"sharp":"0.35.5"}}');
         if (!options.noWorkspaceLock) await writeFile(path.join(cwd, "workspace/package-lock.json"), "{}");
       }
+      if (component === "plugins" && !options.noDashboard) {
+        await mkdir(path.join(cwd, "dashboard-api/workspace-storage"), { recursive: true });
+        await writeFile(path.join(cwd, "dashboard-api/package.json"), '{"dependencies":{"pg":"8.23.1"}}');
+        if (!options.noDashboardLock) await writeFile(path.join(cwd, "dashboard-api/package-lock.json"), "{}");
+      }
       if (component === "core" && options.webuiEnabled)
         await writeFile(path.join(cwd, "plugins.lock.json"), JSON.stringify({ revision: options.mismatchedPairLock ? "d".repeat(40) : revisions.plugins, files: {} }));
       if (component === "core" && options.vendored) {
@@ -54,6 +59,7 @@ async function fixture(options: { vendored?: boolean; tags?: string; history?: s
     }
     if (args[0] === "rev-parse") return heads[component] + "\n";
     if (options.sharpMissing && command === process.execPath && String(args.at(-1)).includes("import('sharp')")) throw Error("Cannot find package 'sharp'");
+    if (options.pgMissing && command === process.execPath && String(args.at(-1)).includes("workspace-storage/postgres.mjs")) throw Error("Cannot find package 'pg'");
     if (command === "npm" && args[0] === "run" && component === "agent-link" && !options.linkBuildFails) {
       await mkdir(path.join(cwd, "vendor"), { recursive: true }); await writeFile(path.join(cwd, "vendor/websocket.mjs"), "export {}");
     }
@@ -488,6 +494,36 @@ test("the workspace plugin's pinned production dependencies (sharp, for image up
     assert.deepEqual(workspace.map(c => c.command === "npm" ? c.args.join(" ") : "load sharp"), ["ci --omit=dev --ignore-scripts --no-audit --no-fund", "load sharp"]);
     assert.ok(!f.commands.some(c => c.cwd.endsWith("/plugins/workspace") && c.args[0] === "test"), "no development suite");
   } finally { await f.cleanup(); }
+});
+
+test("dashboard-api production dependencies are installed and pg resolves from the adapter", async () => {
+  const f = await fixture();
+  try {
+    await f.owner.request("update");
+    assert.equal((await f.settled()).phase, "prepared");
+    const commands = f.commands.filter(c => c.cwd.endsWith("/plugins/dashboard-api"));
+    assert.equal(commands.length, 2);
+    assert.deepEqual(commands[0]!.args, ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"]);
+    assert.equal(commands[1]!.command, process.execPath);
+    assert.match(commands[1]!.args.at(-1)!, /workspace-storage\/postgres\.mjs.*\('pg'\)/);
+  } finally { await f.cleanup(); }
+});
+
+test("missing pg or its lockfile fails preparation; an older plugin without dashboard-api remains supported", async () => {
+  for (const options of [{ pgMissing: true }, { noDashboardLock: true }]) {
+    const f = await fixture(options);
+    try {
+      await f.owner.request("update");
+      assert.equal((await f.settled()).phase, "failed");
+      await assert.rejects(readFile(path.join(f.home, "software-updates/selected.json")), /ENOENT/);
+    } finally { await f.cleanup(); }
+  }
+  const older = await fixture({ noDashboard: true });
+  try {
+    await older.owner.request("update");
+    assert.equal((await older.settled()).phase, "prepared");
+    assert.ok(!older.commands.some(c => c.cwd.endsWith("/plugins/dashboard-api")));
+  } finally { await older.cleanup(); }
 });
 
 test("a workspace plugin whose sharp does not load fails preparation instead of being installed without image support", async () => {

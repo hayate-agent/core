@@ -347,6 +347,27 @@ function readState(task: Readonly<Execution>): SequentialState | undefined | "in
   } catch { return "invalid"; }
 }
 
+/** A host-retained assessment, not an interrupted effect. The outcome digest
+ * covers pre-projection evidence; the owner also pins the exact saved bytes. */
+export function hasRetirableAssessment(task: Readonly<Execution>): boolean {
+  const state = readState(task);
+  if (!state || state === "invalid" || state.swarm || state.deferred?.length) return false;
+  const a = state.assessment;
+  if (!a?.receipt || !a.outcomeDigest || !a.reply.trim() || !a.session || a.session !== task.recoverySession ||
+      a.effectsUnknown || a.reopenedReviewOnly || a.receipt.owner || a.diagnostic || !a.attempts ||
+      !["blocked", "continue"].includes(a.receipt.result ?? "")) return false;
+  const id = state.stepIds?.[a.index] ?? a.index;
+  const contract = state.contracts?.[String(id)];
+  const role = state.escalation?.index === a.index ? state.escalation.to : state.plan[a.index]?.role;
+  if (!role || !contract || contract.scope !== `dispatch:${task.id}:step:${id}` || contract.version !== a.receipt.criteria) return false;
+  const key = `step:${task.id}:${id}:${role}`;
+  if (task.intent) return task.intent.key === key && !!a.route && a.route.model === task.intent.route?.model &&
+    a.route.thinking === task.intent.route?.thinking && task.diagnosticCode === "assessment-stalled" && task.status === "blocked";
+  return task.settledEffect?.key === key && task.settledEffect.result === a.reply &&
+    task.diagnosticCode === "assessment-blocked" && task.status === "paused" &&
+    task.assessmentHold?.state === "blocked" && task.assessmentHold.step === a.index;
+}
+
 /** Worker contract line. Missing or unknown status is incomplete evidence, never success. */
 export function stepStatus(text: string): "complete" | "blocked" | "inadequate" | undefined {
   const line = text.trimEnd().split("\n").at(-1)?.trim() ?? "";

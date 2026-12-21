@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { open, opendir, realpath } from "node:fs/promises";
+import { open, opendir, realpath, lstat } from "node:fs/promises";
 import path from "node:path";
 import type { SessionProvider } from "./sessions.js";
 import { historyDirectoryKey, matchesHistoryOperator, type HistoryOperator } from "./history-ownership.js";
@@ -41,6 +41,10 @@ const MAX_FILE = 8 * 1024 * 1024, MAX_INPUT = 16 * 1024 * 1024, MAX_EVENTS = 500
  * Each request is a bounded fresh snapshot, not an eventually consistent cache.
  */
 export class LocalSessionHistory implements SessionHistorySource {
+  // Only immutable content-addressed artifact leaf names are cached. Never
+  // cache authorization, conversation owners, files' text, or mutable sessions.
+  private readonly artifactLeaves = new Map<string, { stamp: string; until: number; names: string[] }>();
+  private cachedNames = 0;
   constructor(private readonly home: string, private readonly provider: () => SessionProvider | undefined = () => undefined,
     private readonly operator?: HistoryOperator) {}
 
@@ -154,10 +158,26 @@ export class LocalSessionHistory implements SessionHistorySource {
       const dir = path.join(root, ...parts), names: string[] = [];
       try {
         if (await realpath(dir) !== dir) { reasons.add("unsafe_source"); return []; }
+        const leaf = parts.length === 4 && parts[1] === "tool-results";
+        const info = leaf ? await lstat(dir, { bigint: true }) : undefined;
+        const stamp = info ? [info.dev,info.ino,info.mtimeNs,info.ctimeNs].join(":") : "";
+        const previous = this.artifactLeaves.get(dir);
+        if (previous && previous.stamp === stamp && previous.until > Date.now()) return previous.names;
+        let safe = true;
         for await (const entry of await opendir(dir)) {
           if (!match(entry.name)) continue;
-          if (entry.isSymbolicLink() || !(directories ? entry.isDirectory() : entry.isFile())) { reasons.add("unsafe_source"); continue; }
+          if (entry.isSymbolicLink() || !(directories ? entry.isDirectory() : entry.isFile())) { safe = false; reasons.add("unsafe_source"); continue; }
           names.push(entry.name);
+        }
+        if (leaf && safe && names.length <= 100_000) {
+          if (previous) { this.cachedNames -= previous.names.length; this.artifactLeaves.delete(dir); }
+          while (this.cachedNames + names.length > 100_000 || this.artifactLeaves.size >= 4096) {
+            const first = this.artifactLeaves.keys().next().value!;
+            this.cachedNames -= this.artifactLeaves.get(first)!.names.length;
+            this.artifactLeaves.delete(first);
+          }
+          this.cachedNames += names.length;
+          this.artifactLeaves.set(dir, { stamp, until: Date.now() + 60_000, names });
         }
       } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") reasons.add("source_directory_unavailable"); }
       return names.sort();
