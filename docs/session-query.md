@@ -14,8 +14,12 @@ messages, context edits); there are no windows, no excerpts and no source limits
   SQLite.
 - **Plugin** (`session-query-plugin.ts` + `session-query-worker.py`, hash-pinned in
   `plugins.lock.json`): maintains a persistent, incremental SQLite/FTS5 index at
-  `<home>/session-index/index.sqlite` (WAL). Only appended bytes are re-read; large
-  repeated texts are deduplicated. Queries run against temp views restricted to the
+  `<home>/session-index/compact-v3.sqlite` (WAL). Old v2 databases are left intact for rollback.
+  Source-backed long text and arguments use validated byte ranges; contentless FTS5 retains terms and positions.
+  Previews materialize only the requested page. Status reports daily growth, days remaining and index warnings at 70/85/95%.
+  `HAYATE_HISTORY_INDEX_MIB` caps the main SQLite file (default 1024, minimum 16); WAL, source and legacy generations need additional space.
+  Exhaustion reports incomplete coverage, never removes original history. New large archives use gzip at the existing per-ID path; use the archive reader, not raw JSON parsing.
+  Restore the matching reader before reverting to a version without gzip support. Queries run against temp views restricted to the
   caller's allowed directories; raw index tables are not queryable.
 - Python 3.11+ with SQLite FTS5 is required; otherwise a structured unavailable
   result is returned.

@@ -1072,6 +1072,16 @@ export class Harness {
     }
   }
 
+  completedLoopOccurrence(key: string, occurrence: string, source: string, ref: { id: string; generation: number }): boolean {
+    const s = this.sessions.get(key);
+    if (!s?.loop?.sourceId || source !== `loop:${s.loop.sourceId}` || s.loop.paused || s.running || s.current ||
+        s.queue.length || s.outbox.length || s.unsaved || this.stopping || this.paused ||
+        this.loopOwnerControls.has(key) || this.opts.pendingNativeSubagent?.(key, occurrence)) return false;
+    return this.tasks(s).some(t => t.id === occurrence && t.recurringSource === source && t.state === "completed" &&
+      t.recoveryEnrollment === "current" && !t.backgroundPaused && (t.expiresAt === undefined || t.expiresAt > this.now()) &&
+      t.supervisorDecision?.verdict === "completed" && t.taskRef?.id === ref.id && t.taskRef.generation === ref.generation);
+  }
+
   /** Timer admission shared by the scheduler BEFORE scripts and by the pump.
    * Host source identity only; never infer ownership from matching prose. */
   recurringWorkHeld(key: string, source: string, includeQueued = true): boolean {
@@ -4337,8 +4347,7 @@ export class Harness {
       const semantic = retry.diagnostic === "inconclusive" && retry.detail?.cause === "uncertain" && !retry.detail.generated;
       task.recoveryAssessment = "decided";
       this.recoveryAttention(s, task, "exhausted");
-      if (semantic)
-        this.askAssessmentQuestion(s, task, retry.detail?.reason || "Which original task and acceptance evidence should be assessed?");
+      if (semantic) this.retainEvidenceHold(s, task, retry.detail?.reason ?? "");
       await this.outbox.barrier();
       return;
     }
@@ -4511,7 +4520,7 @@ export class Harness {
       value.detail?.cause === "uncertain" && !value.detail.generated;
     if (retry && retry.attempts >= 3 && semanticUncertainty(retry)) {
       this.recoveryAttention(s, task, "inconclusive");
-      this.askAssessmentQuestion(s, task, retry.detail?.reason || "Which original task and acceptance evidence should be assessed?");
+      this.retainEvidenceHold(s, task, retry.detail?.reason ?? "");
       await this.outbox.barrier();
       return;
     }
@@ -4612,7 +4621,7 @@ export class Harness {
       if (semanticUncertainty(task.recoveryRetry) && (attempts >= 3 || same(detail?.reason) &&
           previousRetry?.cause === "uncertain" && !previousRetry.generated && same(previousRetry.reason) === same(detail?.reason))) {
         this.recoveryAttention(s, task, "inconclusive");
-        this.askAssessmentQuestion(s, task, detail?.reason || "Which original task and acceptance evidence should be assessed?");
+        this.retainEvidenceHold(s, task, detail?.reason ?? "");
       }
       await this.outbox.barrier();
       return;
@@ -4742,6 +4751,13 @@ export class Harness {
     this.outbox.held = true;
     for (const entry of entries) {
       const s = this.state(entry.sessionKey);
+      // Retire only old host-owned questions, not ordinary replies with
+      // similar wording or pending operator approvals.
+      if (/^(?:assessment-question:[^:]+:\d+:\d+|evidence-stalled:[^:]+:\d+)$/.test(entry.id ?? "") &&
+          entry.text.startsWith("❓ ")) {
+        s.unsaved = true;
+        continue;
+      }
       // Upgrade only this reserved host diagnostic family. Never filter ordinary
       // replies by their wording, nor approvals, genuine blockers or task results.
       // Remove only the exact host-owned queued budget notice for this task.
@@ -4803,17 +4819,17 @@ export class Harness {
 
   /** A still-open order whose closure was refused keeps a bounded read-only reassessment
    * owner with the existing exponential backoff; no work is admitted. After 3 refused
-   * closures it pauses with exactly one operator question (no reminders). */
+   * closures the evidence gap stays on the task, not in the chat. */
   /** `claimedAttempts`: the assessment already reserved (and counted) this attempt. */
   private retainForReassessment(task: DurableTask, s?: SessionState, claimedAttempts?: number): void {
-    // Already paused with its one question: stay paused until the operator acts (no reminders).
+    // A held order must not generate repeated assessment traffic.
     if (task.state === "blocked" && task.recoveryAttentionId) { task.recoveryAdmission = undefined; task.recoveryRetry = undefined; return; }
     const attempts = claimedAttempts ?? (task.recoveryRetry?.attempts ?? 0) + 1;
     task.explicitBlocked = false; task.recoveryAdmission = undefined;
     if (attempts >= 3 && s) {
       task.recoveryRetry = undefined; task.recoveryAssessment = undefined;
-      this.recoveryAttention(s, task, "inconclusive"); // blocked + one diagnostic per epoch
-      this.askEvidenceQuestion(s, task);
+      this.recoveryAttention(s, task, "inconclusive");
+      this.retainEvidenceHold(s, task);
       s.unsaved = true;
       return;
     }
@@ -4853,51 +4869,18 @@ export class Harness {
     s.outbox.push({ ...this.outbox.create(s.key, to, message(this.taskNoticeLocale(s, task), "task.waitingNotice", { reason, time })), notice: true });
   }
 
-  private askEvidenceQuestion(s: SessionState, task: DurableTask): void {
-      if (task.taskRef && this.opts.taskLifecycle?.enabled) {
-        if (this.conversationRetired(s.key)) { task.evidenceStalled = true; task.evidencePolicy = EVIDENCE_POLICY; this.markStalled(s, task); return; }
-        task.evidenceStalled = true; task.evidencePolicy = EVIDENCE_POLICY; this.markStalled(s, task);
-        const to = task.anchor?.replyTo ?? s.replyTo ?? this.home, id = `evidence-stalled:${task.taskRef.id}:${task.taskRef.generation}`;
-        // Exactly one question per order generation, durable beyond its outbox delivery, and at
-        // most one per conversation while the operator has not answered: further stalled orders of
-        // the session pause silently and are re-armed by the same next operator message.
-        // Pre-marker checkpoints: a stalled order that already issued its question counts as asked.
-        const askedInSession = this.tasks(s).some(other => other !== task && other.evidenceStalled &&
-          (other.evidenceAsked || !!other.taskRef && other.evidenceQuestion === other.taskRef.generation));
-        if (to && !askedInSession && task.evidenceQuestion !== task.taskRef.generation && !s.outbox.some(entry => entry.id === id)) {
-          task.evidenceAsked = true;
-          task.evidenceQuestion = task.taskRef.generation;
-          const locale = this.taskNoticeLocale(s, task);
-          const original = task.original.replace(/\s+/g, " ").trim().slice(0, 160), missing = task.evidenceMissing?.replace(/\s+/g, " ").trim().slice(0, 300);
-          s.outbox.push({ ...this.outbox.create(s.key, to, missing
-            ? message(locale, "task.evidenceStalledMissing", { original, missing, id: task.taskRef.id })
-            : message(locale, "task.evidenceStalled", { original, id: task.taskRef.id })), id });
-        }
-      }
-  }
-
-  /** One visible operator question for an order the assessor cannot decide without the
-   * operator (e.g. an unclear time window). Pauses it without work; the next operator
-   * message re-arms one read-only reassessment that sees the answer. No reminders. */
-  private askAssessmentQuestion(s: SessionState, task: DurableTask, reason: string): void {
-    if (!task.taskRef || !this.opts.taskLifecycle?.enabled || !this.taskAllowed(task)) return;
-    const retired = this.conversationRetired(s.key);
-    task.state = "blocked"; task.explicitBlocked = false;
-    task.recoveryAdmission = undefined; task.recoveryAssessment = undefined; task.recoveryRetry = undefined;
-    task.evidenceStalled = true; task.evidencePolicy = EVIDENCE_POLICY; this.markStalled(s, task);
-    const to = task.anchor?.replyTo ?? s.replyTo ?? this.home, id = `assessment-question:${task.taskRef.id}:${task.taskRef.generation}`;
-    const askedInSession = this.tasks(s).some(other => other !== task && other.evidenceStalled &&
-      (other.evidenceAsked || !!other.taskRef && other.evidenceQuestion === other.taskRef.generation));
-    // One question per operator round (re-armed by the operator's answer), bounded per order.
-    const asked = task.assessmentQuestions ?? 0;
-    if (to && !retired && !askedInSession && asked < 3 && !s.outbox.some(entry => entry.id === `${id}:${asked}`)) {
-      task.evidenceAsked = true;
-      task.assessmentQuestions = asked + 1;
-      const locale = this.taskNoticeLocale(s, task);
-      s.outbox.push({ ...this.outbox.create(s.key, to, message(locale, "task.assessmentQuestion", {
-        original: task.original.replace(/\s+/g, " ").trim().slice(0, 160), question: reason.replace(/\s+/g, " ").trim().slice(0, 500) })), id: `${id}:${asked}` });
+  /** A supervisor diagnostic is internal task state, never a chat question or
+   * authority to close or resume the order. New input can still re-arm review. */
+  private retainEvidenceHold(s: SessionState, task: DurableTask, reason?: string): void {
+    if (!task.taskRef || !this.opts.taskLifecycle?.enabled) return;
+    if (reason !== undefined) {
+      if (!this.taskAllowed(task)) return;
+      task.state = "blocked"; task.explicitBlocked = false;
+      task.recoveryAdmission = undefined; task.recoveryAssessment = undefined; task.recoveryRetry = undefined;
+      task.evidenceMissing = reason.replace(/\s+/g, " ").trim().slice(0, 500);
     }
-    this.log(`task ${task.id}: assessment question asked once; paused until operator input`);
+    task.evidenceStalled = true; task.evidencePolicy = EVIDENCE_POLICY;
+    this.markStalled(s, task);
     s.unsaved = true;
   }
 
@@ -5679,16 +5662,14 @@ export class Harness {
           if (silentExhausted && plan?.state === "continue") input.continuation = { ...plan, state: "blocked" };
           if (silentExhausted && task.taskRef && this.opts.taskLifecycle?.enabled &&
               this.opts.executionStore?.taskIsOpen(task.taskRef)) {
-            // An open order whose Main twice had nothing left to do while the assessor still
-            // wants more: most likely finished, so ask the operator once ("is it finished?")
-            // instead of a misleading "could not make progress" stall. Never ratified, no work.
+            // No evidence of completion: keep the order open without a chat prompt.
             task.state = "blocked"; task.explicitBlocked = false;
             task.next ??= retainedNext;
             // Read-only from here: the operator's answer re-arms a closure reassessment only; a
             // continue verdict never restarts work (the answer itself runs as its own order).
             task.closureOnly = true;
             this.retainLastResult(task);
-            this.askEvidenceQuestion(s, task);
+            this.retainEvidenceHold(s, task);
             s.unsaved = true;
           } else if (silentExhausted) {
             task.repetition = { version: 1, repetitions: 20, attempts: task.repetition?.attempts ?? 0, evidence: task.repetition?.evidence ?? [] };

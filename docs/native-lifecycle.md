@@ -239,8 +239,9 @@ invent a published release number for an untagged branch head.
 
 Retained-task semantic uncertainty is not a provider outage. After three assessment
 attempts ending in an explicit unresolved question, automatic inference pauses even
-if the question is rephrased. Task-bound orders ask once through the existing
-operator-question path; the operator's answer re-arms assessment. Legacy exhausted
+if the question is rephrased. Assessment uncertainty and closure gaps stay on
+the open order, never as unsolicited questions or /orders commands in chat.
+New operator input can re-arm read-only assessment. Legacy exhausted
 uncertainty is held before another model call, with evidence retained. Technical
 failures and generated placeholder uncertainty retain read-only retry ownership
 with bounded backoff; attempt counts never turn an outage into a semantic stop or

@@ -5,11 +5,13 @@ import path from "node:path";
 import { randomUUID, createHash } from "node:crypto";
 import { writeFileDurable } from "./durable.js";
 import { validExecutionFollowUp, executionDecisionRevision } from "./execution.js";
+import { hasRetirableAssessment } from "./dispatcher-sequential.js";
 import type { Dispatcher } from "./dispatcher.js";
 import type { PluginModule } from "./plugins.js";
 import type { Scheduler } from "./scheduler.js";
 
 export interface OrderControl {
+  completedOccurrence?(parent: string, occurrence: string, source: string, ref: { id: string; generation: number }): boolean;
   runtime(order: string): string | undefined;
   control(order: string, action: "start" | "stop", request: string, actor: string): Promise<string>;
 }
@@ -52,7 +54,7 @@ export function executionControlPlugin(get: () => Dispatcher | undefined, direct
           try {
             if (buffer.slice(end + 1).length) throw Error("One request per connection");
             const frame = JSON.parse(buffer.slice(0, end));
-            if (frame?.op === "reset-conversation" || frame?.op === "retire-scheduled-duplicate") socket.setTimeout(0); // owned script drain may take its full deadline
+            if (frame?.op === "reset-conversation" || frame?.op === "retire-scheduled-duplicate" || frame?.op === "retire-scheduled-assessment") socket.setTimeout(0); // owned script drain may take its full deadline
             const result = await executionControlRequest(get(), frame, resetConversation, freezeLoop, scheduler, retireDuplicate, orderControl);
             if (!closed && !socket.destroyed) socket.end(JSON.stringify({ ok: true, result }) + "\n");
           } catch { if (!socket.destroyed) socket.end('{"ok":false,"error":"request rejected; inspect exact execution and ownership before retry"}\n'); }
@@ -137,6 +139,20 @@ export async function executionControlRequest(dispatcher: Dispatcher | undefined
     checkpointHash: task.checkpoint ? createHash("sha256").update(task.checkpoint).digest("hex") : undefined,
     expiresAt: task.dependency?.expiresAt, parentStopped: !!task.parentStopped, ownershipHold: !!task.ownershipHold,
   };
+  if (frame.op === "retire-scheduled-assessment") {
+    const { requestId, text, checkpointHash, occurrence, source, expectedRevision, orderRevision } = frame;
+    if (!orderControl?.completedOccurrence || Object.keys(frame).length !== 10 ||
+        typeof requestId !== "string" || typeof text !== "string" || !text.trim() ||
+        typeof checkpointHash !== "string" || !/^[a-f0-9]{64}$/.test(checkpointHash) ||
+        typeof occurrence !== "string" || !occurrence || typeof source !== "string" || !source.startsWith("loop:") ||
+        !Number.isSafeInteger(expectedRevision) || !Number.isSafeInteger(orderRevision)) throw Error("Invalid retirement request");
+    const retired = await dispatcher.store.retireScheduledAssessment({
+      parent: task.parent, id: task.id, requestId, text, checkpointHash, occurrence, source,
+      expectedRevision: Number(expectedRevision), orderRevision: Number(orderRevision),
+    }, current => hasRetirableAssessment(current) && !!current.dependency?.taskRef &&
+      !!orderControl.completedOccurrence?.(current.parent, occurrence, source, current.dependency.taskRef));
+    return { id: task.id, retired: true, replayed: !retired, businessCompleted: false, executionStarted: false };
+  }
   if (frame.op === "reopen-contradiction") {
     if (Object.keys(frame).some(k => !["op", "id", "parent", "expectedRevision", "requestId", "text", "checkpointHash"].includes(k)) ||
         !Number.isSafeInteger(frame.expectedRevision) || Number(frame.expectedRevision) < 0 || typeof frame.requestId !== "string" || typeof frame.text !== "string" || typeof frame.checkpointHash !== "string") throw Error("Invalid exact contradictory-completion reconciliation");

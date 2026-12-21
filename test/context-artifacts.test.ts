@@ -21,7 +21,8 @@ test("long text becomes an honest excerpt with exact, private, session-bound ret
   const file = originalPath(excerpt);
   assert.equal(await readFile(file, "utf8"), source);
   assert.equal((await stat(file)).mode & 0o777, 0o600);
-  assert.equal((await readFile(file.replace(/\.txt$/, ".lines.txt"), "utf8")).split("\n").join(""), source.replaceAll("\n", ""));
+  await assert.rejects(stat(file.replace(/\.txt$/, ".lines.txt")), { code: "ENOENT" });
+  assert.match(excerpt, /charOffset/);
   assert.notEqual(dir, contextArtifactDirectory(home, "main", "run-2"));
   assert.notEqual(dir, contextArtifactDirectory(home, "worker", "run-1"));
   assert.equal(await compactContext(dir, "short exact ID: 123", "Tool"), "short exact ID: 123");

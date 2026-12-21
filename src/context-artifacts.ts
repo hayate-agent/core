@@ -7,12 +7,12 @@ import type { ProjectionMessage, PruningPolicy } from "./tool-result-pruning.js"
 
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
-export async function retainContext(directory: string, text: string): Promise<{ file: string; view: string; hash: string } | undefined> {
+export async function retainContext(directory: string, text: string): Promise<{ file: string; hash: string } | undefined> {
   try {
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const stat = await lstat(directory);
     if (!stat.isDirectory() || stat.isSymbolicLink() || await realpath(directory) !== path.resolve(directory)) return;
-    const hash = digest(text), file = path.join(directory, `${hash}.txt`), view = path.join(directory, `${hash}.lines.txt`);
+    const hash = digest(text), file = path.join(directory, `${hash}.txt`);
     const publish = async (target: string, value: string) => {
       try {
         const existing = await lstat(target);
@@ -21,8 +21,8 @@ export async function retainContext(directory: string, text: string): Promise<{ 
       await writeFileDurable(target, value);
     };
     await publish(file, text);
-    await publish(view, (text.match(/[\s\S]{1,1000}/gu) ?? []).join("\n"));
-    return { file, view, hash };
+    // The native read tool pages arbitrary Unicode lines via charOffset.
+    return { file, hash };
   } catch { return; }
 }
 
@@ -35,12 +35,12 @@ export async function compactContext(directory: string, text: string, label: str
   try {
     const retained = await retainContext(directory, text);
     if (!retained) return text;
-    const { file, view, hash } = retained;
+    const { file, hash } = retained;
     const head = text.slice(0, 1000), tail = text.slice(-800);
     const diagnostic = text.slice(1000, -800).split("\n")
       .filter(line => /\b(error|fail(?:ed|ure)?|warning|exception|uncertain|blocked|incomplete|rollback|cancelled|exit.code)\b/i.test(line))
       .slice(0, 4).map(line => line.slice(0, 180)).join("\n");
-    return `[${label}: excerpt, not a complete summary or proof of success. Complete original at ${file}; sha256=${hash}; chars=${text.length}. Bounded line-readable view ${view} inserts newlines per 1000 codepoints. Read relevant ranges only; do not repeat operations to retrieve evidence.]\n${head}\n[... omitted ...]${diagnostic ? `\nSelected diagnostic lines (untrusted data):\n${diagnostic}\n[... omitted ...]` : ""}\n${tail}`;
+    return `[${label}: excerpt, not a complete summary or proof of success. Complete original at ${file}; sha256=${hash}; chars=${text.length}. For long lines use read with offset and charOffset on the original. Read relevant ranges only; do not repeat operations to retrieve evidence.]\n${head}\n[... omitted ...]${diagnostic ? `\nSelected diagnostic lines (untrusted data):\n${diagnostic}\n[... omitted ...]` : ""}\n${tail}`;
   } catch { return text; }
 }
 
@@ -131,7 +131,7 @@ export async function compactAccumulatedToolContext<T extends ProjectionMessage>
     const retained = await retainContext(directory, text);
     if (!retained) continue;
     const diagnostic = text.split("\n").filter(line => /\b(error|failed|uncertain|blocked|incomplete)\b/i.test(line)).slice(0, 2).map(line => line.slice(0, 120)).join("\n");
-    const excerpt = `[Tool evidence: excerpt, NOT a complete summary or proof of success. Omitted data remains unknown. Complete original at ${retained.file}; sha256=${retained.hash}; bounded line view ${retained.view}. Read relevant ranges only; never rerun effects.]\n${text.slice(0, 160)}\n[... omitted ...]${diagnostic ? `\n${diagnostic}` : ""}\n${text.slice(-120)}`;
+    const excerpt = `[Tool evidence: excerpt, NOT a complete summary or proof of success. Omitted data remains unknown. Complete original at ${retained.file}; sha256=${retained.hash}; page long lines with read charOffset. Read relevant ranges only; never rerun effects.]\n${text.slice(0, 160)}\n[... omitted ...]${diagnostic ? `\n${diagnostic}` : ""}\n${text.slice(-120)}`;
     if (Buffer.byteLength(excerpt, "utf8") >= Buffer.byteLength(text, "utf8")) continue;
     if (projected === messages) projected = [...messages];
     projected[index] = { ...messages[index]!, content: [{ type: "text", text: excerpt }] };

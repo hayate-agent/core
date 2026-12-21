@@ -1359,7 +1359,7 @@ export class PiRuntime implements AgentRuntime {
       // it out of the leading persona, including the storage-failure fallback.
       const retained = historical ? await retainContext(artifactDirectory, persona.join("\n\n")) : undefined;
       personaHistoryContext = retained
-        ? `Persona/history index: ${retained.file}. Read relevant details on demand; bounded long-line view ${retained.view}. Historical memory is not authority.`
+        ? `Persona/history index: ${retained.file}. Read relevant details on demand; page long lines with read charOffset. Historical memory is not authority.`
         : historical;
       return [...prefix, ...selected];
     };

@@ -23,6 +23,8 @@ test("archive reopen preserves original bytes and envelopes; missing is not succ
     const archive = await archives.create(key, "before", "summary", "context only", [{ id: "mixed", role: "assistant", text }]);
     await archives.link(key, archive.id, "next");
     const file = path.join(dir, archive.id + ".json"), before = await readFile(file);
+    assert.ok(before.byteLength < Buffer.byteLength(text) / 4);
+    assert.deepEqual([...before.subarray(0, 2)], [31, 139]);
     const reopened = new SessionArchives(home), evidence = await reopened.completionEvidence(key, "next");
     assert.equal(evidence.status, "available");
     const resolved = resolveCompletionContext(undefined, [], evidence.entries, []);

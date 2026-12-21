@@ -325,7 +325,7 @@ test("omitted older input never overrides the order's own open todos", async t =
   assert.equal(await h["closeOrderByEvidence"](s, task, "e1", "Planned", true, store.coreTask(old.id)!.revision, later, store.operatorMark("mem:room1")), "refused");
 });
 
-test("many stalled orders of one conversation ask at most one question until the operator answers", async t => {
+test("stalled orders stay available for re-assessment without posting to the conversation", async t => {
   const store = await storeFixture(t);
   const h = new Harness({ runtime: new FakeRuntime(() => "unused"), executionStore: store, taskLifecycle: { enabled: true } });
   const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
@@ -336,15 +336,15 @@ test("many stalled orders of one conversation ask at most one question until the
   const s = h.sessions.get("mem:room1")!;
   for (const task of h["tasks"](s)) for (let i = 0; i < 3; i++) h["retainForReassessment"](task, s);
   assert.ok(h["tasks"](s).every((task: { state: string }) => task.state === "blocked"), "all paused");
-  assert.equal(s.outbox.filter(entry => entry.id.startsWith("evidence-stalled:")).length, 1, "one question for the conversation, not one per order");
-  // The operator answers: every paused order is re-armed; a later stall may ask once again.
+  assert.equal(s.outbox.length, 0);
+  // New input rearms stalled orders, never a chat question.
   h["recheckOrdersAfterOperatorInput"](s);
   const rearmed = h["tasks"](s).filter((task: { state: string }) => task.state === "active");
   assert.equal(rearmed.length, 4);
   for (let i = 0; i < 3; i++) h["retainForReassessment"](rearmed[1], s);
-  assert.equal(s.outbox.filter(entry => entry.id.startsWith("evidence-stalled:")).length, 2, "an unasked order may ask after the answer");
+  assert.equal(s.outbox.length, 0, "no automatic question");
   for (let i = 0; i < 3; i++) h["retainForReassessment"](rearmed[0], s);
-  assert.equal(s.outbox.filter(entry => entry.id.startsWith("evidence-stalled:")).length, 2, "never twice per order generation");
+  assert.equal(s.outbox.length, 0, "still quiet after further checks");
 });
 
 test("a stalled question from a pre-marker checkpoint still counts as the conversation's open question", async t => {
@@ -521,7 +521,8 @@ test("repeatedly refused closures back off and then ask exactly once", async t =
   assert.equal(task.state, "blocked");
   h["retainForReassessment"](task, s); h["retainForReassessment"](task, s);
   assert.equal(task.state, "blocked"); assert.equal(task.recoveryRetry, undefined);
-  assert.equal(s.outbox.filter(entry => entry.id === `evidence-stalled:${ref.id}:${ref.generation}`).length, 1, "exactly one question");
+  assert.equal(s.outbox.length, 0);
+  assert.equal(task.evidenceStalled, true);
 });
 
 test("the closing guard refuses while accepted operator input is still pending (queued or steered)", async t => {
@@ -540,7 +541,7 @@ test("the closing guard refuses while accepted operator input is still pending (
   assert.equal(await h["closeOrderByEvidence"](s, task, "e3", "All moved", true, 1, undefined, store.operatorMark("mem:room1")), "closed");
 });
 
-test("real reassessments of a refused closure escalate: backoff, then one question, then silence", async t => {
+test("real reassessments of a refused closure back off and hold without chat noise", async t => {
   const store = await storeFixture(t);
   let calls = 0, now = 1_000_000;
   const h = new Harness({ runtime: new FakeRuntime(() => "unused"), executionStore: store, taskLifecycle: { enabled: true }, now: () => now,
@@ -557,7 +558,7 @@ test("real reassessments of a refused closure escalate: backoff, then one questi
   assert.equal(store.coreTask(ref.id)!.operatorStatus, "open", "open todos without later input never close");
   assert.equal(task.state, "blocked", "paused after the bounded attempts");
   assert.ok(calls >= 3 && calls <= 5, `bounded reassessments (${calls})`);
-  assert.equal(channel.sent.filter(m => m.text.includes("/orders done")).length, 1, "exactly one question");
+  assert.equal(channel.sent.filter(m => m.text.includes("/orders done")).length, 0);
 });
 
 // Full turn-settlement path (not the guard in isolation): two independent fences hold —
@@ -961,7 +962,7 @@ test("a timer wait recheck never runs as work after newer operator input; it is 
   assert.ok(!seen.some(text => /Recheck a persisted wait/.test(text)), "no working wait recheck ran past the newer operator input");
 });
 
-test("after the single stalled question, the next operator message re-arms exactly one reassessment", async t => {
+test("after a silent hold the next operator message re-arms exactly one reassessment", async t => {
   const store = await storeFixture(t);
   const h = new Harness({ runtime: new FakeRuntime(() => "unused"), executionStore: store, taskLifecycle: { enabled: true } });
   const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
@@ -975,7 +976,7 @@ test("after the single stalled question, the next operator message re-arms exact
   assert.equal(task.state, "active", "re-armed for one read-only reassessment");
   assert.equal(task.recoveryAdmission, undefined, "no work admitted");
   h["recheckOrdersAfterOperatorInput"](s, "other");
-  assert.equal(s.outbox.filter(entry => entry.id === `evidence-stalled:${ref.id}:${ref.generation}`).length, 1, "no reminder");
+  assert.equal(s.outbox.length, 0, "no reminder");
 });
 
 test("operator input ledgered during turn preparation still stops a stale continuation before the prompt", async t => {
@@ -1007,7 +1008,7 @@ test("operator input ledgered during turn preparation still stops a stale contin
   assert.notEqual(store.coreTask(ref.id)!.technical.state, "failed", "no failed outcome recorded on the order");
 });
 
-test("the single stalled question is never repeated after delivery and a later re-arm", async t => {
+test("a later re-arm does not send order prompts", async t => {
   const store = await storeFixture(t);
   const h = new Harness({ runtime: new FakeRuntime(() => "unused"), executionStore: store, taskLifecycle: { enabled: true } });
   const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
@@ -1017,8 +1018,7 @@ test("the single stalled question is never repeated after delivery and a later r
   const s = h.sessions.get("mem:room1")!; const task = h["tasks"](s).find((item: { id: string }) => item.id === "order");
   const qid = `evidence-stalled:${ref.id}:${ref.generation}`;
   for (let i = 0; i < 3; i++) h["retainForReassessment"](task, s);
-  assert.equal(s.outbox.filter(entry => entry.id === qid).length, 1);
-  s.outbox = s.outbox.filter(entry => entry.id !== qid); // delivered
+  assert.equal(s.outbox.filter(entry => entry.id === qid).length, 0);
   h["recheckOrdersAfterOperatorInput"](s, "other");
   for (let i = 0; i < 3; i++) h["retainForReassessment"](task, s);
   assert.equal(s.outbox.filter(entry => entry.id === qid).length, 0, "never asked twice for the same order generation");
@@ -1448,7 +1448,7 @@ test("a closure notice names the order by its first line, cut at a word boundary
   assert.ok(!notice.text.includes("Checke das"), "only the first line");
 });
 
-test("closure question follows the order's language and names the assessor's concrete gap", async t => {
+test("the assessor's concrete gap stays on the open order and out of the chat", async t => {
   const store = await storeFixture(t);
   const h = new Harness({ runtime: new FakeRuntime(() => "unused"), executionStore: store, taskLifecycle: { enabled: true } });
   const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
@@ -1459,16 +1459,13 @@ test("closure question follows the order's language and names the assessor's con
   const s = h.sessions.get("mem:room1")!; const task = h["tasks"](s)[0];
   task.evidenceMissing = "Nachweis, dass alle Tickets im neuen Sprint liegen";
   for (let i = 0; i < 3; i++) h["retainForReassessment"](task, s);
-  const question = s.outbox.find(entry => entry.id.startsWith("evidence-stalled:"))!;
-  assert.match(question.text, /^❓ Dieser Auftrag ist noch nicht abgeschlossen/, "German order, German question (no configured language)");
-  assert.match(question.text, /Es fehlt noch: Nachweis, dass alle Tickets im neuen Sprint liegen/);
-  assert.doesNotMatch(question.text, /looks done/);
+  assert.equal(task.evidenceMissing, "Nachweis, dass alle Tickets im neuen Sprint liegen");
+  assert.equal(task.evidenceStalled, true);
+  assert.equal(s.outbox.length, 0);
 });
 
-for (const [label, policy, expected] of [
-  ["an explicitly configured conversation language still wins over the order text", { default: "de", conversations: { "mem:room1": "en" } }, /^❓ This order looks done/],
-  ["the agent default is only a fallback: a German order is asked about in German", { default: "en" }, /^❓ /],
-] as const) test(label, async t => {
+for (const policy of [{ default: "de", conversations: { "mem:room1": "en" } }, { default: "en" }])
+test("internal checks stay silent across language settings: " + policy.default, async t => {
   const store = await storeFixture(t);
   const h = new Harness({ runtime: new FakeRuntime(() => "unused"), executionStore: store, taskLifecycle: { enabled: true }, language: () => structuredClone(policy) as { default: string } });
   const channel = new MemoryChannel(); h.addChannel(channel); h.onStateChange = async () => {}; t.after(() => h.stop(0));
@@ -1478,9 +1475,8 @@ for (const [label, policy, expected] of [
     recoveryEnrollment: "current", anchor: { id: "o", task: original, receivedAt: 1, replyTo: ROOM } }] }]);
   const s = h.sessions.get("mem:room1")!;
   for (let i = 0; i < 3; i++) h["retainForReassessment"](h["tasks"](s)[0], s);
-  const text = s.outbox.find(entry => entry.id.startsWith("evidence-stalled:"))!.text;
-  assert.match(text, expected);
-  if (!("conversations" in policy)) assert.doesNotMatch(text, /This order looks done/);
+  assert.equal(s.outbox.length, 0);
+  assert.equal(h["tasks"](s)[0].evidenceStalled, true);
 });
 
 class RetiringChannel extends MemoryChannel {

@@ -63,6 +63,27 @@ The same private owner socket accepts `{ "op": "freeze-loop", "parent": "<exact 
 
 This is only a handoff primitive, **not** a migration transaction: provision and validate the intended cron job separately, freeze the verified source before enabling it, and reconcile an interruption at each boundary. Never enable both schedules at once. Check the new destination, timezone, original prompt and cadence. The host owner must explicitly authorize every handoff; this endpoint is not exposed to model tools or network clients.
 
+## Retire a superseded Loop assessment
+
+A completed Loop occurrence can still own the next timer slot through an old
+sequential assessment. Never infer that its effects are safe from the timer,
+a report, or a completed Main state alone. First verify the external receipts,
+including pending decisions, and exclude any unaccounted effects. Then the
+same-UID owner can explicitly retire **one** obsolete assessment:
+
+```json
+{"op":"retire-scheduled-assessment","id":"<execution UUID>","parent":"<exact key>","occurrence":"<session task id>","source":"loop:<sourceId>","orderRevision":28,"expectedRevision":1,"checkpointHash":"<status hash>","requestId":"<stable id>","text":"<reviewed receipts and disposition>"}
+```
+
+This requires the matching idle live Loop, completed supervisor and scheduled
+order, exact binding, revision and checkpoint, settled worker report, contract
+and assessment receipt. A bare intent, unknown effects, active claims, manual
+pause, stale generation and pending deliveries fail closed. Success cancels
+only this obsolete child, retaining its checkpoint, decisions and original
+intent with the owner receipt. It neither certifies business completion nor
+starts work. Other holds still apply. After lost acknowledgement inspect the
+ledger and reuse only the exact frame. Check the next normal timer separately.
+
 ## Owner Cron controls
 
 The private owner socket accepts `{"op":"cron-reload","digest":"<sha256>"}`, where digest is the exact UTF-8 jobs file bytes. A missing or changed file is rejected without replacing the active schedule. The response lists loaded jobs, their enabled states and next times. Cron overrides are not changed. Reload replaces all jobs from the operator-owned source file: inspect the entire file first.
