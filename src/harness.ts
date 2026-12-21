@@ -1987,7 +1987,8 @@ export class Harness {
       ...(this.opts.currentRuntime ? { runtime: { phase: "process-started" as const, ...this.opts.currentRuntime } } : {}),
       technical: { verdict: task.supervisorDecision?.verdict, diagnostic: task.supervisorDecision?.diagnostic,
         assessment: task.recoveryAssessment, attempts: task.recoveryRetry?.attempts, nextAt: task.recoveryRetry?.nextAt, repetitions: repetitions(task),
-        retryDiagnostic: task.recoveryRetry?.diagnostic, termination: task.termination },
+        retryDiagnostic: task.recoveryRetry?.diagnostic,
+        retryShape: completionFailureDetail(task.recoveryRetry?.detail)?.shape, termination: task.termination },
       recentMessages: structuredClone(s.completionRecent ?? []),
       workers: this.workerOutcomes(s.key, task.id),
     } } : {}), recent: structuredClone(s.completionRecent ?? []), tasks: this.tasks(s).slice(-8).map(task => ({

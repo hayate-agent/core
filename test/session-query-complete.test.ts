@@ -90,6 +90,17 @@ test("operator catalog can find old tasks beyond the snapshot directory window w
   assert.equal(result.rows.length, 1);
   const read = JSON.parse(await query.execute({ op: "read", sessionId: result.rows[0].session_id }, { sessionKey: key }));
   assert.ok(read.rows.some((row: { text: string }) => row.text === "OLD_TASK_REFERENCE"));
+  const added = path.join(root, "a-old-task", "added.jsonl");
+  await writeFile(added, header(7));
+  const warm = await current.catalog(key);
+  assert.deepEqual(warm.allowed, catalog.allowed);
+  assert.ok(warm.files.some(file => file.path === added));
+  await rm(added);
+  assert.ok(!(await current.catalog(key)).files.some(file => file.path === added));
+  await mark("a-old-task", { ...identity, operator: "other" });
+  const revoked = await current.catalog(key);
+  assert.ok(!revoked.allowed.includes("a-old-task"));
+  assert.ok(!revoked.files.some(file => file.dir === "a-old-task"));
 });
 
 test("parallel calls are queued, never rejected as busy", async t => {

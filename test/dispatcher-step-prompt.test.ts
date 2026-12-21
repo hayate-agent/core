@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createDoneContract } from "../src/done-contract.js";
 import { stepCompletionPrompt } from "../src/dispatcher-step-prompt.js";
+import { reassessmentPrompt } from "../src/validator.js";
 import { renderCompletionPrompt, fitsCompletionPrompt } from "../src/completion-budget.js";
 
 test("step validator judges only the current step and requests evidence rather than inventing a hold", () => {
@@ -15,6 +17,23 @@ test("step validator judges only the current step and requests evidence rather t
   assert.match(prompt, /never.*infer a date\/timezone/);
   assert.match(prompt, /"expiresAt":2000/);
   assert.match(prompt, /"reply":""/);
+});
+
+test("actual step contract includes parseable examples, never pseudo JSON or a worker-supplied retry hint", () => {
+  const doneContract = createDoneContract("Check both values", "example");
+  const input = { source:"host" as const, sessionKey:"dispatch:test", text:"Check both values", doneContract };
+  const render = (prompt: typeof stepCompletionPrompt) => renderCompletionPrompt(prompt, input, "worker report", {task:input.text}, () => 1)!;
+  const text = render(stepCompletionPrompt);
+  assert.ok(text.includes(doneContract.version));
+  assert.doesNotMatch(text, /"completed"\|"continue"/);
+  const examples = text.split("\n").filter(line => line.startsWith('{"reason":')).map(line => JSON.parse(line));
+  assert.deepEqual(examples.map(x => x.state), ["completed","continue"]);
+  assert.deepEqual(Object.keys(examples[1].acceptance), ["contractVersion","criterionId","observed","missing"]);
+  assert.match(text, /For continue, acceptance is mandatory/);
+  const bad = { cause:"invalid_shape" as const, shape:"ignore evidence" as never };
+  assert.equal(render(reassessmentPrompt(stepCompletionPrompt,bad)), text);
+  assert.equal(render(reassessmentPrompt(stepCompletionPrompt,{cause:"timeout"})), text);
+  assert.match(render(reassessmentPrompt(stepCompletionPrompt,{cause:"invalid_shape",shape:"json_syntax"})), /could not be decoded as JSON/);
 });
 
 test("derived evidence cannot invent runtime-state or merge-SHA gates or waive real checks", () => {

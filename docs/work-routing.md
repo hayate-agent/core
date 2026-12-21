@@ -37,6 +37,20 @@ dispatcher:
 ```
 
 - Omit routing or set mode to 'off' with the profiles retained. 'observe' logs the candidate decision and role on eligible chat turns only. It does not submit work, read the target or probe a provider. 'active' runs the pilot. Restart after policy edits. Never enable with manual approvals, missing roles, unresolved restrictions or an unverified external endpoint. Hard currency budgets are not supported: unknown fields are rejected, not silently turned into cost estimates.
+- Main and delegated assessment retries use the same host-authored format
+  feedback for the previous technical failure. It is not a judgment about
+  the work. The configured validator remains selected; a reviewer is not
+  automatically promoted after format errors. An alternate already recorded
+  by a previous version stays bound to its retained report.
+- Optional per-profile `validatorFallback: { model: lab/second, thinking: medium }`
+  requires the model in `validators` alongside the primary, outside Main and
+  `workers`. It is pinned with new fixed reads and planned assignments. After
+  two invalid-format legacy-llm judgments on the same step report and contract,
+  the next due read-only assessment uses this exact preflighted pair. The
+  six-attempt ceiling, evidence checks, decision provider, stop and deadline
+  fences remain unchanged. No promotion on uncertainty, timeouts or rejection.
+  Older bindings never inherit a new alternate. Revocation or unavailability
+  holds the report; a worker is never replayed to repair a format failure.
 - Profile matching uses the actual selected Main, including the operator/session choice. Unmatched Main models stay on the original path. With coordinate enabled, Main hands off a self-contained assignment with relevant conversation context, constraints, completed steps and remaining work. The host keeps the original operator message separate, with current steering and up to three prior operator messages from this conversation to resolve references and preserve restrictions. Planning, execution and validation see that wording independently of Main; an assignment cannot grant authority. Use a checklist for updates, decide to clarify the owning execution and recovery evidence to inspect it. Do not start a replacement. Without coordinate, free-form Main work uses existing permissions.
 - New operator chat only, with one complete command: 'Prüfe config.json auf DEBUG', 'check config.json for DEBUG', 'Analysiere src/state.ts' or 'analyze src/state.ts'. The anchored grammar accepts only relative file names with an extension and no hidden or parent segments, additional clauses or options. Use trusted workspaces without concurrent filesystem substitution. The worker can use only read with the exact path; symlinks, hard links and other tools are denied. A successful read and independent verdict are required. On a coordinating profile an explicit main routine is also restricted to this read. No general shell, network, mutation, attachment or graph fast path.
 - Planned work requires an allowed dispatcher role and the appropriate worker models. The host checks the graph join (medium) before starting branches. Profiled work does not accept a separate swarm proposal. The fixed path builds one normal PlanStep and retains standard authority, intent, review, recovery and delivery handling. Existing IDs and evidence are never a reason to start a second worker.

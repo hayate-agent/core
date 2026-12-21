@@ -2,7 +2,7 @@ import { trace as routeTrace } from './benchmark/route-trace.js';
 import type { Inbound } from "./types.js";
 import type { AssessmentBackend as ReviewBackend } from "./assessment-backend.js";
 import type { CompletionAuthorization, CompletionPrompt, CompletionDiagnosticSink } from "./validator.js";
-import { ValidatorRegistry, completionFailureDetail } from "./validator.js";
+import { ValidatorRegistry, completionFailureDetail, reassessmentPrompt } from "./validator.js";
 import { renderCompletionPrompt } from "./completion-budget.js";
 import { createHash } from "node:crypto";
 import { acceptanceGap } from "./done-contract.js";
@@ -92,6 +92,8 @@ export async function assessCompletion(backend: ReviewBackend, input: Inbound, r
   // requirement BEFORE freezing the shared prompt, not just in the later
   // classifier-success branch. Optional progress silently charged productive
   // research/test turns as stagnation when the Git cwd was unchanged.
+  const shape = input.completionContext?.retained?.technical?.retryShape;
+  if (shape) promptStrategy = reassessmentPrompt(promptStrategy, { cause: "invalid_shape", shape });
   const accountingRequired = progressNeeded;
   const strategy = accountingRequired ? ((...args: Parameters<CompletionPrompt>) => `${promptStrategy(...args)}\nHOST REPETITION REVIEW: A repetition count signals missing advancement evidence, not proof of futile work or revoked authority. Independently compare concrete retained outcomes, previous attempts and the open acceptance criterion. For continue, include repetitionReview:{evidence:string,reason:string}: cite specific existing evidence and explain why this exact next action is useful and not replay of a failed/unchanged approach. A genuinely useful diagnostic or alternative step may be admitted without claiming a completed milestone. Keep the SAME evidence/reason for the SAME substantive justification; changing wording is not new evidence. If all safe approaches are exhausted and another attempt would change neither evidence nor outcome, return blocked with the specific evidence. An assessment error/unknown is uncertain, not semantic blockage; real stops, dependencies, deadlines and uncertain effects still bind.\nHOST PROGRESS ACCOUNTING: In the independent model response, include progress:{advanced:boolean,fingerprint:string} for every decided verdict. Compare THIS turn's actual evidence with the retained prior results. A newly verified diagnosis, base/candidate comparison, test correction, research conclusion or delivered outcome can advance the authorized work even when the default Git cwd is unchanged and publication is still pending. Merely running checks, writing a report, rewording a next step, repeated unchanged results, timestamps and durations do not. Use advanced=false if no distinct advancement is evidenced. For the same substantive outcome keep the SAME fingerprint: 1-200 ASCII letters/digits/spaces or ._:/-, starting with a letter/digit. This accounting is independent of permission: preserve the original scope, real stops, dependency holds and acceptance gap; never manufacture progress to avoid a hold.`) : promptStrategy;
   let prompt: string | undefined;

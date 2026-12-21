@@ -9,6 +9,7 @@ import { Dispatcher } from '../src/dispatcher.js';
 import { FakeRuntime, MemoryChannel, msg } from './fakes.js';
 import {
   CoordinationGuard,
+  validateRouting,
   requireLocalEvidence,
   decisionBinding,
   plannedRoute,
@@ -29,6 +30,26 @@ const roles = {
   enabled: true,
   roles: { validator: { model: 'p/check' }, simple: { model: 'p/cheap' }, high: { model: 'p/strong' } },
 };
+test('fallback is explicit, independent, and immutable across planned recovery', () => {
+  const config = structuredClone(policy);
+  const p = config.profiles[0];
+  const models = { enabled: true, roles: { ...roles.roles, dispatcher:{model:'p/cheap'} } };
+  const legacy = plannedRoute(config,models,p.main)!;
+  p.validatorFallback = {model:'p/second',thinking:'medium'};
+  assert.throws(() => validateRouting(config), /independent/);
+  p.validators!.push('p/second');
+  validateRouting(config);
+  const bound = plannedRoute(config,models,p.main)!;
+  assert.equal(bound.validatorFallback?.model,'p/second');
+  assert.equal(legacy.validatorFallback,undefined);
+  assert.ok(allowsPlan(legacy,bound));
+  assert.ok(!allowsPlan(bound,legacy));
+  p.validatorFallback.thinking = 'low';
+  assert.ok(!allowsPlan(bound,plannedRoute(config,models,p.main)));
+  p.workers.push('p/second');
+  assert.throws(() => validateRouting(config), /independent/);
+});
+
 const routine = 'Prüfe config.json auf DEBUG';
 const hard = 'Analysiere src/state.ts';
 test('route by configured capability, not difficulty inferred from file length or price', () => {

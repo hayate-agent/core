@@ -1482,6 +1482,67 @@ test("technical validator failure retains evidence and schedules a read-only ret
   assert.ok(env.events.some(e => /erneute Prüfung mit Backoff/.test(JSON.stringify(e))));
 });
 
+for (const kind of ['fixed', 'planned', 'unconfigured', 'unavailable', 'self'] as const)
+test('bound fallback after two bad formats preserves one report: ' + kind, async t => {
+  const planned = kind === 'planned';
+  const original = 'check config.json for DEBUG';
+  let checks = 0;
+  const f = await setup(t, {
+    plan: steps([original, 'simple']),
+    toolEvents: () => [{name:'read', detail:'config.json', result:'DEBUG=true'}],
+    worker: () => 'DEBUG=true\nSTEP-STATUS: complete',
+    verdict: () => ++checks === 1 ? 'bad JSON' : checks === 2 ? '{"state":"invalid"}' : '{"state":"completed"}',
+  }, { backgroundJobs: true, unavailable: kind === 'unavailable' ? ['p/other'] : [] });
+  f.bridge.fixedAllowed = f.bridge.planAllowed = () => true;
+  const taskId = 'turn:' + 'b'.repeat(64);
+  const taskRef = await f.store.enrollTask('parent', taskId, original, taskId, 'operator', 1, true);
+  const base = { version:1 as const, main:'p/main', validator:'p/review',
+    ...(kind !== 'unconfigured' && { validatorFallback: { model:kind === 'self' ? 'p/cheap' : 'p/other', thinking:'medium' as const } }) };
+  const submit = () => f.store.submit('parent', planned ? 'ordinary' : fixedRequestId(taskId), original, 'sequential', 1,
+    {taskId,taskRef,original,depth:0},undefined,undefined,
+    planned ? undefined : {...base,root:f.home,file:'config.json',role:'simple',worker:{model:'p/cheap',thinking:'off'}},
+    planned ? {...base,planner:'p/disp',workers:['p/disp','p/cheap']} : undefined);
+  if (kind === 'self') { await assert.rejects(submit(), /fallback/); return; }
+  const task = await submit();
+  await f.dispatcher.start(); await f.dispatcher.waitForExecution(task.id); await f.dispatcher.flushEvents();
+  const first = state(f.store.list()[0].checkpoint).assessment!;
+  assert.equal(first.failure?.shape,'json_syntax');
+  const second = state((await f.retry(task.id)).checkpoint).assessment!;
+  assert.equal(second.failure?.shape,'state');
+  assert.equal(first.receipt?.report,second.receipt?.report);
+  assert.equal(second.receipt?.invalid,2);
+  const result = await f.retry(task.id);
+  assert.doesNotMatch(f.calls.review[0], /Previous response format feedback/);
+  assert.match(f.calls.review[1], /could not be decoded as JSON/);
+  if (kind !== 'unavailable') {
+    assert.match(f.calls.review[2], /Set state to exactly one lowercase value/);
+    assert.ok(f.calls.review.every(p => p.includes("DEBUG=true")));
+  }
+  if (kind === 'unavailable') {
+    assert.notEqual(result.status,'completed');
+    assert.deepEqual(f.calls.reviewModels,['p/review','p/review']);
+  } else {
+    assert.equal(result.status,'completed');
+    assert.deepEqual(f.calls.reviewModels,['p/review','p/review',kind === 'unconfigured' ? 'p/review' : 'p/other']);
+  }
+  assert.equal(f.calls.worker.length,1);
+  assert.equal(f.calls.plan.length,planned ? 1 : 0);
+});
+
+for (const model of ['provider-a/validator-1','provider-b/validator-2'])
+test('format errors never implicitly switch the configured validator: ' + model, async t => {
+  let checks = 0;
+  const f = await setup(t, { verdict: () => ++checks === 1 ? 'bad JSON' : checks === 2 ? '[]' : '{"state":"completed"}' },
+    { roles:{enabled:true,roles:{...roles.roles,validator:{model,thinking:'low'}}} });
+  const task = await f.run("read the file");
+  await f.retry(task.id);
+  assert.equal((await f.retry(task.id)).status, 'completed');
+  assert.deepEqual(f.calls.reviewModels,[model,model,model]);
+  assert.match(f.calls.review[1],/could not be decoded as JSON/);
+  assert.match(f.calls.review[2],/Return an object/);
+  assert.equal(f.calls.worker.length,1);
+});
+
 test("missing independent reviewer blocks after worker proposal, without successor", async t => {
   const env = await setup(t, { plan: steps(["first", "simple"], ["second", "simple"]) }, { unavailable: ["p/review"] });
   const task = await env.run("two steps");
@@ -2005,14 +2066,16 @@ test("no-progress pacing survives restart; due continuation executes once and ma
   assert.equal(second.calls.worker.length, 0); assert.equal(second.calls.review.length, 1);
 });
 
-test('two format errors switch to a configured independent reviewer inside the same budget',async t=>{
+test('two format errors keep the configured judge, contract and budget without implicit reviewer promotion',async t=>{
   let calls=0;
   const env=await setup(t,{verdict:()=>++calls<3?'invalid':'{"state":"completed"}'},{roles:{enabled:true,roles:{...roles.roles,validator:{model:'p/primary'}}}});
   let task=await env.run('create exactly once');
   task=await env.retry(task.id); task=await env.retry(task.id);
   assert.equal(task.status,'completed'); assert.equal(env.calls.worker.length,1);
-  assert.deepEqual(env.calls.reviewModels,['p/primary','p/primary','p/review']);
+  assert.deepEqual(env.calls.reviewModels,['p/primary','p/primary','p/primary']);
   const saved=state(task.checkpoint);
+  assert.equal(saved.outcomes[0]?.assessmentReceipt?.alternate,undefined);
+  assert.equal(saved.outcomes[0]?.assessmentReceipt?.invalid,2);
   assert.equal(saved.outcomes[0]?.assessmentReceipt?.attempts,3);
   assert.equal(saved.outcomes[0]?.assessmentReceipt?.result,'completed');
   for(const prompt of env.calls.review) { assert.ok(prompt.includes(saved.contracts!['0'].version)); assert.match(prompt,/content/); }
@@ -3357,12 +3420,12 @@ test("dispatch step identity: first attempt, validator correction rounds and par
   assert.equal(dispatchStepOf("dispatch:x:t:swarm:m2:run"), undefined);
 });
 
-test("dispatch plan view: a finished worker turn settles its own step; archived steps are counted", async () => {
+test("dispatch plan view: sequential worker settlement is not validation; archived steps are counted", async () => {
   const { settleStep } = await import("../src/dispatcher-runtime.js");
   const { dispatchPlanView } = await import("../src/dispatcher-sequential.js");
   const plan = { title: "T", mode: "sequential" as const, steps: [{ id: 4, index: 2, role: "simple" as const, title: "A", state: "running" as const },
     { id: 5, index: 3, role: "high" as const, title: "B", state: "pending" as const }] };
-  assert.deepEqual(settleStep(plan, { id: 4, role: "simple" }, "completed").steps.map(s => s.state), ["done", "pending"]);
+  assert.equal(settleStep(plan, { id: 4, role: "simple" }, "completed"), plan, "worker may have reported progress, not success");
   assert.deepEqual(settleStep(plan, { id: 4, role: "simple" }, "failed").steps.map(s => s.state), ["gap", "pending"]);
   assert.equal(settleStep(plan, { id: 4, role: "simple", parallel: true }, "completed"), plan, "a member never settles a sequential step");
   const par = { ...plan, mode: "parallel" as const, steps: [{ ...plan.steps[0], id: 0 }, { ...plan.steps[1], id: 1, state: "running" as const }] };

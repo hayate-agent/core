@@ -121,6 +121,7 @@ export interface Inbound {
         assessment?: string; attempts?: number; nextAt?: number;
         repetitions?: number;
         runtimeProvenance?: import("./dispatcher-sequential.js").WorkerRuntimeProvenance;
+        retryShape?: import("./validator.js").CompletionFailureDetail["shape"];
         retryDiagnostic?: import("./completion-check.js").CompletionDiagnostic; termination?: string };
       /** Persisted conversation messages (bounded); untrusted evidence, survives reload. */
       recentMessages?: Array<{ role: "user" | "assistant"; text: string; truncated?: true; totalChars?: number }>;
@@ -187,6 +188,8 @@ export type TurnEvent =
   /** One assistant message finished; usage is for that message only. */
   | {
       type: "usage";
+      /** Provider ended this generation at its output limit, with no visible report. */
+      outputLimitWithoutText?: true;
       model?: string;
       thinking?: string;
       input: number;
@@ -280,6 +283,8 @@ export interface RuntimeSession {
   prompt(text: string, options?: PromptOptions): Promise<string>;
   /** Inject into the running turn after the next tool call. */
   steer(text: string, images?: PromptImage[], identity?: object): Promise<void>;
+  /** Request a tool-free evidence report at the next inference boundary of this turn only. */
+  requestStepReport?(): boolean;
   /** Native input disposition: a handler consumed it, or it was placed in the follow-up queue. */
   followUp(text: string, images?: PromptImage[], identity?: object): Promise<"handled" | "queued">;
   /**

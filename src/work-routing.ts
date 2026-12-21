@@ -5,7 +5,7 @@ import type { Inbound } from './types.js';
 import { lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { validateModelRoles, type Complexity, type ModelPair, type ModelRoles } from './model-roles.js';
+import { validateModelRoles, validateWorkerPin, type WorkerPin, type Complexity, type ModelPair, type ModelRoles } from './model-roles.js';
 
 // Startup policy for the one-file pilot. Role costs/capabilities are operator choices,
 // never inferred from provider names or from a worker's self-assessment.
@@ -18,6 +18,7 @@ export interface RoutingPolicy {
     workers: string[];
     coordinate?: boolean;
     validators?: string[];
+    validatorFallback?: WorkerPin;
     typeSafe?: { endpoint: string; model: string };
   }>;
 }
@@ -25,6 +26,7 @@ export interface FixedRead {
   version: 1;
   main: string;
   validator: string;
+  validatorFallback?: WorkerPin;
   decisions?: string;
   file: string;
   root: string;
@@ -53,7 +55,7 @@ export function validateRouting(policy: RoutingPolicy): void {
     if (
       !p ||
       Object.keys(p).some(
-        (k) => !['main', 'routine', 'analysis', 'workers', 'coordinate', 'validators', 'typeSafe'].includes(k),
+        (k) => !['main', 'routine', 'analysis', 'workers', 'coordinate', 'validators', 'validatorFallback', 'typeSafe'].includes(k),
       ) ||
       !modelRef(p.main) ||
       seen.has(p.main) ||
@@ -67,6 +69,12 @@ export function validateRouting(policy: RoutingPolicy): void {
       !p.workers.every(modelRef)
     )
       throw Error('Invalid dispatcher routing profile');
+    if (p.validatorFallback !== undefined) {
+      validateWorkerPin(p.validatorFallback);
+      const { model } = p.validatorFallback;
+      if (!p.validators?.includes(model) || p.workers.includes(model) || p.main === model)
+        throw Error('Fallback must be an approved independent validator');
+    }
     if (p.typeSafe !== undefined) {
       const spec = p.typeSafe;
       if (
@@ -125,7 +133,13 @@ export function decideWork(
 export function routeJudge(policy: RoutingPolicy, roles: ModelRoles | undefined, main: string): string | undefined {
   const profile = policy.profiles.find((p) => p.main === main);
   const model = roles?.enabled && roles.roles?.validator?.model;
-  return profile && model && (profile.validators ?? [main]).includes(model) ? model : undefined;
+  return profile && model && model !== profile.validatorFallback?.model && (profile.validators ?? [main]).includes(model) ? model : undefined;
+}
+
+// A later policy change cannot grant a new model access to an old report.
+// Removing/changing a previously bound judge must fail closed on recovery.
+export function allowsFallback(bound: WorkerPin | undefined, current: WorkerPin | undefined) {
+  return !bound || (!!bound.model && bound.model === current?.model && bound.thinking === current.thinking);
 }
 
 // No automatic switch from a local judge to a service (or vice versa) after admission.
@@ -156,6 +170,7 @@ export interface PlannedRoute {
   version: 1;
   main: string;
   validator: string;
+  validatorFallback?: WorkerPin;
   decisions?: string;
   planner: string;
   workers: string[];
@@ -178,7 +193,8 @@ export function plannedRoute(
     const model = roles?.roles?.[role]?.model;
     if (model && profile.workers.includes(model)) roleModels[role] = model;
   }
-  return { version: 1, main, validator, planner, workers: [...profile.workers], roleModels };
+  return { version: 1, main, validator, planner, workers: [...profile.workers], roleModels,
+    ...(profile.validatorFallback && { validatorFallback: { ...profile.validatorFallback } }) };
 }
 export function allowsPlan(binding: PlannedRoute, current: PlannedRoute | undefined, model?: string) {
   return (
@@ -186,6 +202,7 @@ export function allowsPlan(binding: PlannedRoute, current: PlannedRoute | undefi
     (current.decisions ?? 'legacy') === (binding.decisions ?? 'legacy') &&
     current.main === binding.main &&
     current.validator === binding.validator &&
+    allowsFallback(binding.validatorFallback, current.validatorFallback) &&
     current.planner === binding.planner &&
     (!model || (current.workers.includes(model) && binding.workers.includes(model))) &&
     (!binding.roleModels ||
@@ -294,6 +311,11 @@ export function validateFixedRead(read: FixedRead, input: string) {
     !path.isAbsolute(read.root)
   )
     throw Error('Invalid fixed read binding');
+  if (read.validatorFallback !== undefined) {
+    validateWorkerPin(read.validatorFallback);
+    if ([read.worker.model, read.main, read.validator].includes(read.validatorFallback.model))
+      throw Error('Invalid fixed read validator fallback');
+  }
   validateModelRoles({ enabled: true, roles: { [read.role]: read.worker } });
 }
 export function fixedStep(text: string, read: FixedRead) {
@@ -352,7 +374,9 @@ export async function routeWork(
     original = input.text;
   const validator = routeJudge(policy, deps.roles(), main);
   if (!validator) throw Error('Routing: no approved validator configured');
+  const fallback = policy.profiles.find(p => p.main === main)?.validatorFallback;
   const read: FixedRead = {
+    ...(fallback && { validatorFallback: { ...fallback } }),
     version: 1,
     root,
     main,
@@ -375,6 +399,7 @@ export async function routeWork(
       input.text !== original ||
       root !== deps.cwd() ||
       routeJudge(policy, deps.roles(), main) !== validator ||
+      !allowsFallback(read.validatorFallback, policy.profiles.find(p => p.main === main)?.validatorFallback) ||
       (input.turn?.model ?? s.session?.status().model) !== main ||
       !sameRoute(read, decideWork(policy, deps.roles(), main, original)) ||
       !readScope(root, read.file, 'read', { path: read.file })

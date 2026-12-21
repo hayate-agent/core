@@ -11,10 +11,11 @@ messages, context edits); there are no windows, no excerpts and no source limits
 - **Core** (`src/session-history.ts`, `LocalSessionHistory.catalog()`): resolves
   identity, scope and ACL and returns an unwindowed catalog of readable files
   (sessions, archives, artifacts) plus inline provider sessions. Core contains no
-  SQLite.
+  SQLite. Local directory membership is reused only while its filesystem identity and change stamps match (up to 60 seconds). Operator metadata is always read again, with bounded parallelism.
 - **Plugin** (`session-query-plugin.ts` + `session-query-worker.py`, hash-pinned in
   `plugins.lock.json`): maintains a persistent, incremental SQLite/FTS5 index at
-  `<home>/session-index/compact-v3.sqlite` (WAL). Old v2 databases are left intact for rollback.
+  `<home>/session-index/compact-v4.sqlite` (WAL). Earlier generations are left intact for rollback until separately verified and retired.
+  Session references are numeric internally. Identical long texts share a search entry within a conversation; scoped search still resolves the matching session.
   Source-backed long text and arguments use validated byte ranges; contentless FTS5 retains terms and positions.
   Previews materialize only the requested page. Status reports daily growth, days remaining and index warnings at 70/85/95%.
   `HAYATE_HISTORY_INDEX_MIB` caps the main SQLite file (default 1024, minimum 16); WAL, source and legacy generations need additional space.

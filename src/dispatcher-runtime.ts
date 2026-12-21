@@ -16,14 +16,16 @@ import type { ExecutionStore } from "./execution.js";
 import { sequentialStrategy, dispatchPlanView } from "./dispatcher-sequential.js";
 import type { DispatchPlanView, ActivitySnapshot } from "./activity.js";
 
-/** Dispatcher sub-task of a worker turn, from the host-assigned turn id only: `…:step:<id>:<role>` (also `:c<n>` validator
- * correction rounds) or a parallel member `…:swarm:m<n>:run`. The plan adds the step's own task text and position. */
-/** Display copy of `plan` with the step of a finished worker turn marked done (completed) or gap (failed/cancelled). */
+const TURN_EVIDENCE_LIMIT = 12;
+
+/** Sequential success is a worker report, not a validated step. Only the
+ * committed outcomes in dispatchPlanView may display it as done. */
 export function settleStep(plan: DispatchPlanView, step: NonNullable<ActivitySnapshot["dispatchStep"]>, phase: string): DispatchPlanView {
   const parallel = plan.mode === "parallel";
-  if (parallel !== (step.parallel === true)) return plan;
+  if (parallel !== (step.parallel === true) || !parallel && phase === "completed") return plan;
   return { ...plan, steps: plan.steps.map(item => item.id === step.id ? { ...item, state: phase === "completed" ? "done" as const : "gap" as const } : item) };
 }
+/** Derive step identity only from the host-assigned turn id. */
 export function dispatchStepOf(id: string | undefined, plan?: DispatchPlanView): ActivitySnapshot["dispatchStep"] {
   const step = /^dispatch:.{1,400}:step:(\d{1,6}):(simple|medium|high)(?::c\d{1,4})?$/.exec(id ?? "");
   if (step) {
@@ -50,7 +52,7 @@ export class DispatcherRuntime {
   private activityRoutes = new Map<string, { id: string; to: Address; input: Inbound; parent: string; outputTags?: string[] }>();
   private pending = new Map<string, { resolve(value: string): void; reject(error: Error): void; progress(event?: TurnEvent): void }>();
   /** Host-observed selection/tool count of the current worker turn, keyed by task:token. */
-  private turns = new Map<string, { observed?: ModelPair; tools: number; evidence: Array<{ name: string; error: boolean; call?: string; result?: string; callId?: string }> }>();
+  private turns = new Map<string, { observed?: ModelPair; outputLimitWithoutText?: true; tools: number; evidence: Array<{ name: string; error: boolean; call?: string; result?: string; callId?: string }> }>();
   /** Host-only bindings, never writable through worker tool arguments. */
   fixedAllowed?: (task: Readonly<Execution>) => boolean;
   planAllowed?: (task: Readonly<Execution>, model?: string) => boolean;
@@ -354,7 +356,7 @@ export class DispatcherRuntime {
     resetTurn: key => { this.turns.set(key, { tools: 0, evidence: [] }); },
   }), prepareWorker: task => this.prepareWorker(task) }; }
   /** One worker turn in the exact task-bound session. Cancellation waits for the pump. */
-  async runTurn(context: DispatchContext, key: string, id: string, text: string, rule: ModelPair, options?: { reportOnly?: boolean }): Promise<string> {
+  async runTurn(context: DispatchContext, key: string, id: string, text: string, rule: ModelPair, options?: { reportOnly?: boolean; assessStep?: boolean }): Promise<string> {
     const sessionKey = `dispatch:${key}`;
     if (options?.reportOnly) this.reportOnly.add(sessionKey);
     let resolve!: (value: string) => void;
@@ -380,19 +382,30 @@ export class DispatcherRuntime {
     // Activity and a delivered result are different signals. Ask for a
     // checkpoint inside this exact turn; never cancel or spawn another owner
     // merely because an investigation has taken many tool calls.
-    let observations = 0, steering = 0;
+    // Match the retained tool evidence window. This triggers a judgment,
+    // never a verdict, cancellation, replacement or permission to replay.
+    const started = Date.now();
+    let observations = 0, steering = 0, reported = false;
     const checkpoint = (name: string, failed: boolean) => {
-      if (options?.reportOnly || context.signal.aborted || steering >= 2) return;
+      if (options?.reportOnly || context.signal.aborted || reported || steering >= 2) return;
       if (!failed && ["write", "edit", "apply_patch"].includes(name)) observations = 0;
       else observations++;
-      if (observations < 32 || activeTools.length) return;
+      if (activeTools.length) return;
+      const due = options?.assessStep && (observations >= TURN_EVIDENCE_LIMIT || observations >= 3 && Date.now() - started >= 300_000);
+      if (!due && observations < 32) return;
       const live = this.harness.sessions?.get(sessionKey);
       if (!live?.session || live.current?.id !== id) return;
       const row = this.taskForSession(sessionKey);
-      if (!row?.plannedRoute || row.fixedRead || row.status !== "running" || row.parentStopped ||
+      if (!row || row.fixedRead || row.status !== "running" || row.parentStopped ||
           row.dependency?.expiresAt !== undefined && row.dependency.expiresAt <= Date.now() ||
           row.ownershipHold || row.decisions?.some(d => d.state === "pending") ||
           this.harness.routedHandoffPending?.(row.parent, row.dependency?.taskId ?? "")) return;
+      if (due && live.session.requestStepReport?.()) {
+        reported = true;
+        diagnose("Worker evidence checkpoint requested: same turn, tool-free report for independent step validation.");
+        return;
+      }
+      if (!row.plannedRoute || observations < 32) return;
       observations = 0;
       steering++;
       diagnose("Long worker tool sequence: requested an in-turn outcome checkpoint; original execution retains ownership.");
@@ -509,11 +522,13 @@ export class DispatcherRuntime {
       if (input?.sessionKey !== `dispatch:${to.target}`) return;
       this.pending.get(to.target)?.progress(event);
       const turn = this.turns.get(to.target);
+      // A later assistant message in this turn supersedes the earlier finish reason.
+      if (turn && event.type === "usage") turn.outputLimitWithoutText = event.outputLimitWithoutText;
       if (turn && event.type === "tool" && event.phase === "start") {
         turn.tools++;
         // Host-observed tool facts for the independent validator (bounded, untrusted data).
         turn.evidence.push({ name: event.name.slice(0, 80), error: false, ...(event.detail ? { call: event.detail.slice(0, 400) } : {}), ...(event.callId ? { callId: event.callId } : {}) });
-        if (turn.evidence.length > 12) turn.evidence.shift();
+        if (turn.evidence.length > TURN_EVIDENCE_LIMIT) turn.evidence.shift();
       }
       if (turn && event.type === "tool" && event.phase === "end") {
         const entry = [...turn.evidence].reverse().find(item => event.callId ? item.callId === event.callId : item.name === event.name && item.result === undefined);
@@ -553,8 +568,7 @@ export class DispatcherRuntime {
       const owner = this.taskForSession(sessionKey);
       const plan = owner?.id === route.parent ? this.planView(owner) : undefined;
       const step = dispatchStepOf(input.id, plan);
-      // The checkpoint lags the worker's own end: the step this terminal event belongs to is shown settled right away,
-      // so the last event of a dispatch never leaves its plan "running".
+      // A settled worker may still require an independent review and correction.
       const shown = plan && step && terminal ? settleStep(plan, step, event.snapshot.phase) : plan;
       const routed = { ...event, snapshot: { ...event.snapshot, outputTags: structuredClone(route.outputTags), parent: route.parent,
         ...(step ? { dispatchStep: step } : {}), ...(shown ? { dispatchPlan: structuredClone(shown) } : {}) } };
