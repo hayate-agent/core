@@ -241,6 +241,8 @@ export interface PluginAPI {
   readonly channelAttachments?: 1;
   readonly channelDeliveryModes?: 1;
   readonly channelInputStatus?: 1;
+  /** Final reply delivery includes its exact originating inbound id when exclusive. */
+  readonly channelFinalReplyIdentity?: 1;
   /** Host enforces MCP identity tool limits at the actual tool boundary. */
   readonly externalMcpToolGuard?: 1;
   /** Trusted in-process capabilities; never infer authority from model input. */
@@ -359,7 +361,7 @@ export class PluginHost {
         let registering = true;
         try {
           await module.activate(Object.freeze({
-            version: 1 as const, channelAttachments: 1 as const, channelDeliveryModes: 1 as const, channelInputStatus: 1 as const, ...context,
+            version: 1 as const, channelAttachments: 1 as const, channelDeliveryModes: 1 as const, channelInputStatus: 1 as const, channelFinalReplyIdentity: 1 as const, ...context,
             services: this.services,
             registerService: (name: string, version: number, implementation: object) => {
               if (!registering || !/^[a-z][a-z0-9_-]*$/.test(name) || !Number.isSafeInteger(version) || version < 1 ||

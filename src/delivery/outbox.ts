@@ -20,6 +20,8 @@ export interface OutboxEntry {
   notice?: true;
   /** Persisted provenance of the normal turn answer for retry/restart. */
   finalReply?: true;
+  /** Persisted attribution survives retry and restart with the final reply. */
+  finalReplyInputId?: string;
   inputStatus?: SendMeta["inputStatus"];
 }
 
@@ -89,7 +91,7 @@ export class OutboxDelivery {
       if (this.blocked.has(entry)) return false;
       try {
         entry.id ??= randomUUID();
-        await this.deps.deliver(entry.to, labelOutput(entry.text, entry.to.channel === "dispatch" ? undefined : entry.outputTags), { deliveryId: entry.id, ...(entry.statusKey ? { statusKey: entry.statusKey } : {}), ...(entry.progressId ? { progressId: entry.progressId } : {}), ...(entry.outcome ? { outcome: entry.outcome } : {}), ...(entry.maintenance ? { maintenance: entry.maintenance } : {}), ...(entry.presentation ? { presentation: entry.presentation } : {}), ...(entry.notice ? { notice: true as const } : {}), ...(entry.finalReply === true ? { finalReply: true as const } : {}), ...(entry.inputStatus ? { inputStatus: entry.inputStatus } : {}) });
+        await this.deps.deliver(entry.to, labelOutput(entry.text, entry.to.channel === "dispatch" ? undefined : entry.outputTags), { deliveryId: entry.id, ...(entry.statusKey ? { statusKey: entry.statusKey } : {}), ...(entry.progressId ? { progressId: entry.progressId } : {}), ...(entry.outcome ? { outcome: entry.outcome } : {}), ...(entry.maintenance ? { maintenance: entry.maintenance } : {}), ...(entry.presentation ? { presentation: entry.presentation } : {}), ...(entry.notice ? { notice: true as const } : {}), ...(entry.finalReply === true ? { finalReply: true as const, ...(entry.finalReplyInputId ? { finalReplyInputId: entry.finalReplyInputId } : {}) } : {}), ...(entry.inputStatus ? { inputStatus: entry.inputStatus } : {}) });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         const wait = retryAfterMs(err);
