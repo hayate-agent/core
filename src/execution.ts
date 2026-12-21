@@ -9,7 +9,7 @@ import { writeFileDurable, writeFileDurableExclusive, syncDirStrict } from "./du
 import { HostJournal, journalRows } from "./host-journal.js";
 import type { PersistedState } from "./state.js";
 import { ConnectorLedgerStorage, type LedgerStorage, type LedgerStorageOptions, ledgerStorageFactory } from "./ledger-storage.js";
-import { dispatchView, type DispatchView } from './dispatch-view.js';
+import { dispatchView, isChatPlanDispatch, type DispatchView } from './dispatch-view.js';
 import { fixedRequestId, validateFixedRead, type FixedRead } from './work-routing.js';
 import { ExecutionDependencyStorage, freezeExecutionDependency } from "./execution-dependency-storage.js";
 import { TaskBookStorage } from "./task-book-storage.js";
@@ -1613,6 +1613,24 @@ export class ExecutionStore {
   findExecution(predicate: (execution: Readonly<Execution>) => boolean, parent?: string): Execution | undefined {
     const found = this.data.executions.find(item => (parent === undefined || item.parent === parent) && predicate(item));
     return found && structuredClone(found);
+  }
+  /** Reconcile a saved checklist with one exact existing assignment, never
+   * infer ownership of a new request or use this as an admission decision. */
+  chatPlanDispatch(parent: string, titles: readonly string[], taskId?: string) {
+    if (titles.length < 2 || titles.some(title => /[\r\n]/.test(title))) return;
+    const input = titles.join("\n");
+    let found: Execution | undefined;
+    for (const row of this.data.executions) {
+      if (row.parent !== parent || row.input !== input || (taskId && row.dependency?.taskId !== taskId) ||
+          row.status === "cancelled" || row.status === "completed" || !isChatPlanDispatch(row) ||
+          row.parentStopped || row.ownershipHold || !this.executionTaskAllowed(row) ||
+          (row.dependency?.expiresAt !== undefined && row.dependency.expiresAt <= this.now())) continue;
+      if (found) return; // identical plans in separate live turns: no guess
+      found = row;
+    }
+    if (!found) return;
+    const status = this.dispatchViews(parent, [found.id])[found.id];
+    return { id: found.id, status: found.status, submittedTodos: titles.length, dispatchStatus: status };
   }
   dispatchViews(parent: string, ids: readonly string[], admission: (row: Execution)=>AdmissionReason|undefined = row=>this.admission(row)): Record<string, DispatchView> {
     const wanted = new Set(ids.slice(0,64)), result: Record<string,DispatchView> = Object.create(null);

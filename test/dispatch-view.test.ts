@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -62,6 +63,26 @@ test('A → B → join, independent C survives a stalled review and inbox restar
     await assert.rejects(store.claim(b.id));
   }
 });
+test('plan projection requires matching original input and turn, never exposes raw checkpoint data', () => {
+  const hash = (value:string) => createHash('sha256').update(value).digest('hex');
+  const taskId = 'turn:' + hash(JSON.stringify(['room','source']));
+  const row = { id:'root', parent:'room', status:'running', token:'claim', strategy:'sequential',
+    requestId:'plan:' + hash('source'), plannedRoute:{}, checkpoint:'{broken',
+    dependency:{taskId, anchor:{inputIds:['source']}} } as Execution;
+  const show = () => dispatchView(row,[row],()=>true,0)?.planAssignment;
+  assert.deepEqual(show(),{scope:'submitted-plan'});
+  row.checkpoint = JSON.stringify({v:1,plan:[{task:'private'}],outcomes:[],assessment:{index:0,reply:'private'}});
+  assert.deepEqual(show(),{scope:'submitted-plan',windowSteps:1,settledSlots:0});
+  row.parent = 'other';
+  assert.equal(show(),undefined);
+  row.parent = 'room';
+  row.dependency!.anchor!.inputIds = ['other'];
+  assert.equal(show(),undefined);
+  row.dependency!.anchor!.inputIds = ['source'];
+  row.requestId = 'plan:' + hash('other');
+  assert.equal(show(),undefined);
+});
+
 test('a delivered result alone cannot certify missing steps or a swarm with gaps', () => {
   const row = { status: 'completed', strategy: 'sequential', result: 'claimed success' } as Execution;
   const show = () => dispatchView(row, [row], () => true, 0);

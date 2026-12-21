@@ -91,9 +91,13 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
           await harness.proposeChatPlan(ctx.sessionKey, args.plan);
           ctx.signal?.throwIfAborted();
           if (harness.sessions.get(ctx.sessionKey)?.current !== input) throw Error('Operator turn changed');
-          const assignment = harness.opts.coordinating?.(input) ? args.plan.map(item => item.title).join("\n") : input.text;
+          const coordinating = harness.opts.coordinating?.(input);
+          const assignment = coordinating ? args.plan.map(item => item.title).join("\n") : input.text;
           const receipt = await routePlan(ctx.sessionKey, requestId, assignment, ctx.signal);
-          return JSON.stringify({ dispatch: receipt.id, status: receipt.status, note: 'Host owns execution. Do not duplicate. Results return to Main.' });
+          return JSON.stringify({ dispatch: receipt.id, status: receipt.status,
+            ...(coordinating ? { submittedTodoIds: args.plan.map(item => item.id) } : {}),
+            note: 'Host owns execution. Do not duplicate. Results return to Main.' +
+              (coordinating ? ' ALL listed todos were submitted together, not just the first. Open means unverified, not unassigned. Never submit the later items again.' : '') });
         }
         // Jobs mode: a plain chat turn has no stored order. Its plan is the chat's own working checklist
         // (saved immediately, carries no authority), so planning works in every normal conversation.
@@ -103,7 +107,8 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
             const open = plan.filter(t => t.status !== "done" && t.status !== "omitted").length;
             return `Chat plan saved: ${plan.length} todos, ${open} unfinished. Update statuses with propose-plan as you work (done/omitted need an outcome).`;
           }
-          if (args.action === "show") return JSON.stringify({ chatPlan: harness.chatPlan(ctx.sessionKey) ?? [] });
+          if (args.action === "show") return JSON.stringify({ chatPlan: harness.chatPlan(ctx.sessionKey) ?? [],
+            planDispatch: harness.chatPlanDispatch(ctx.sessionKey) });
         }
         const session = harness.sessions.get(ctx.sessionKey);
         const input = session?.current;

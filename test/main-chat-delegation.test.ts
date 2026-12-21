@@ -142,6 +142,55 @@ test('a short follow-up keeps the assignment from the preceding conversation wit
   assert.deepEqual(f.executed, [assignment]);
 });
 
+test("coordinator sees all assigned todos across follow-up and a single bundled worker correction", { timeout: 15000 }, async t => {
+  const gate = Promise.withResolvers<void>();
+  const titles = ["Inspect configuration", "Apply restricted change", "Verify access"];
+  const plan = titles.map((title,i) => ({id:["inspect","apply","verify"][i], title, status:"open"}));
+  let lifecycle: any, receipt: any, shown: any;
+  const f = await fixture(t, async (_, key) => {
+    const call = (args: object) => lifecycle.execute(args, {sessionKey:key});
+    if (!receipt) receipt = JSON.parse(await call({action:"propose-plan", execution:"dispatch", plan}));
+    else shown = JSON.parse(await call({action:"show"}));
+    return "Worker assigned";
+  }, async () => ({state:"waiting"}), true, gate.promise);
+  f.d.plannedRoute = () => ({version:1, main:"p/main", validator:"p/check", planner:"p/work", workers:["p/work"]});
+  Object.assign(f.h.channels.get("mem")!, {inputStatus:async () => {}});
+  await taskLifecyclePlugin(f.h, async () => false, undefined, undefined,
+    (key, requestId, task) => f.d.submitCurrent(key, requestId, task))
+    .activate({registerCommand(){},registerTool(tool:any){if (tool.name === "plugin_tasks") lifecycle=tool;}} as any);
+  const key = msg("").sessionKey;
+  try {
+    await f.h.accept({...msg("Inspect, apply, verify"), id:"request", operatorSurface:true});
+    await f.h.drained();
+    assert.deepEqual(receipt.submittedTodoIds, ["inspect","apply","verify"]);
+    const row = f.store.list(key)[0]!;
+    assert.equal(row.status,"running");
+    await f.store.checkpoint(row.id,row.token!,JSON.stringify({v:1,plan:[{task:"private implementation detail"}],
+      outcomes:[], correction:{index:0,rounds:2,note:"private correction"}}));
+    const status = JSON.parse(await f.tool().execute({action:"status",id:row.id},{sessionKey:key}));
+    const scope = {scope:"submitted-plan", windowSteps:1,settledSlots:0,correctionRound:2};
+    assert.deepEqual(status.tasks[0].dispatchStatus.planAssignment,scope);
+    await f.h.accept({...msg("What about the last two?"), id:"followup",operatorSurface:true});
+    await f.h.drained();
+    assert.deepEqual(shown.planDispatch.dispatchStatus.planAssignment,scope);
+    assert.deepEqual(shown.chatPlan.map((t:any)=>t.status), ["open","open","open"]);
+    const instructions = f.runtime.sessions.get(key)!.options.at(-1)!.instructions!;
+    assert.ok(instructions.includes(receipt.dispatch));
+    assert.match(instructions,/All its titles were assigned together/);
+    assert.doesNotMatch(instructions,/private correction|private implementation detail/);
+    assert.equal(f.store.chatPlanDispatch(key,titles,"turn:other"),undefined);
+    assert.equal(f.store.chatPlanDispatch("another-chat",titles),undefined);
+    assert.equal(f.store.chatPlanDispatch(key,titles.slice(1)),undefined);
+    assert.equal(f.store.chatPlanDispatch(key,[...titles,"New scope"]),undefined);
+    const guard = new CoordinationGuard();
+    assert.throws(()=>guard.guard(msg("retry"),"plugin_dispatch",{action:"submit"},true,row),/already has an owner/);
+    assert.equal(f.store.list(key).length,1);
+  } finally { gate.resolve(); }
+  await f.d.waitForExecution(receipt.dispatch);
+  assert.deepEqual(f.executed,[titles.join("\n")]);
+  assert.equal(f.store.chatPlanDispatch(key,titles),undefined);
+});
+
 test('multiple steering messages cannot evict the original restrictions before delegation', async t => {
   const prior = 'Verify changes. ' + 'x'.repeat(8000) + ' Do not publish.';
   const f = await fixture(t, async (text, key) => {
