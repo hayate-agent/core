@@ -136,6 +136,34 @@ test("successful pages and different failures interrupt error streaks even in lo
   assert.equal(stops, 0);
 });
 
+test("a busy profiled worker receives bounded in-turn checkpoints, never a replacement", async () => {
+  const key = "task:token", sessionKey = "dispatch:" + key, to = {channel:"dispatch",target:key};
+  const messages: string[] = [], diagnostics: string[] = [];
+  const live = {current:{id:"input"},session:{steer:async (text:string) => {messages.push(text);}}};
+  const harness = {accept:async () => {}, sessions:new Map([[sessionKey,live]])} as unknown as Harness;
+  const row = {id:"task",token:"token",status:"running",parent:"parent",plannedRoute:{}};
+  const bridge = new DispatcherRuntime(harness, {list:()=>[row]} as unknown as ExecutionStore);
+  bridge.planAllowed = () => true;
+  const run = bridge.runTurn({signal:new AbortController().signal,workerDiagnostic:async (s:string)=>{diagnostics.push(s);}} as never,
+    key,"input","work",{model:"p/test"});
+  const calls = (count:number,name:string) => {
+    for(let i=0;i<count;i++) for(const phase of ["start","end"] as const)
+      bridge.channel.turnEvent!(to,{type:"tool",phase,name,callId:String(i)},{sessionKey} as never);
+  };
+  calls(30,"read"); calls(1,"edit"); calls(31,"bash");
+  assert.equal(messages.length,0);
+  calls(1,"read");
+  assert.equal(messages.length,1);
+  live.current.id="different"; calls(50,"read");
+  assert.equal(messages.length,1);
+  live.current.id="input"; calls(100,"bash");
+  await bridge.channel.send(to,"retained");
+  assert.equal(await run,"retained");
+  assert.equal(messages.length,2);
+  assert.match(messages[1]!,/STEP-STATUS/);
+  assert.equal(diagnostics.length,2);
+});
+
 test("completed worker disarms the stall timer", async () => {
   let stops = 0;
   let bridge!: DispatcherRuntime;

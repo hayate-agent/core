@@ -17,6 +17,16 @@ function denial(fn: () => void, code: string) {
   });
 }
 
+test("a parent decision fences the old tool call without reporting a permanent ownership loss", () => {
+  const task = { id:"x",token:"t",status:"running",plannedRoute:{},decisions:[{state:"pending"}] };
+  const worker = new DispatcherRuntime({} as never, {list:()=>[task],executionTaskAllowed:()=>true} as never);
+  worker.planAllowed = () => true;
+  denial(() => worker.guardTool("dispatch:x:t", "bash"), "parent_decision_pending");
+  denial(() => worker.guardTool("dispatch:x:stale", "bash"), "ownership_lost");
+  task.decisions[0]!.state = "applied";
+  assert.doesNotThrow(() => worker.guardTool("dispatch:x:t", "bash"));
+});
+
 test("guard throw sites classify orchestration and revoked authority", () => {
   const task = { id: "id", token: "token", status: "running", parentStopped: false };
   const worker = new DispatcherRuntime({} as never, { list: () => [task], executionTaskAllowed: () => true } as never);
@@ -81,7 +91,7 @@ try {
  const s=wrapped.session;
  const toolCall={type:'toolCall',name:'plugin_probe',id:'probe',arguments:{}};
  const call=()=>runToolCall(toolCall,{tools:[{...tool,execute:async()=>{executions++;return {content:[{type:'text',text:'executed'}]};}}],context:{messages:[]},assistantMessage:{role:'assistant',content:[toolCall]},beforeToolCall:s.agent.beforeToolCall});
- for(const code of ['routing_denied','routing_owned','routing_mandate_mismatch','fixed_read','review_required','worker_orchestration_denied','authority_revoked','result_not_ready','dispatcher_unavailable','deadline_expired','execution_cancelled','ownership_lost','parent_mandate_missing']) {
+ for(const code of ['routing_denied','routing_owned','routing_mandate_mismatch','fixed_read','review_required','worker_orchestration_denied','authority_revoked','result_not_ready','dispatcher_unavailable','deadline_expired','execution_cancelled','parent_decision_pending','ownership_lost','parent_mandate_missing']) {
   failure=new ToolGuardError(code,'SECRET arbitrary internal detail');
   const result=await call();
   assert.equal(result.isError,true);

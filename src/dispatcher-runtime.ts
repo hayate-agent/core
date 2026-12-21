@@ -182,7 +182,7 @@ export class DispatcherRuntime {
       }
       if (task.plannedRoute && task.dependency && this.harness.routedHandoffPending?.(task.parent, task.dependency.taskId) ||
           (task.graph || task.plannedRoute) && task.decisions?.some(d => d.state === 'pending'))
-        throw new ToolGuardError('ownership_lost', 'New parent decision pending: stop tool use and reconcile this step at the next decision boundary');
+        throw new ToolGuardError('parent_decision_pending', 'New parent decision pending: stop tool use and reconcile this step at the next decision boundary');
     }
     const member = /:swarm:(m\d{1,2})$/.exec(key)?.[1];
     if (member && this.isWorker(key)) {
@@ -377,6 +377,31 @@ export class DispatcherRuntime {
     let lastFailure: string | undefined, repeats = 0, loopTool: string | undefined;
     // Scoped to this turn, not the validator's bounded evidence history. Match IDs
     // when available; fall back to name for starts or ends without an ID.
+    // Activity and a delivered result are different signals. Ask for a
+    // checkpoint inside this exact turn; never cancel or spawn another owner
+    // merely because an investigation has taken many tool calls.
+    let observations = 0, steering = 0;
+    const checkpoint = (name: string, failed: boolean) => {
+      if (options?.reportOnly || context.signal.aborted || steering >= 2) return;
+      if (!failed && ["write", "edit", "apply_patch"].includes(name)) observations = 0;
+      else observations++;
+      if (observations < 32 || activeTools.length) return;
+      const live = this.harness.sessions?.get(sessionKey);
+      if (!live?.session || live.current?.id !== id) return;
+      const row = this.taskForSession(sessionKey);
+      if (!row?.plannedRoute || row.fixedRead || row.status !== "running" || row.parentStopped ||
+          row.dependency?.expiresAt !== undefined && row.dependency.expiresAt <= Date.now() ||
+          row.ownershipHold || row.decisions?.some(d => d.state === "pending") ||
+          this.harness.routedHandoffPending?.(row.parent, row.dependency?.taskId ?? "")) return;
+      observations = 0;
+      steering++;
+      diagnose("Long worker tool sequence: requested an in-turn outcome checkpoint; original execution retains ownership.");
+      const message = steering === 1
+        ? "Review the current step against facts already established. Avoid broad re-reads. If implementation is required and authorized, move to the smallest verified change now. For investigation, close the specific missing fact. If blocked, identify the exact dependency."
+        : "Return a bounded STEP-STATUS report now with the outcome, existing evidence and exact remaining gap for independent assessment. Do not start another exploration cycle.";
+      void live.session.steer("Host checkpoint, no new authority. Preserve all restrictions and do not replay effects. " + message)
+        .catch(() => diagnose("In-turn checkpoint delivery failed; no replacement worker started."));
+    };
     const activeTools: Array<{ name: string; callId?: string }> = [];
     const progress = (event?: TurnEvent) => {
       if (event?.type === "tool") {
@@ -386,6 +411,7 @@ export class DispatcherRuntime {
           if (index < 0) index = activeTools.findIndex(tool => tool.name === event.name && (!event.callId || !tool.callId));
           if (index >= 0) activeTools.splice(index, 1);
           if (!event.parentToolCallId && !stopping) {
+            if (index >= 0) checkpoint(event.name, !!event.error);
             const error = event.error && !activeTools.length && (event.fingerprint ?? event.evidence ?? event.detail);
             const failure = error ? event.name + "\n" + error : undefined;
             repeats = !failure ? 0 : failure === lastFailure ? repeats + 1 : 1;
