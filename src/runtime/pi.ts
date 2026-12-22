@@ -14,7 +14,7 @@ import { executionMetadata } from "../builtin-plugins/execution-metadata.js";
  * PI runtime adapter. The only module that imports the PI SDK.
  */
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/compat";
-import { getCurrentSystemPrompt, normalizeContext } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, getCurrentSystemPrompt, normalizeContext } from "@earendil-works/pi-ai";
 import { modelInputEstimate, modelInputLimit } from "../model-input-budget.js";
 import { currentRunContext, retireRunContexts, runContextPressure } from "../run-context.js";
 import { reasoningEffortNoneModels as reasoningEffortNoneModelsFromEnv } from "../product-paths.js";
@@ -1706,7 +1706,8 @@ export class PiRuntime implements AgentRuntime {
         // A tool-end event may precede other calls in the same SDK batch.
         // Fence only the NEXT foreground inference, never the active batch,
         // compaction, or a later independently authorized correction turn.
-        if (slot.stepReport && !background && sessionKey.startsWith("dispatch:")) {
+        const toolFreeReport = !!slot.stepReport && !background && sessionKey.startsWith("dispatch:");
+        if (toolFreeReport) {
           slot.stepReport = "active";
           // Tool declarations are transcript deltas, not a top-level tools
           // property. Project the resolved prompt without changing session history.
@@ -1723,6 +1724,22 @@ export class PiRuntime implements AgentRuntime {
         const result = response.result();
         if (receipt) void result.then(message => receipt(message.stopReason === 'error' || message.stopReason === 'aborted' ? undefined : message.usage), () => receipt());
         void result.then(release, release);
+        if (toolFreeReport) {
+          // Some compatible servers still emit tool calls with an empty tool
+          // catalog. Don't hand those blocks to the SDK's execution loop: each
+          // would become a spurious tool failure and trigger another inference.
+          // Keep actual usage. Discard mixed prose too (it may claim an effect
+          // that never ran). Reuse the single empty-report recovery above.
+          const message = await result;
+          if (message.stopReason !== "error" && message.stopReason !== "aborted" &&
+              (message.stopReason === "toolUse" || message.content.some(c => c.type === "toolCall"))) {
+            const report = createAssistantMessageEventStream();
+            const reason = message.stopReason === "length" ? "length" : "stop";
+            report.push({ type: "done", reason, message: { ...message, content: [], stopReason: reason } });
+            report.end();
+            return report;
+          }
+        }
         return response;
       } catch (error) {
         if (queued && !release) queueEvent("cancelled");

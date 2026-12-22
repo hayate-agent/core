@@ -68,6 +68,22 @@ test("command catalog tracks current registry and skills, preserving precedence 
   } finally { await harness.stop(); }
 });
 
+test("/nightly only reads reports for authenticated operator input without model execution", async () => {
+  const { ctx, harness, send, ch } = setup({ admins: ["owner"] });
+  const calls: string[] = [];
+  ctx.nightlyProposals = async args => { calls.push(args); return "proposal fixture"; };
+  try {
+    await send("/nightly self", "owner"); // not authenticated via channel ingress
+    await harness.accept(msg("/nightly self", "member"));
+    await harness.drained();
+    assert.deepEqual(calls, []);
+    await harness.accept(msg("/nightly shared 2", "owner"));
+    await harness.drained();
+    assert.deepEqual(calls, ["shared 2"]);
+    assert.match(JSON.stringify(ch.sent.at(-1)), /proposal fixture/);
+  } finally { await harness.stop(1000); }
+});
+
 test("/update routes bare, check and install to distinct lifecycle actions", async () => {
   const { ctx, harness, send } = setup();
   const actions: string[] = [];

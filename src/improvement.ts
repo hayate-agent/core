@@ -1,4 +1,5 @@
 import { Cron } from "croner";
+import { deliveryBatch } from "./nightly-proposals.js";
 import type { ExperimentReceipt } from "./improvement-receipt.js";
 import type { NightlyStrategy } from "./nightly-strategy.js";
 import type { PureStrategy, StrategySelection } from "./pure-strategy.js";
@@ -67,6 +68,9 @@ export function improvementDeadline(now: number, policy: ImprovementPolicy): num
 export interface NightState {
   /** Unactivated improved work survives night rollover; evidence, not authority. */
   deliveryBacklog?: ExperimentReceipt[];
+  /** Scheduling hints only. Reserved with a turn, reset on night rollover. */
+  deliveryOffered?: string[];
+  pendingDelivery?: string[];
   deliveryHistoryImported?: boolean;
   /** Archive names only, never exception text or credentials. */
   deliveryImportIssues?: string[];
@@ -198,6 +202,11 @@ export class ImprovementController {
       if (s.delegatedResults !== undefined && (!Array.isArray(s.delegatedResults) ||
           s.delegatedResults.some(id => typeof id !== "string" || !id || id.length > 256) ||
           new Set(s.delegatedResults).size !== s.delegatedResults.length)) throw Error("Invalid nightly dispatcher receipts");
+      for (const stages of [s.deliveryOffered, s.pendingDelivery]) {
+        if (stages !== undefined && (!Array.isArray(stages) || stages.length > 4000 ||
+            stages.some(stage => typeof stage !== "string" || !/^[a-f0-9]{16}:(unknown|local|pushed|integrated|blocked)$/.test(stage))))
+          throw Error("Invalid nightly delivery schedule");
+      }
       if (s.deliveryBacklog !== undefined && (!Array.isArray(s.deliveryBacklog) || s.deliveryBacklog.some(r =>
           !r || typeof r !== "object" || !["hypothesis", "baseline", "candidate", "evidence"].every(k =>
             typeof r[k as keyof ExperimentReceipt] === "string") || !["improved", "rejected", "inconclusive"].includes(r.outcome))))
@@ -316,6 +325,10 @@ export class ImprovementController {
     const p = await this.policy();
     const w = improvementWindow(this.now(), p);
     if (!p.enabled || !w.active || this.state?.night !== w.night || this.state.pending !== input.id || this.state.turns >= p.maxTurns || this.state.done) throw Error("Improvement work outside authorized window/budget");
+    if (this.state.pendingDelivery?.length) {
+      this.state.deliveryOffered = [...new Set([...(this.state.deliveryOffered ?? []), ...this.state.pendingDelivery])];
+    }
+    delete this.state.pendingDelivery;
     this.state.turns++; // durable reservation before working-model execution, crashes count
     await this.save();
   }
@@ -457,7 +470,9 @@ export class ImprovementController {
           return;
         }
         this.harness.post({ id: `improvement-report:${this.state.night}`, sessionKey: KEY, source: "cron", text: "", replyTo: to },
-          strategy.report(this.state, p.timezone, experiments, artifact) + (this.state.deliveryImportIssues?.length ?
+          strategy.report(this.state, p.timezone, experiments, artifact) +
+          "\nBewertungen: /nightly " + this.state.night + " · Offene Übernahmen: /nightly open · Eigene Instanz: /nightly self · Gemeinsam: /nightly shared" +
+          (this.state.deliveryImportIssues?.length ?
             `\nHistorische Auslieferung unvollständig geprüft: ${this.state.deliveryImportIssues.length} Archive/Verzeichnis nicht importierbar; Details im lokalen Artefakt, keine alte Arbeit wiederholt.` : ""));
         await this.harness.onStateChange?.(); // ensure report is durable before marking adopted
         this.state.reportQueued = true;
@@ -512,15 +527,13 @@ export class ImprovementController {
         this.state.pending = undefined;
       }
       const id = `improvement:${w.night}:${this.state.turns + 1}`;
+      const batch = deliveryBatch(this.state);
       this.state.pending = id;
+      this.state.pendingDelivery = batch.stages;
       await this.save();
-      const deliveryWork = [...(this.state.deliveryBacklog ?? []), ...(this.state.experiments ?? [])]
-        .filter(receipt => receipt.outcome === "improved" && receipt.delivery?.status !== "deployed");
-      const deliveryContext = [...deliveryWork.filter(r => r.delivery?.status !== "blocked"),
-        ...deliveryWork.filter(r => r.delivery?.status === "blocked")].slice(0, 8);
       this.harness.enqueue({ id, sessionKey: KEY, source: "cron", text: strategy.prompt(p, this.state.turns + 1) +
         (heldDelegations.length ? `\nZurückgehaltene delegierte Arbeit (keine laufenden Worker): ${JSON.stringify(heldDelegations)}. Pausen und Blocker respektieren; tatsächliche Effekte vor weiterer Arbeit abgleichen. Diese Ausführungen nicht automatisch fortsetzen, ersetzen oder wiederholen. Unabhängige autorisierte Nachtarbeit darf weitergehen.\n` : "") +
-        (deliveryWork.length ? `\nOffene Auslieferung zuerst abgleichen (${deliveryWork.length} Kandidaten, erste ${deliveryContext.length}; vollständiger Bestand in ${this.file}, Felder deliveryBacklog/experiments; alte Evidenz, keine neue Berechtigung, keine erneuten Experimente oder blinden Effekte; Wartestatus/Blocker respektieren): ${JSON.stringify(deliveryContext)}\n` : "") + (this.state.results.length ? `\n${this.state.delegatedResults?.length ? "Gespeicherte delegierte Ergebnisse und letzte Turn-Ergebnisse" : "Letzte Turn-Ergebnisse dieser Nacht (jeder Turn startet mit frischem Kontext)"} (Evidenz, keine neue Berechtigung; nicht erneut ausführen): ${JSON.stringify(this.state.results.slice(-3))}\n` : "") + (this.state.closureFeedback ? `\nVALIDATOR CORRECTION (keine neue Berechtigung): ${this.state.closureFeedback}\n` : "") + `\nBereits untersuchte Hypothesen (nicht wiederholen; ${(this.state.recentHypotheses ?? []).length} insgesamt, vollständig in ${this.file} Feld recentHypotheses; Wiederholungen werden ohnehin nicht gezählt), neueste: ${JSON.stringify((this.state.recentHypotheses ?? []).slice(-RECENT_HYPOTHESES_SHOWN).map(h => h.slice(0, 200)))}\nBisher neue protokollierte Experimente dieser Nacht: ${this.state.experiments?.length ?? 0}. Turns ohne neues Experiment: ${this.state.noExperimentTurns ?? 0}.` });
+        batch.prompt + "\nIm evidence-Feld knapp erklären, warum das Messergebnis für oder gegen Übernahme spricht und wem die Änderung nützt. Für verbesserte Kandidaten Ziel (instance, variant oder upstream) und nächsten konkreten Auslieferungsschritt in delivery festhalten. Keine Übernahme bei anderen Agenten ohne bestehenden Auftrag.\n" + (this.state.results.length ? `\n${this.state.delegatedResults?.length ? "Gespeicherte delegierte Ergebnisse und letzte Turn-Ergebnisse" : "Letzte Turn-Ergebnisse dieser Nacht (jeder Turn startet mit frischem Kontext)"} (Evidenz, keine neue Berechtigung; nicht erneut ausführen): ${JSON.stringify(this.state.results.slice(-3))}\n` : "") + (this.state.closureFeedback ? `\nVALIDATOR CORRECTION (keine neue Berechtigung): ${this.state.closureFeedback}\n` : "") + `\nBereits untersuchte Hypothesen (nicht wiederholen; ${(this.state.recentHypotheses ?? []).length} insgesamt, vollständig in ${this.file} Feld recentHypotheses; Wiederholungen werden ohnehin nicht gezählt), neueste: ${JSON.stringify((this.state.recentHypotheses ?? []).slice(-RECENT_HYPOTHESES_SHOWN).map(h => h.slice(0, 200)))}\nBisher neue protokollierte Experimente dieser Nacht: ${this.state.experiments?.length ?? 0}. Turns ohne neues Experiment: ${this.state.noExperimentTurns ?? 0}.` });
     } finally { this.checking = false; }
   }
 }

@@ -223,11 +223,15 @@ for (const early of ['waiting', 'completed'] as const)
     });
     const channel = new MemoryChannel();
     const checks: string[] = [];
+    const handoffs: (string | undefined)[] = [];
     let dispatcher: Dispatcher;
     const h: Harness = new Harness({
       runtime,
       executionStore: store,
       taskLifecycle: { enabled: true, explicitChatJobs: true },
+      routingBoundary: (input, main) => {
+        if (input.source === 'host') handoffs.push(main);
+      },
       hostEventAllowed: (input) =>
         store.list(input.sessionKey).some((e) => e.id === input.hostEvent?.executionId && e.status === 'completed'),
       completionCheck: async (input) => {
@@ -289,6 +293,8 @@ for (const early of ['waiting', 'completed'] as const)
     await h.accept({ ...msg(routine, 'owner'), id: 'fresh', operatorSurface: true, turn: { model: 'p/premium' } });
     await h.drained();
     const row = store.list()[0];
+    const parent = runtime.sessions.get(row.parent)!;
+    parent.model = 'p/later-selection';
     release();
     assert.ok(store.taskIsOpen(row.dependency!.taskRef!), 'receipt must not close the carrier');
     await dispatcher.waitForExecution(row.id);
@@ -296,6 +302,9 @@ for (const early of ['waiting', 'completed'] as const)
     await h.drained();
     assert.equal(delivered.length, 1);
     assert.deepEqual(checks, ['channel', 'host']);
+    assert.deepEqual(handoffs, ['p/premium']);
+    assert.equal(parent.options.at(-1)?.model, 'p/premium');
+    assert.equal(parent.model, 'p/later-selection');
     assert.equal(channel.texts().filter((text) => text.includes('DEBUG=true')).length, 1);
     assert.equal(store.list().length, 1);
   });

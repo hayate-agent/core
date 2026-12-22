@@ -52,7 +52,7 @@ export class DispatcherRuntime {
   private activityRoutes = new Map<string, { id: string; to: Address; input: Inbound; parent: string; outputTags?: string[] }>();
   private pending = new Map<string, { resolve(value: string): void; reject(error: Error): void; progress(event?: TurnEvent): void }>();
   /** Host-observed selection/tool count of the current worker turn, keyed by task:token. */
-  private turns = new Map<string, { observed?: ModelPair; outputLimitWithoutText?: true; tools: number; evidence: Array<{ name: string; error: boolean; call?: string; result?: string; callId?: string }> }>();
+  private turns = new Map<string, { reportRequested?: true; observed?: ModelPair; outputLimitWithoutText?: true; tools: number; evidence: Array<{ name: string; error: boolean; call?: string; result?: string; callId?: string }> }>();
   /** Host-only bindings, never writable through worker tool arguments. */
   fixedAllowed?: (task: Readonly<Execution>) => boolean;
   planAllowed?: (task: Readonly<Execution>, model?: string) => boolean;
@@ -382,17 +382,17 @@ export class DispatcherRuntime {
     // Activity and a delivered result are different signals. Ask for a
     // checkpoint inside this exact turn; never cancel or spawn another owner
     // merely because an investigation has taken many tool calls.
-    // Match the retained tool evidence window. This triggers a judgment,
-    // never a verdict, cancellation, replacement or permission to replay.
-    const started = Date.now();
-    let observations = 0, steering = 0, reported = false;
+    // The validator's evidence ring is a storage bound, not a work budget.
+    // Use the ordinary long-turn checkpoint for both kinds of workers.
+    let started = Date.now(), observations = 0, steering = 0, reported = false;
     const checkpoint = (name: string, failed: boolean) => {
       if (options?.reportOnly || context.signal.aborted || reported || steering >= 2) return;
-      if (!failed && ["write", "edit", "apply_patch"].includes(name)) observations = 0;
-      else observations++;
+      if (!failed && ["write", "edit", "apply_patch"].includes(name)) {
+        observations = 0;
+        started = Date.now();
+      } else observations++;
       if (activeTools.length) return;
-      const due = options?.assessStep && (observations >= TURN_EVIDENCE_LIMIT || observations >= 3 && Date.now() - started >= 300_000);
-      if (!due && observations < 32) return;
+      if (observations < 32 && !(options?.assessStep && observations >= 3 && Date.now() - started >= 300_000)) return;
       const live = this.harness.sessions?.get(sessionKey);
       if (!live?.session || live.current?.id !== id) return;
       const row = this.taskForSession(sessionKey);
@@ -400,8 +400,10 @@ export class DispatcherRuntime {
           row.dependency?.expiresAt !== undefined && row.dependency.expiresAt <= Date.now() ||
           row.ownershipHold || row.decisions?.some(d => d.state === "pending") ||
           this.harness.routedHandoffPending?.(row.parent, row.dependency?.taskId ?? "")) return;
-      if (due && live.session.requestStepReport?.()) {
+      if (options?.assessStep && live.session.requestStepReport?.()) {
         reported = true;
+        const turn = this.turns.get(key);
+        if (turn) turn.reportRequested = true;
         diagnose("Worker evidence checkpoint requested: same turn, tool-free report for independent step validation.");
         return;
       }

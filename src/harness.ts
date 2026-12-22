@@ -5238,6 +5238,15 @@ export class Harness {
           // Routing is execution provenance, independent of current parent authority.
           // Legacy records fall back to home, never the latest conversation topic.
           const execution = this.hostExecution(input);
+          // Route authenticated dispatcher handoffs with the original Main,
+          // not an unrelated chat selection made while the worker was busy.
+          // Use only a turn override: routingBoundary still checks the live
+          // profile, decision provider and validator before inference, and Pi
+          // restores the operator's current selection after the turn.
+          if (this.opts.routingBoundary && input.hostEvent && !input.hostEvent.nativeSubagent && !input.turn?.model) {
+            const main = (execution?.fixedRead ?? execution?.plannedRoute)?.main;
+            if (main) input.turn = { ...input.turn, model: main };
+          }
           input.replyTo = structuredClone(executionTarget(execution, this.home));
           if (this.opts.taskLifecycle?.enabled && execution?.dependency?.taskRef && !this.opts.executionStore!.taskIsOpen(execution.dependency.taskRef)) {
             // Historical evidence is deliverable, never a new model/worker turn.
