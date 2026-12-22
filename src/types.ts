@@ -283,8 +283,6 @@ export interface RuntimeSession {
   prompt(text: string, options?: PromptOptions): Promise<string>;
   /** Inject into the running turn after the next tool call. */
   steer(text: string, images?: PromptImage[], identity?: object): Promise<void>;
-  /** Request a tool-free evidence report at the next inference boundary of this turn only. */
-  requestStepReport?(): boolean;
   /** Native input disposition: a handler consumed it, or it was placed in the follow-up queue. */
   followUp(text: string, images?: PromptImage[], identity?: object): Promise<"handled" | "queued">;
   /**

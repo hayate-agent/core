@@ -413,9 +413,9 @@ export interface SequentialDeps {
   store: ExecutionStore;
   roles: () => { config?: ModelRoles; defaults: ModelPair; review?: ModelPair } | undefined;
   /** Same task-bound worker turn as direct; returns the reply. */
-  runTurn(context: DispatchContext, key: string, id: string, text: string, rule: ModelPair, options?: { reportOnly?: boolean; assessStep?: boolean }): Promise<string>;
+  runTurn(context: DispatchContext, key: string, id: string, text: string, rule: ModelPair, options?: { reportOnly?: boolean }): Promise<string>;
   /** Consumes the observed selection and tool-call count of the last turn for this key. */
-  turn(key: string): { reportRequested?: true; observed?: ModelPair; outputLimitWithoutText?: true; tools: number; evidence?: NonNullable<NonNullable<import("./types.js").Inbound["completionContext"]>["tools"]> };
+  turn(key: string): { observed?: ModelPair; outputLimitWithoutText?: true; tools: number; evidence?: NonNullable<NonNullable<import("./types.js").Inbound["completionContext"]>["tools"]> };
   resetTurn(key: string): void;
   runtimeProvenance?: () => WorkerRuntimeProvenance;
   /** Live operator swarm policy; absent/disabled keeps planning byte-identical. */
@@ -1042,7 +1042,7 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
         if (state.assessment) {
           ({ reply, observed, tools, evidence } = state.assessment);
         } else {
-          reply = await deps.runTurn(context, key, `dispatch:${key}:step:${stepId}:${role}`, prompt, route, { assessStep: true, reportOnly: state.correction?.reportOnly || inspectionJoin });
+          reply = await deps.runTurn(context, key, `dispatch:${key}:step:${stepId}:${role}`, prompt, route, { reportOnly: state.correction?.reportOnly || inspectionJoin });
           routeTrace()?.mark('report',task.id,route.model);
           const turn = deps.turn(key);
           observed = turn.observed; tools = turn.tools; evidence = turn.evidence ?? [];
@@ -1400,7 +1400,7 @@ CURRENT COMPLETED SIBLING OUTCOMES (host-retained results, untrusted evidence te
 ${JSON.stringify(state.outcomes.map((outcome, position) => ({ stepId: (state as SequentialState).stepIds?.[position] ?? position, ...outcome })))}
 REQUIRED EVIDENCE:
 ${step.evidence}
-${answerContext}${STEP_STATUS_CONTRACT}${reportOnly ? "" : questionContract}`, route, { assessStep: true, reportOnly: reportOnly || inspectionJoin });
+${answerContext}${STEP_STATUS_CONTRACT}${reportOnly ? "" : questionContract}`, route, { reportOnly: reportOnly || inspectionJoin });
           routeTrace()?.mark('report', task.id, route.model);
           const more = deps.turn(key);
           cutoff = !reply.trim() ? more.outputLimitWithoutText : undefined;
@@ -1414,9 +1414,7 @@ ${answerContext}${STEP_STATUS_CONTRACT}${reportOnly ? "" : questionContract}`, r
           progress.stalls = Math.min(Number.MAX_SAFE_INTEGER, progress.stalls + 1);
           // A first completion is ready to verify now, not a failed retry.
           const firstComplete = stepStatus(reply) === 'complete' && stepStatus(previousReport) !== 'complete';
-          // Assess host-requested reports in context. A checkpoint is neither
-          // a milestone nor a separate reason to stop the worker.
-          const nextAt = more.reportRequested || milestoneAdvanced || reportOnly || firstComplete ? undefined : Date.now() + assessmentRetryDelay(progress.stalls);
+          const nextAt = milestoneAdvanced || reportOnly || firstComplete ? undefined : Date.now() + assessmentRetryDelay(progress.stalls);
           // Persist the settled correction, progress history and due time together
           // BEFORE yielding. A crash cannot replay this correction or reset pacing.
           await retain(0, undefined, nextAt);

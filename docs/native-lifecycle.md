@@ -276,9 +276,7 @@ A correction transitioning to complete is assessed immediately. A disputed first
 completion following progress at the stagnation threshold receives one durable
 read-only reconciliation, not worker replay or progress credit. Technical failures
 still back off; repeated unverified corrections and unchanged gaps remain bounded.
-For a profiled worker two in-turn checkpoint requests can interrupt prolonged
-exploration (32 top-level tool completions without a successful edit/write per
-request). These are not stall verdicts, cancellations or new execution grants.
+A long sequence of successful tools does not trigger steering or a forced report.
 
 A pending parent decision fences tools until reconciled, without claiming the
 operator stopped the task. An automatic coordinator can offer the recovery plugin

@@ -24,6 +24,9 @@ test('coordinators advertise a single host-bound route, never an optional subage
   assert.doesNotMatch(guidance, /current operator request/);
   assert.equal(data(guidance).delegationPolicy, 'coordinate-only');
   assert.equal(data(guidance).subagent.sessionAllowed, false);
+  assert.match(guidance, /Leave skill lookup to the worker/);
+  assert.doesNotMatch(guidance, /use plugin_message send/);
+  assert.equal(data(guidance).review.exposed, false);
   assert.equal(data(capabilityContext({ ...facts, coordinator: true, dispatcherReady: false })).preferredDelegationRoute, 'unavailable');
 });
 test("Core adds no unconditional review or approval rule when no review engine supplies one", () => {

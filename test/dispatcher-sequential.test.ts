@@ -1219,6 +1219,18 @@ test("classifier cross-check role uses only explicit validator/review/reviewer, 
   assert.equal(await crossCheckRole(env.runtime, { config, review, defaults }), undefined, "no availability fallback");
 });
 
+test("a reporting preference does not instruct planner, worker or validator to persist a rule", async t => {
+  const request = "Check the deployed version read-only. No time estimates.";
+  const env = await setup(t, { plan: steps([request, "simple"]) });
+  const task = await env.run(request);
+  assert.equal(task.status, "completed");
+  for (const prompt of [planPrompt(request, "", 0, "dispatcher"), env.calls.worker[0]!.prompt, env.calls.review[0]!]) {
+    assert.match(prompt, /No time estimates/);
+    assert.match(prompt, /Rule changes belong to Main/);
+    assert.doesNotMatch(prompt, /plugin_operator_rules|record an enduring operator correction/);
+  }
+});
+
 test("planner-derived invariants are corrected in the same worker without repeating publication", async t => {
   let effects = 0;
   const env = await setup(t, {
