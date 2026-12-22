@@ -1082,7 +1082,7 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
             const size = Math.floor(assessment.reply.length / 2);
             assessment.reply = assessment.reply.slice(0, size - 256) + "\n[worker report truncated for checkpoint budget]\n" + assessment.reply.slice(-256);
           }
-          await context.checkpoint(JSON.stringify(retained), notice, undefined, (state as SequentialState).assessment || cutoff ? undefined : "report");
+          await context.checkpoint(JSON.stringify(retained), notice, undefined, (state as SequentialState).assessment || !reply.trim() ? undefined : "report");
           state = retained;
         };
         // A successful read/test is an observation, not an accepted outcome.

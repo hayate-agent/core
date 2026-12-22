@@ -21,6 +21,51 @@ test("current open order remains visible during a generated continuation without
   await assert.rejects(tool.execute({ action: "propose-plan", id: "order", plan }, { sessionKey: "session" }), /Exact stored task required/);
 });
 
+test("scheduled plan shares exact repeated inputs; the reviewer and staged plan receive identical defaults", async () => {
+  const original = "Überprüfen. ".repeat(2600);
+  const task = { id: "night", generation: 1, revision: 1, operatorStatus: "open", original,
+    sources: [{ id: "schedule", text: original }] };
+  const input = { source: "cron", text: original, taskRef: { id: task.id, generation: 1 } };
+  const session = { current: input };
+  const store = { sessionTaskIds: () => new Set([task.id]), tasks: () => [task], taskIsOpen: () => true, coreTask: () => task };
+  let staged: unknown, reviewed: any;
+  const harness: any = { opts: { executionStore: store }, sessions: new Map([["night", session]]),
+    taskPlanEvidence: () => ({ tools: [{ name: "read", result: "check" }] }),
+    proposeTaskPlan: (_: string, plan: any) => { validatePlan(task as any, plan); staged = plan; } };
+  let tool: any;
+  const authorize = taskLifecycleAuthorizer(() => input, () => false, async prompt => {
+    const payload = prompt.split("\nDATA: ")[1];
+    assert.ok(Buffer.byteLength(payload) <= 48000);
+    reviewed = JSON.parse(payload);
+    return '{"allowed":true}';
+  });
+  await taskLifecyclePlugin(harness, authorize).activate({ registerCommand() {}, registerTool(t: unknown) { tool=t; } } as any);
+  const todo = { id: "check", title: "Check status", status: "running" };
+  const propose = () => tool.execute({ action:"propose-plan", plan:[todo] }, { sessionKey:"night" });
+  await propose();
+  assert.equal(reviewed.input.textRef, "proposal.task.original");
+  assert.equal(reviewed.proposal.task.original, original);
+  assert.deepEqual(reviewed.proposal.task.sources, [{ id:"schedule", textRef:"proposal.task.original" }]);
+  assert.equal(reviewed.proposal.observed.tools[0].result, "check");
+  assert.deepEqual(reviewed.proposal.plan, [{ ...todo, kind:"work", sourceId:"schedule" }]);
+  assert.deepEqual(staged, reviewed.proposal.plan);
+  assert.equal(task.sources[0].text, original);
+  staged = undefined;
+  task.sources.push({id:"later", text:"No writes"});
+  await assert.rejects(propose(), /multiple sources.*sourceId/);
+  assert.equal(staged, undefined);
+  Object.assign(task, { plan:[{ ...todo, kind:"verification", sourceId:"later" }] });
+  input.text = "Follow up";
+  await propose();
+  assert.equal(reviewed.input.text, "Follow up");
+  assert.equal(reviewed.proposal.task.sources[1].text, "No writes");
+  assert.deepEqual(staged, [{ ...todo, kind:"verification", sourceId:"later" }]);
+  staged = undefined;
+  input.text = original + " A distinct instruction";
+  await assert.rejects(propose(), /48000/);
+  assert.equal(staged, undefined);
+});
+
 test("legacy boolean denial is not attributed to the supervisor", async () => {
   const task = { id: "order", generation: 1, revision: 1, operatorStatus: "open" };
   const input = { source: "cron", text: "continue", taskRef: { id: "order", generation: 1 } };

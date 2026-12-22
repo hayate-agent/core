@@ -68,10 +68,10 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
       },
     });
     api.registerTool({ name: "plugin_tasks",
-      description: "Core agent-wide operator orders, independent of sessions and Dispatcher. Use list/show to inspect; close/reopen/clarify for an actual current operator instruction (including clear natural-language completion), never a validator/worker suggestion. In an automatic continuation, close (never reopen/clarify) is allowed only with `evidence` of the verified completed outcome: an independent check must confirm it, the host then closes and notifies the operator, who can veto with /orders reopen <id>. Clarify reuses the existing original order rather than creating another 'Weiter' mandate. For complex work propose-plan when useful. In a normal chat turn (no stored order) propose-plan keeps the chat's own checklist: todos {id,title,status} (kind/sourceId optional), saved at once, shown with show. For a stored order: durable todos (not pushed to the operator's chat; they inspect them via /orders show) with original sourceId, choosing only steps relevant to the request. Done/omitted todos need outcome evidence. Settled (done/omitted) todos are immutable: omit them from later proposals (they are kept automatically) or resend them unchanged; every unfinished todo must be included. Each todo needs a checkable end; never retitle an unfinished todo as a rolling cursor (settle it and add a new one). When an independent check confirms the order is complete, the host closes it itself with one notice. Changes are proposals, checked against operator scope and committed only at successful turn settlement. Simple questions need no plan. Never repeatedly validate closed tasks or reopen them on restart.",
+      description: "Core agent-wide operator orders, independent of sessions and Dispatcher. Use list/show to inspect; close/reopen/clarify for an actual current operator instruction (including clear natural-language completion), never a validator/worker suggestion. In an automatic continuation, close (never reopen/clarify) is allowed only with `evidence` of the verified completed outcome: an independent check must confirm it, the host then closes and notifies the operator, who can veto with /orders reopen <id>. Clarify reuses the existing original order rather than creating another 'Weiter' mandate. For complex work propose-plan when useful. In a normal chat turn (no stored order) propose-plan keeps the chat's own checklist: todos {id,title,status} (kind/sourceId optional), saved at once, shown with show. For a stored order use execution=checklist. Existing ids retain kind and sourceId when omitted. New todos default to kind=work; with multiple sources choose the exact sourceId from show. A checklist never delegates. Done/omitted todos need outcome evidence. Settled (done/omitted) todos are immutable: omit them from later proposals (they are kept automatically) or resend them unchanged; every unfinished todo must be included. Each todo needs a checkable end; never retitle an unfinished todo as a rolling cursor (settle it and add a new one). When an independent check confirms the order is complete, the host closes it itself with one notice. Changes are proposals, checked against operator scope and committed only at successful turn settlement. Simple questions need no plan. Never repeatedly validate closed tasks or reopen them on restart.",
       parameters: { type: "object", properties: {
         action: { type: "string", enum: ["list", "show", "close", "reopen", "clarify", "propose-plan"] },
-        execution: { type: 'string', enum: ['checklist','dispatch'], description: 'For a new actionable multi-part chat request use dispatch with propose-plan: host schedules the exact current request once and plans dependencies. Never for planning only, existing work, follow-ups or status.' },
+        execution: { type: 'string', enum: ['checklist','dispatch'], description: 'Default checklist: save only, including updates and stored orders. dispatch: ONLY a new authenticated plain chat request with at least two new todos, ALL status=open (not running). Submits once; never follow with another submit.' },
         id: { type: "string" }, evidence: { type: "string", maxLength: 8000, description: "close in an automatic continuation: concrete verified outcome evidence; an independent check must confirm completion" }, plan: { type: "array", maxItems: 48, items: { type: "object", properties: {
           id: { type: "string" }, title: { type: "string" }, kind: { type: "string", enum: ["memory-research", "skill-research", "source-research", "internet-research", "work", "verification", "skill-check", "skill-change", "delivery"] },
           status: { type: "string", enum: ["open", "running", "waiting", "done", "omitted"] }, sourceId: { type: "string" }, outcome: { type: "string" },
@@ -149,7 +149,18 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
         // The supervisor judges the complete plan: settled todos omitted by the
         // proposal are carried over unchanged. Structural validation (with the exact
         // todo and rule) runs when the plan is staged.
-        const proposedPlan = args.action === "propose-plan" && Array.isArray(args.plan) ? withSettledTodos(task, args.plan as TaskTodo[]) : args.plan;
+        // Match the optional tool fields without guessing an amendment or
+        // masking an explicitly invalid value. Review and stage the same plan.
+        const proposedPlan = args.action === "propose-plan" && Array.isArray(args.plan)
+          ? withSettledTodos(task, args.plan.map(todo => {
+              const prior = task.plan?.find(p => p.id === todo.id);
+              const sourceId = todo.sourceId === undefined
+                ? prior?.sourceId ?? (task.sources.length === 1 ? task.sources[0].id : undefined)
+                : todo.sourceId;
+              if (sourceId === undefined) throw Error(`Todo ${JSON.stringify(todo.id)}: multiple sources; use plugin_tasks show and specify the matching sourceId`);
+              return { ...todo, sourceId, kind: todo.kind === undefined ? prior?.kind ?? "work" : todo.kind };
+            }) as TaskTodo[])
+          : undefined;
         let contextBytes = 0;
         const conversationOrders = store.tasks().filter(t => own.has(t.id) && t.id !== task.id && !t.scheduled)
           .slice(-8).reverse().map(t => ({ id: t.id, generation: t.generation, revision: t.revision,
@@ -177,8 +188,8 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
           throw Error(`Proposal not supported by current operator authority/outcomes; ${diagnostic}. For a short operator follow-up, inspect the original same-conversation order and use clarify on that order before planning. A plan rejection does not revoke existing operator authority or prevent in-scope diagnosis.`);
         }
         if (args.action === "propose-plan") {
-          if (input.taskRef?.id !== task.id || !Array.isArray(args.plan)) throw Error("Plan must belong to the current open order");
-          harness.proposeTaskPlan(ctx.sessionKey, args.plan as TaskTodo[]);
+          if (input.taskRef?.id !== task.id || !proposedPlan) throw Error("Plan must belong to the current open order");
+          harness.proposeTaskPlan(ctx.sessionKey, proposedPlan);
           return "Planvorschlag vorgemerkt; wird erst mit dem Turn-Ergebnis dauerhaft übernommen (nicht in den Chat gepostet; einsehbar per /orders show).";
         }
         if (!["close", "reopen", "clarify"].includes(String(args.action))) throw Error("Invalid task lifecycle action");

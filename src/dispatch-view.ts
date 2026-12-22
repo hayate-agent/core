@@ -134,7 +134,9 @@ export function dispatchView(
   if (row.diagnosticCode === 'worker-stalled' && row.status === 'blocked')
     return { ...view('blocked'), stalledTool: row.stalledTool, previousReportHistorical: true };
   if (row.diagnosticCode === 'manual-pause') return view('paused');
-  if (row.diagnosticCode === 'assessment-stalled') return view('held');
+  // A scoped decision can wake a retained assessment without erasing its
+  // diagnostic history. Only a still-blocked execution is held by that stall.
+  if (row.status === 'blocked' && row.diagnosticCode === 'assessment-stalled') return view('held');
   if (row.assessmentHold) return view(row.assessmentHold.state, row.workerRetry?.nextAt);
   if (row.workerRetry || row.assessmentRetryAt) return view('retry', row.workerRetry?.nextAt ?? row.assessmentRetryAt);
   if (row.status === 'blocked' || row.status === 'paused') return view(row.status);
