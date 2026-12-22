@@ -36,6 +36,7 @@ export interface CommandContext {
   gatewaySettings?: () => import("./gateway-settings.js").GatewayConfig | undefined;
   modelRoles?: { get(): import("./model-roles.js").ModelRoles | undefined; set(value: import("./model-roles.js").ModelRoles | undefined): Promise<void> };
   scheduler?: Scheduler;
+  nightlyProposals?: (args: string) => Promise<string>;
   updater?: import("./update.js").OverlayUpdater;
   softwareUpdates?: (action: import("./software-updates.js").SoftwareUpdateAction) => Promise<import("./software-updates.js").SoftwareUpdateStatus>;
   /** Maximum wait for an idle moment before an automatic update restart. set(undefined) restores the default. */
@@ -504,6 +505,14 @@ export const COMMANDS: Command[] = [
     },
   },
   { name: "heartbeat", aliases: ["hb"], help: "Recurring prompt when idle: every <interval> <prompt> | status | pause | resume | clear", run: recurringCommand("heartbeat") },
+  {
+    name: "nightly", admin: true, superadmin: true, help: "Nachtvorschläge und Bewertung: /nightly [JJJJ-MM-TT] [latest|open|self|shared|variant|unknown|blocked|all] [Seite] oder show <ID>",
+    async run(args, input, ctx) {
+      if (input.source !== "channel" || !ctx.harness.isAcceptingChannelInput(input) || !isOperatorInput(input, ctx.admins))
+        return "⛔ Authenticated operator channel required.";
+      return ctx.nightlyProposals?.(args) ?? "Nachtberichte nicht verfügbar.";
+    },
+  },
   {
     name: "jobs", admin: true, help: "Background jobs: /jobs [schedule <minutes> <task> | run <task> | show <id> | answer <id> <question-id> <text> | steer <id> <text> | start <id> | pause <id> | resume <id> | stop <id>]",
     async run(args, input, ctx) {

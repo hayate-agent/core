@@ -112,6 +112,7 @@ import { SkillUpdates } from "./skill-updates.js";
 import { skillSearchPlugin } from "./skill-search-plugin.js";
 import { AdaptiveSkills, learningOwner } from "./adaptive-skills.js";
 import { ImprovementController } from "./improvement.js";
+import { nightlyProposals } from "./nightly-proposals.js";
 import nightlyDefault from "./builtin-plugins/nightly-default.js";
 import { nightlyStrategyHolder } from "./nightly-strategy.js";
 import { nightlyStrategyPlugin } from "./builtin-plugins/nightly-strategy-plugin.js";
@@ -1475,6 +1476,7 @@ async function main(argv: string[]): Promise<void> {
   process.on("message", softwareEvent);
   installCommands({
     harness,
+    nightlyProposals: args => nightlyProposals(config.home, args),
     operatorModelSelection: {
       get: () => operatorSelection.get(), set: update => operatorSelection.set(update),
       validateModel: ref => runtime.validateOperatorModel(ref),

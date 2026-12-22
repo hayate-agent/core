@@ -113,9 +113,17 @@ explicit admin/approver configuration and optional WebUI customization tools.
 | Start or resume a conversation | `/new` / `/reset` stop old conversation work before fresh context; `/title`, `/sessions`, `/resume` |
 | Control current work | `/stop`, `/queue`, `/steer`, `/busy` |
 | Schedule work | `/goal`, `/heartbeat`, `/loop`, `/cron` |
+| Inspect nightly improvements (operator) | `/nightly`, `/nightly open`, `/nightly self`, `/nightly variant`, `/nightly shared`, `/nightly show <ID>` |
 | Choose models and reasoning | `/model`, `/reasoning`, `/model-roles`, `/reload-models` |
 | Manage context | `/compact`, `/skills` |
 | Find help | `/help`, `/status` |
+
+Nightly reports use recorded agent assessments, not independent proof of adoption.
+Use `/nightly 2026-12-01` for a historical snapshot, `/nightly shared 2` for the
+next page of upstream proposals or `/nightly unknown` for unassigned targets.
+Delivery follow-up rotates through small batches in the authorized night window;
+an unchanged delivery stage is offered once per night. Viewing a report runs no
+model, grants no permissions and never activates changes on other agents.
 
 Command availability depends on the channel and your permissions. Use
 `/reload-models` after changing provider/model configuration and `/reload-skills`
