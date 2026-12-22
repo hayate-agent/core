@@ -21,6 +21,12 @@ answer a question, cancel, extend expiry or reactivate held legacy work.
 
 For a blocked sequential `assessment-blocked` intent with explicitly retained worker pins, use `op: "inspect-rebind"` with the exact id and parent. Check the returned old and live worker and reconcile real effects. Send `op: "rebind-worker"` with id, parent, fingerprint, stable requestId and bounded evidence. Only a complete paired transcript and a fresh planner reassessment permit changing to the live same-role worker. The original intent key, checkpoint, counters and transcript remain; the previous route is archived. This is not a replay grant or a way to unpause a duplicate. Inspect status and worker results after recording; reuse the request identity after a lost reply.
 
+If the live worker changes again, an original (pre-migration) pin does not
+authorize the new worker. To keep the already migrated worker for that execution,
+explicitly pin its **destination** model and thinking level in that execution's
+`retainedWorkerRoles` before the rollout. This neither migrates the intent again
+nor changes the saved plan. Classifier, planner and validation checks still apply.
+
 One UTF-8 JSON frame terminated by newline is accepted per connection (maximum
 8000 wire bytes). A status request names both exact scope components:
 

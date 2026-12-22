@@ -74,7 +74,7 @@ import { containerRuntime } from "./software-updates.js";
 import { DispatcherRuntime } from "./dispatcher-runtime.js";
 import { dispatcherEventPresentation, workspaceCheckpointDelivery } from "./notification-routing.js";
 import { withRouting } from './dashboard-routing.js';
-import { routingProfile, CoordinationGuard, allowsFallback, allowsPlan, allowsRetainedPlan, decideWork, decisionBinding, plannedRoute, routeJudge, routeWork, sameRoute, readScope, requireLocalEvidence } from './work-routing.js';
+import { routingProfile, CoordinationGuard, allowsFallback, allowsPlan, allowsRetainedPlan, retainedWorkerRoles, decideWork, decisionBinding, plannedRoute, routeJudge, routeWork, sameRoute, readScope, requireLocalEvidence } from './work-routing.js';
 import { dispatcherConfig } from "./dispatcher-config.js";
 import { dispatcherPlugin } from "./builtin-plugins/dispatcher-plugin.js";
 import { workerTasksPlugin } from "./worker-tasks-plugin.js";
@@ -1239,15 +1239,8 @@ async function main(argv: string[]): Promise<void> {
       const pins = config.retainedWorkerRoles?.[task.id];
       const bound = task.plannedRoute;
       if (!pins || !bound?.roleModels) return;
-      const roles: Record<import('./model-roles.js').Complexity,import('./model-roles.js').ModelPair> = {...pins};
-      if (task.rebind) {
-        const role=task.rebind.role;
-        const live=settings.effective().modelRoles?.roles?.[role];
-        if (!live?.model || pins[role].model!==task.rebind.original.model || withRouting(planFor(bound.main),bound.overrides)?.roleModels?.[role]!==live.model) return;
-        roles[role]={...live};
-      }
-      if (!task.checkpoint || !(['simple','medium','high'] as const).every(k => !!roles[k].model && roles[k].model === bound.roleModels?.[k] && bound.workers.includes(roles[k].model!))) return;
-      return {enabled:true,roles};
+      return retainedWorkerRoles(task, pins, settings.effective().modelRoles,
+        () => withRouting(planFor(bound.main), bound.overrides));
     };
     dispatchRuntime.replacementPlan = task => {
       const bound=task.plannedRoute;

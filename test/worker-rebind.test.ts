@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {inspectRebind} from '../src/worker-rebind.js';
+import {allowsRetainedPlan, retainedWorkerRoles} from '../src/work-routing.js';
 import {sequentialStrategy} from '../src/dispatcher-sequential.js';
 import type {Execution} from '../src/execution.js';
 import type {AgentRuntime} from '../src/types.js';
@@ -22,6 +23,30 @@ test('inspection is read only; rebind requires fresh receipts and a tool-free pl
  f.entries[1]!.text+=' ';await assert.rejects(f.run(task,{fingerprint,evidence:'old'}),/Stale/);assert.equal(f.calls(),1);
  f.entries.pop();await assert.rejects(f.run(),/Incomplete/);
 });
+test('a later rollout can explicitly retain but never replace a migrated worker', () => {
+  const pair = { model: 'p/new', thinking: 'medium' } as const;
+  const pins = { simple: pair, medium: pair, high: { ...pair, model: 'p/high' } };
+  const bound = { ...binding, planning: task.plannedRoute!.planning, workers: ['p/new','p/high','p/plan'],
+    roleModels: { simple: 'p/new', medium: 'p/new', high: 'p/high' } };
+  const migrated: Execution = { ...task, plannedRoute: bound, intent: { ...task.intent!, route: pair },
+    rebind: { key: task.intent!.key, role: 'medium', previous: task.plannedRoute!, original: task.intent!.route!,
+      session: task.recoverySession!, requestId: 'approved', evidence: 'checked', advice: 'continue', fingerprint: 'fp', at: 1 } };
+  const next = { ...bound, workers: [...bound.workers, 'p/next'], roleModels: { ...bound.roleModels, medium: 'p/next' } };
+  const live = { enabled: true, roles: { ...pins, medium: { ...pair, model: 'p/next' } } };
+  const old = { ...pins, medium: { ...pair, model: 'p/old' } };
+  assert.deepEqual(retainedWorkerRoles(migrated, old, { enabled: true, roles: pins }, () => bound)?.roles, pins);
+  assert.equal(retainedWorkerRoles(migrated, old, live, () => next), undefined);
+  assert.equal(retainedWorkerRoles(migrated, undefined, live, () => next), undefined);
+  assert.equal(retainedWorkerRoles(migrated, live.roles, live, () => next), undefined);
+  assert.equal(retainedWorkerRoles(migrated, { ...pins, medium: { ...pair, thinking: 'low' } }, live, () => next), undefined);
+  assert.equal(retainedWorkerRoles({ ...migrated, checkpoint: undefined }, pins, live, () => next), undefined);
+  assert.deepEqual(retainedWorkerRoles(migrated, pins, live, () => next)?.roles, pins);
+  assert.ok(allowsRetainedPlan(bound, next, migrated.checkpoint, pair.model));
+  assert.ok(!allowsRetainedPlan(bound, next, migrated.checkpoint, 'p/next'));
+  assert.ok(!allowsRetainedPlan(bound, { ...next, validator: 'p/other' }, migrated.checkpoint));
+  assert.ok(!allowsRetainedPlan(bound, { ...next, planner: 'p/other' }, migrated.checkpoint));
+});
+
 test('wrong step, missing evidence, and active assessment cannot migrate',async()=>{
  const f=fixture();await assert.rejects(f.run({...task,intent:{...task.intent!,key:'wrong'}}));
  await assert.rejects(f.run({...task,checkpoint:undefined}));

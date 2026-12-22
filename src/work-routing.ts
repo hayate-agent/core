@@ -229,6 +229,36 @@ export function plannedRoute(
   return { version: 1, main, validator, planner, ...(simpleJudge && {simpleJudge}), ...(profile.planning && { planning: { ...profile.planning }, classifier:profile.typeSafe?.model, classifierBinding: createHash('sha256').update(JSON.stringify([profile.typeSafe?.endpoint, profile.typeSafe?.model])).digest('hex') }), workers: [...profile.workers], roleModels,
     ...(profile.validatorFallback && { validatorFallback: { ...profile.validatorFallback } }) };
 }
+/** Resolve only the pins for an already-planned execution. A migration records
+ * its old pair, but its destination may itself later leave the live profile.
+ * Keeping that destination then requires an explicit post-migration pin. */
+export function retainedWorkerRoles(
+  task: Pick<import('./execution.js').Execution, 'plannedRoute' | 'checkpoint' | 'rebind' | 'intent'>,
+  pins: Record<Complexity, WorkerPin> | undefined,
+  live: ModelRoles | undefined,
+  current: () => PlannedRoute | undefined,
+): ModelRoles | undefined {
+  const bound = task.plannedRoute;
+  if (!pins || !bound?.roleModels || !task.checkpoint) return;
+  const roles: Record<Complexity, ModelPair> = { ...pins };
+  if (task.rebind) {
+    const { role, original, key } = task.rebind;
+    const pin = pins[role];
+    if (pin.model === original.model) {
+      // Original pin: only the still-current migration destination is allowed.
+      const pair = live?.roles?.[role];
+      if (!pair?.model || current()?.roleModels?.[role] !== pair.model) return;
+      roles[role] = { ...pair };
+    } else if (task.intent?.key === key &&
+        (task.intent.route?.model !== pin.model || task.intent.route.thinking !== pin.thinking)) {
+      return;
+    }
+  }
+  if (!(['simple', 'medium', 'high'] as const).every(k =>
+    !!roles[k].model && roles[k].model === bound.roleModels?.[k] && bound.workers.includes(roles[k].model!))) return;
+  return { enabled: true, roles };
+}
+
 // Only after checking the operator's per-execution role pins. A completed
 // planning phase cannot use the host-simple judge; never relax active judges.
 export function allowsRetainedPlan(binding: PlannedRoute, live: PlannedRoute | undefined, checkpoint?: string, model?: string) {

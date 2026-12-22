@@ -1,5 +1,5 @@
 {
-  "contentDigest": "a4c52a7661bb15fb9e7515edd94b40fd593ee0bc5aa57656acd5f94c9ea69552",
+  "contentDigest": "6f3dc0bc0d66ce231f4e2144adf70c35392dfd5aa7824527feda0db1a0b829b0",
   "files": [
     {
       "mode": "100644",
@@ -179,7 +179,7 @@
     {
       "mode": "100644",
       "path": "docs/execution-owner-control.md",
-      "sha256": "f2db028f1025a9db23c4d1c8b7146b19fd4918dc892dab8a09d2229698a4236e"
+      "sha256": "348a15f4efbccf8970b6913ebad87469b7939e22636cded474ed2ccea5d6cae1"
     },
     {
       "mode": "100644",
@@ -809,7 +809,7 @@
     {
       "mode": "100644",
       "path": "src/cli.ts",
-      "sha256": "fcc7caf795c069ccdcb608e09440d70d0120b0d6dfd587b8f74ad420c466b0c3"
+      "sha256": "7439c10d3dfb53100047fc26dba02804da59c60af96b5f1fba526ff1e77bfe4a"
     },
     {
       "mode": "100644",
@@ -1864,7 +1864,7 @@
     {
       "mode": "100644",
       "path": "src/work-routing.ts",
-      "sha256": "ea4675089465e50ed891b4142e63b1e38129702218a2ece83649520ed91d6c25"
+      "sha256": "dd122207daa8a7fe09222e388def4a4f520ff4c8a1c15377fea7ae0f939b82c8"
     },
     {
       "mode": "100644",
@@ -5474,7 +5474,7 @@
     {
       "mode": "100644",
       "path": "test/worker-rebind.test.ts",
-      "sha256": "ef3da36619c56cd6b8a5873f22050b09e9597bb457863acf061e365817188adb"
+      "sha256": "620b1698a100147dc975b9e534a8158b3454f657fce93483338a32d3d7e19da3"
     },
     {
       "mode": "100644",
@@ -5935,5 +5935,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "ef0c53317b2cdc11f5a75ef7eacfdc12c3c67621",
   "schema": 1,
-  "sourceSHA": "dcedc91618400b6fbaab4dbb11b07d1c73754f5a"
+  "sourceSHA": "c7c5bc67f46bc43b8ec3e8b33e7fea71bb370836"
 }
