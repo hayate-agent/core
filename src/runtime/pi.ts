@@ -1732,7 +1732,7 @@ export class PiRuntime implements AgentRuntime {
         if (local && background && !options.ephemeral && requestOptions?.cacheRetention==='none' &&
             requestOptions.maxTokens!==1 && model.thinkingLevelMap?.off==='none')
           requestOptions={...requestOptions,reasoning:undefined};
-        const glimmer = model.id === 'muse-glimmer-1.5-30b';
+        const glimmer = model.id === 'muse-glimmer-1.5-30b' || model.id === 'muse-glimmer-1.5-30b-coding';
         const invoke = (input: typeof context) => stream(model, input, local && (model.api === "openai-completions" || model.api === "openai-responses")
           ? { ...requestOptions, fetch: modelWorkFetch(requestOptions?.fetch ?? globalThis.fetch, this.workProof,
             sessionKey, background, slot.modelWork) }

@@ -15,7 +15,7 @@ export interface ReviewExecutionReceipt {
 }
 export interface DedicatedReviewExecution {
   dispatcherEnabled(): boolean;
-  httpSelection?(model: string | undefined, thinking: string): Promise<{ requested: import("./model-roles.js").ModelPair; defaults: import("./model-roles.js").ModelPair } | undefined>;
+  httpSelection?(model: string | undefined, thinking: string, sessionKey?: string): Promise<{ requested: import("./model-roles.js").ModelPair; defaults: import("./model-roles.js").ModelPair } | undefined>;
   dispatcherWorker?(request: ReviewExecutionRequest): Promise<ReviewExecutionReceipt>;
   subagent?(request: ReviewExecutionRequest): Promise<ReviewExecutionReceipt>;
   handoverWorktree?(request: ReviewExecutionRequest): Promise<ReviewExecutionReceipt>;

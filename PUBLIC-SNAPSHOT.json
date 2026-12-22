@@ -1,5 +1,5 @@
 {
-  "contentDigest": "534531cf67d87ae9201df90299ada63755f642640c4a504e2adebaa520211348",
+  "contentDigest": "031b0d6b897df690a70eb865bffecec298db5cfa9106314a0491167f00fac8a2",
   "files": [
     {
       "mode": "100644",
@@ -574,7 +574,7 @@
     {
       "mode": "100644",
       "path": "plugins.lock.json",
-      "sha256": "648b20eee1f92cf1af633f5280d87e2ca68e990b2040135f94bb5ab492e98f82"
+      "sha256": "4a2940b75ea0da232d6dc0547b12564453ec7beabb3da9e1acb4b36684eace66"
     },
     {
       "mode": "100644",
@@ -809,7 +809,7 @@
     {
       "mode": "100644",
       "path": "src/cli.ts",
-      "sha256": "7439c10d3dfb53100047fc26dba02804da59c60af96b5f1fba526ff1e77bfe4a"
+      "sha256": "48289020d2341bcaf932c1030ea5992b76fc90e3f4d578a3f643bdde44bb311d"
     },
     {
       "mode": "100644",
@@ -984,12 +984,12 @@
     {
       "mode": "100644",
       "path": "src/dispatcher-runtime.ts",
-      "sha256": "10c27675b55fc80c75adb2cfbf82ae93ec90c26c8aea3abf3a1545b37510b109"
+      "sha256": "3102d1f94fb64bd9141ceb6a559590fdd5b6882888f5d73c3261851f69c2184f"
     },
     {
       "mode": "100644",
       "path": "src/dispatcher-sequential.ts",
-      "sha256": "bf92d55d9e667406aa72b85575d0feb278e08f0099797492d7285bdb99ba88c1"
+      "sha256": "61450bfcf454ebdcd2887251ceba7309493f91fbd9472621b65f0adf56773409"
     },
     {
       "mode": "100644",
@@ -1284,7 +1284,7 @@
     {
       "mode": "100644",
       "path": "src/model-roles.ts",
-      "sha256": "5097cb00b9fd4753ed92ec24feae7e68a715c1f9bc7894f0ae1e856c056a794b"
+      "sha256": "4d1a5ea4a61491fbd5894d23b51253814e3c2e336348a73c15e02745686983bb"
     },
     {
       "mode": "100644",
@@ -1514,7 +1514,7 @@
     {
       "mode": "100644",
       "path": "src/review-execution.ts",
-      "sha256": "e1453962b3de6c7bf7f48ef3af1575bebd9bae14c561823a5a0484a735f6b996"
+      "sha256": "fedee58dd18395c1b367955a1e2bf38fd8d60ff6e618dc8c21708b44668f12fa"
     },
     {
       "mode": "100644",
@@ -1574,7 +1574,7 @@
     {
       "mode": "100644",
       "path": "src/runtime/pi.ts",
-      "sha256": "b8793f5e7455b0f3ae587e97804da85138e591ccf39355fdbc0c38b70d938f4e"
+      "sha256": "2b490e818a562d2e075dcdf4225deb8ca1902f42ca86f2c23d42f61f59e2596e"
     },
     {
       "mode": "100644",
@@ -1864,7 +1864,7 @@
     {
       "mode": "100644",
       "path": "src/work-routing.ts",
-      "sha256": "dd122207daa8a7fe09222e388def4a4f520ff4c8a1c15377fea7ae0f939b82c8"
+      "sha256": "4d9f609e1d0b1005cd7af05700ed958f15599b663b81d44ac20a14eaf5b5bec2"
     },
     {
       "mode": "100644",
@@ -1874,7 +1874,7 @@
     {
       "mode": "100644",
       "path": "src/worker-continuity.ts",
-      "sha256": "9602dfa7a6b8571b2a24444f2b777c2536ec0114da4a5e2b7647eae24e2799ae"
+      "sha256": "8d7baab726d642cc0f31c3fde071071f705e0aa27a0adb8ca16e9d337b49ceb2"
     },
     {
       "mode": "100644",
@@ -2814,7 +2814,7 @@
     {
       "mode": "100644",
       "path": "test/dispatcher-sequential.test.ts",
-      "sha256": "39777fd5a4304fb19f448637545d4f918a1502930e315858017e3f7b17a71cc8"
+      "sha256": "57c94610e38a7c6543be812a2c3d2b35993e63e582c4fc0f483ce24e4f3216df"
     },
     {
       "mode": "100644",
@@ -4589,7 +4589,7 @@
     {
       "mode": "100644",
       "path": "test/review-http-ledger.test.ts",
-      "sha256": "6da470ca509cc7a3a89017aefe82db1e04a3ffd912ebb1cbe0bce4b522f0049a"
+      "sha256": "49080a65daabceb5e161044c4c5a057e115bcd329e457f2140ac7989f5385704"
     },
     {
       "mode": "100644",
@@ -5849,7 +5849,7 @@
     {
       "mode": "100644",
       "path": "vendor/plugins/src/review-executor.ts",
-      "sha256": "17ed437772939a2d9df266180017e29eb1df243f91fbf763440eec418c5d12f4"
+      "sha256": "bf1b58184b8bf9c6ed797023d50abbe38e5a469dd3d23b62a820eb4641257230"
     },
     {
       "mode": "100644",
@@ -5884,7 +5884,7 @@
     {
       "mode": "100644",
       "path": "vendor/plugins/src/review.ts",
-      "sha256": "43f8f31a3cabeee3ea85a6599093e924124f8e5eadea8ab4c95a84a2c7ec4124"
+      "sha256": "f635bb840eeb1c2369d46590166d5006dfb771872ae44fad2811bba64a7f62e5"
     },
     {
       "mode": "100644",
@@ -5943,7 +5943,7 @@
     }
   ],
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
-  "pluginSHA": "ef0c53317b2cdc11f5a75ef7eacfdc12c3c67621",
+  "pluginSHA": "d8c0d6328e29feb373f96085d0aba17f35c45942",
   "schema": 1,
-  "sourceSHA": "d0c1ea1d312e2d2dd7100ccdcce5788b3855cff2"
+  "sourceSHA": "85fc8c70edb0709b0da9f9e21a38f9682a0715ae"
 }

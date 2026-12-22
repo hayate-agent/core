@@ -29,7 +29,7 @@ for (const boundary of ["reservation", "initial", "fallback", "observed", "valid
     test(`durable ${boundary} save failure renamed=${renamed} never replays`, async t => {
       const f = await fixture(t); let sends = 0; let handovers = 0;
       const service = f.service({ dispatcherEnabled: () => false,
-        httpSelection: async () => ({ requested, defaults }),
+        httpSelection: async (_model,_thinking,key) => {assert.equal(key,'parent');return {requested,defaults};},
         subagent: async request => {
           const a = request.httpAssessment!;
           await a.persist({ phase: "initial", actual: requested, executionId: "child" }); sends++;

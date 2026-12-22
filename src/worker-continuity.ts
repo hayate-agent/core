@@ -128,7 +128,7 @@ export function retainedCutoff(
       a.reopenedReviewOnly ||
       a.session !== task.recoverySession ||
       task.settledEffect?.key !==
-        `step:${task.id}:${state.stepIds?.[index] ?? index}:${state.escalation?.to ?? state.plan[index].role}` ||
+        `step:${task.id}:${state.stepIds?.[index] ?? index}:${state.escalation?.tier ?? state.escalation?.to ?? state.plan[index].role}` ||
       task.settledEffect.result !== ""
     )
       return;

@@ -28,7 +28,7 @@ export function settleStep(plan: DispatchPlanView, step: NonNullable<ActivitySna
 }
 /** Derive step identity only from the host-assigned turn id. */
 export function dispatchStepOf(id: string | undefined, plan?: DispatchPlanView): ActivitySnapshot["dispatchStep"] {
-  const step = /^dispatch:.{1,400}:step:(\d{1,6}):(simple|medium|high)(?::c\d{1,4})?$/.exec(id ?? "");
+  const step = /^dispatch:.{1,400}:step:(\d{1,6}):(simple|medium|high)(?::(?:escalation|highest))?(?::c\d{1,4})?$/.exec(id ?? "");
   if (step) {
     const stepId = Number(step[1]), role = step[2] as "simple" | "medium" | "high";
     const known = plan?.mode === "sequential" ? plan.steps.find(item => item.id === stepId) : undefined;

@@ -196,6 +196,7 @@ export interface PlannedRoute {
   planning?: PlanningPolicy;
   classifierBinding?: string;
   simpleJudge?: string;
+  matrix?: {alternateReviewer:WorkerPin; escalation:WorkerPin; highest:WorkerPin};
   version: 1;
   main: string;
   validator: string;
@@ -226,7 +227,18 @@ export function plannedRoute(
   if (profile.planning && (!roleModels.simple || !roleModels.medium || !roleModels.high ||
       (profile.planning.simpleValidator && (!simpleJudge || !profile.validators?.includes(simpleJudge) || roleModels.simple === simpleJudge))))
     throw new ToolGuardError('routing_denied', 'Planning roles missing or simple validator not approved');
-  return { version: 1, main, validator, planner, ...(simpleJudge && {simpleJudge}), ...(profile.planning && { planning: { ...profile.planning }, classifier:profile.typeSafe?.model, classifierBinding: createHash('sha256').update(JSON.stringify([profile.typeSafe?.endpoint, profile.typeSafe?.model])).digest('hex') }), workers: [...profile.workers], roleModels,
+  const extra=roles?.roles;
+  let matrix:PlannedRoute['matrix'];
+  if(extra?.alternateReviewer || extra?.escalation || extra?.highest){
+    const {alternateReviewer,escalation,highest}=extra;
+    validateWorkerPin(alternateReviewer); validateWorkerPin(escalation); validateWorkerPin(highest);
+    if (!profile.validators?.includes(alternateReviewer.model) || alternateReviewer.model===validator ||
+        !profile.workers.includes(escalation.model)||!profile.workers.includes(highest.model)||
+        escalation.model===highest.model || Object.values(roleModels).some(model => model===escalation.model || model===highest.model))
+      throw new ToolGuardError('routing_denied','Invalid independent review or escalation routes');
+    matrix=structuredClone({alternateReviewer,escalation,highest});
+  }
+  return { version: 1, main, validator, planner, ...(matrix && {matrix}), ...(simpleJudge && {simpleJudge}), ...(profile.planning && { planning: { ...profile.planning }, classifier:profile.typeSafe?.model, classifierBinding: createHash('sha256').update(JSON.stringify([profile.typeSafe?.endpoint, profile.typeSafe?.model])).digest('hex') }), workers: [...profile.workers], roleModels,
     ...(profile.validatorFallback && { validatorFallback: { ...profile.validatorFallback } }) };
 }
 /** Resolve only the pins for an already-planned execution. A migration records
@@ -278,6 +290,7 @@ export function allowsPlan(binding: PlannedRoute, current: PlannedRoute | undefi
     current.validator === binding.validator &&
     allowsFallback(binding.validatorFallback, current.validatorFallback) &&
     current.planner === binding.planner &&
+    JSON.stringify(current.matrix)===JSON.stringify(binding.matrix) &&
     (!binding.simpleJudge || binding.simpleJudge === current.simpleJudge) &&
     (!binding.planning || (binding.classifierBinding === current.classifierBinding && binding.planning.simple === current.planning?.simple && binding.planning.medium === current.planning.medium &&
       binding.planning.simpleValidator === current.planning.simpleValidator)) &&
