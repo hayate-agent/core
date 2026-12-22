@@ -307,6 +307,9 @@ export class Dispatcher {
   }
   private async run(task: Execution, abort: AbortController, strategy: DispatcherStrategy): Promise<void> {
     const token = task.token!;
+    // A profile check can fail before decisions() runs. Existing receipts are
+    // not new steering, but do not count as consumed for the commit fences.
+    const claimedRevision = executionDecisionRevision(task.decisions);
     let decisionRevision = strategy.decisionBoundary ? 0 : undefined;
     const check = (): void => {
       const current = this.store.findExecution(item => item.id === task.id);
@@ -395,7 +398,8 @@ export class Dispatcher {
     } catch (error) {
       const current = this.store.findExecution(row => row.id === task.id);
       if (error instanceof ExecutionDecisionConflict || (current?.status === "running" && current.token === token &&
-          executionDecisionRevision(current.decisions) !== decisionRevision && strategy.decisionBoundary?.(current))) {
+          executionDecisionRevision(current.decisions) > Math.max(claimedRevision, decisionRevision ?? 0) &&
+          strategy.decisionBoundary?.(current))) {
         await this.store.deferDecision(task.id, token).catch(this.report);
         return;
       }
@@ -406,7 +410,7 @@ export class Dispatcher {
           : error instanceof ExecutionWorkerFailure ? error.diagnosticCode : "runtime-failure",
           { strategy, policy: this.recoveryPolicy,
             ...(error instanceof ExecutionWorkerFailure ? { stalledTool: error.tool } : {}),
-            ...(error instanceof ExecutionAssessmentHold ? { assessmentHold: { state: error.state, step: error.step } } : {}) }).catch(this.report);
+            ...(error instanceof ExecutionAssessmentHold ? { assessmentHold: { state: error.state, step: error.step, ...(error.hold && {cause:error.hold}) } } : {}) }).catch(this.report);
       }
       if (!abort.signal.aborted && !(error instanceof ExecutionClaimConflict)) this.report(error);
     } finally {

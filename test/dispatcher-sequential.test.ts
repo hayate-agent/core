@@ -322,6 +322,23 @@ for (const stage of ['admission','intent','assessment','validated','outbox','ack
     assert.equal(f.events.filter(event=>event.type==='result').length,['admission','assessment','validated','outbox'].includes(stage)?1:0);
   });
 }
+for(const offline of [true,false]) test('small worker cutoff: isolated report and ownership conflict without replay; offline='+offline,async t=>{
+  const original='Monitoring über GitOps ausrollen und verifizieren';
+  const f=await setup(t,{plan:steps(['Nach dem Deployment durch Kitsoft verifizieren','simple']),verdict:'{"state":"blocked"}'},{backgroundJobs:true});
+  const taskId='turn:'+'d'.repeat(64),taskRef=await f.store.enrollTask('parent',taskId,original,taskId,'operator',1,true);
+  const route={version:1 as const,main:'p/local',planner:'p/disp',validator:'p/review',workers:['p/disp','p/cheap'],roleModels:{simple:'p/cheap'}};
+  f.bridge.planAllowed=()=>true;
+  let runs=0,rescues=0;
+  f.bridge.runTurn=async (_ctx,key)=>{runs++;(f.bridge as any).turns.set(key,{tools:20,observed:{model:'p/cheap'},outputLimitWithoutText:true,evidence:[{name:'read',error:false,result:'no release'}]});return ''};
+  (f.runtime as AgentRuntime).recoverWorkerReport=async req=>{rescues++;req.authorize();assert.equal(req.requested.model,'p/cheap');assert.match(req.prompt,/no release/);if(offline)throw Error('offline');return 'No release confirmed.'};
+  const task=await f.store.submit('parent','first',original,'sequential',1,{taskId,taskRef,original,depth:0},undefined,undefined,undefined,route);
+  await f.dispatcher.start();await f.dispatcher.waitForExecution(task.id);await f.dispatcher.flushEvents();
+  const saved=f.store.list()[0]!;
+  assert.equal(saved.assessmentHold?.cause,'ownership',JSON.stringify(f.errors));assert.equal(runs,1);assert.equal(rescues,1);assert.equal(f.calls.review.length,1);assert.match(f.calls.review[0]!,offline?/20 Werkzeugaufrufe/:/No release confirmed/);
+  assert.match(state(saved.checkpoint).assessment!.reply,offline?/20 Werkzeugaufrufe/:/No release confirmed/);
+  assert.ok(f.events.some(e=>e.text.includes('Wer rollt aus?')));
+});
+
 for (const choice of ['simple','medium','high','unknown'] as const) test(`pre-planning ${choice}: actual planner, worker and independent judge`, async t => {
   const original = 'Check service state';
   const role = choice === 'unknown' ? 'high' : choice;

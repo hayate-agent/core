@@ -129,8 +129,9 @@ export type ExecutionDiagnosticCode = "worker-stalled" | "runtime-failure" | "wo
 export class ExecutionDeadlineExpired extends Error {
   constructor() { super("deadline-expired: saved execution deadline has elapsed"); }
 }
+import {holdMessages,holdCause,retainedCutoff,type HoldCause} from './worker-continuity.js';
 export class ExecutionAssessmentHold extends Error {
-  constructor(readonly state: "blocked" | "waiting", readonly step: number, reason: string) { super(reason); }
+  constructor(readonly state: "blocked" | "waiting", readonly step: number, reason: string, readonly hold?:HoldCause) { super(reason); }
 }
 
 /** Retained work made no observed progress; automatic transport retries cannot release it. */
@@ -184,7 +185,7 @@ export interface Execution {
   /** Internal worker/strategy pauses have a durable dispatcher wake-up, not a parent nudge. */
   workerRetry?: { attempts: number; nextAt: number };
   /** Independent semantic hold: retain actionable attention while rechecking. */
-  assessmentHold?: { state: "blocked" | "waiting"; step: number };
+  assessmentHold?: { state: "blocked" | "waiting"; step: number; cause?:HoldCause };
   retiredAssessment?: { request: AssessmentRetirement; at: number; intent?: Execution["intent"] };
   contradictoryCompletionReopen?: { requestId: string; checkpointHash: string; text: string; at: number };
   /** Bounded host event dedup receipts, committed atomically with checkpoints. */
@@ -502,7 +503,7 @@ export class ExecutionStore {
           throw Error("Invalid worker retry");
         if (item.assessmentHold !== undefined && (!item.assessmentHold ||
             !["blocked", "waiting"].includes(item.assessmentHold.state) ||
-            !Number.isSafeInteger(item.assessmentHold.step) || item.assessmentHold.step < 0))
+            item.assessmentHold.cause!==undefined && !holdCause(item.assessmentHold.cause) || !Number.isSafeInteger(item.assessmentHold.step) || item.assessmentHold.step < 0))
           throw Error("Invalid assessment hold");
         if (item.assessmentRetryAt !== undefined && (!Number.isSafeInteger(item.assessmentRetryAt) || item.assessmentRetryAt < 0))
           throw Error("Invalid assessment retry timestamp");
@@ -2429,6 +2430,7 @@ export class ExecutionStore {
       }
       this.event(draft, task, "status", scheduled
         ? "Interne Ausführungsunterbrechung; automatischer Wiederanlauf nach Backoff, keine Nutzeraktion erforderlich."
+        : task.assessmentHold?.cause ? `Schritt ${task.assessmentHold.step+1}: ${holdMessages[task.assessmentHold.cause]} Bisherige Ergebnisse bleiben erhalten.`
         : task.assessmentHold ? `Schritt ${task.assessmentHold.step + 1}: ${task.assessmentHold.state === "waiting" ? "Entscheidung oder Voraussetzung ausstehend" : "Prüfung hat den Schritt nicht freigegeben"}. Keine unabhängige Fortsetzung freigegeben. Bisherige Ergebnisse bleiben erhalten; neue Informationen oder explizite Fortsetzung erforderlich.`
         : this.technicalBlocker(task) ? 'Technische Prüfung erschöpft; Runtime-Operator muss den erhaltenen Bericht prüfen.'
         : code === "assessment-stalled" ? message(resolveLanguage({}, { kind: "conversation", language: task.dependency?.anchor?.language }), "dispatcher.assessmentStalled")
@@ -2567,6 +2569,13 @@ export class ExecutionStore {
             this.executionTaskAllowed(task) && (task.dependency?.expiresAt === undefined || task.dependency.expiresAt > this.now()) &&
             !question.eventId && !draft.events.some(event => event.executionId === task.id && event.type === "question")) {
           this.event(draft, task, "question", `Question ${question.id}: ${question.text}`);
+        }
+        // Repair the public reason of a settled silent cutoff once, without
+        // claiming work, changing a checkpoint or sending a new parent turn.
+        if (enabled(task) && task.assessmentHold && !task.parentStopped && !task.ownershipHold && task.recoveryEnrollment==='current' &&
+            this.executionTaskAllowed(task) && (task.dependency?.expiresAt===undefined || task.dependency.expiresAt>this.now())) {
+          const detail=retainedCutoff(task);
+          if(detail){task.assessmentHold.cause=detail.cause;this.event(draft,task,'status',detail.text,true);}
         }
         // Older versions suppressed even NEW reports after Main reconciled a hold.
         // Restore only these missed handoffs, never a worker claim or replay grant.
