@@ -709,6 +709,11 @@ or clear intent. Workers drain normally. `fenceDecisions(revision)`, revision-aw
 verdicts at assessment/claim boundaries. The dispatcher yields only its own drained
 claim, retaining evidence and intent for re-assessment, not replay.
 
+A fresh parent clarification can exclude a whole settled, blocked graph branch
+through the same independent scope review as a sequential step. The join receives
+an explicit omission, not a success receipt. The original assessment remains in
+the checkpoint. A prerequisite of another working branch cannot be skipped.
+
 Sequential worker and assessment prompts include parent decisions as scoped data
 under the original mandate. The independent assessor may accept an explicitly
 documented planning deviation using retained evidence; it must still check actual

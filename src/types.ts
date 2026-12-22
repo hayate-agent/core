@@ -16,6 +16,7 @@ export interface InboundAttachment { sessionKey: string; sha256: string; size: n
 export interface PromptImage { type: "image"; data: string; mimeType: string }
 
 export interface Inbound {
+  routing?: import('./dashboard-routing.js').RoutingOverrides;
   /** Host/job output-language preference, not executable instructions or authority. */
   language?: string;
   /** Content-addressed blobs under the configured attachment root; never inline binary state. */

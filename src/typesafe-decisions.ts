@@ -29,7 +29,7 @@ export function typeSafeMinConfidence(value: unknown): number {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0.5 || value > 0.9) throw Error("typeSafeDecisions.minConfidence must be between 0.5 and 0.9");
   return value;
 }
-export function createTypeSafeAPIPlugin(config: TypeSafeAPIConfig & { minConfidence?: number }): PluginModule {
+export function planningAPI(config: TypeSafeAPIConfig & { minConfidence?: number }): TypeSafeAPI {
   const { minConfidence, ...transport } = config;
   const floor = typeSafeMinConfidence(minConfidence);
   const wire = createTypeSafeAPI(transport);
@@ -46,5 +46,9 @@ export function createTypeSafeAPIPlugin(config: TypeSafeAPIConfig & { minConfide
     if (low) uncertainty?.({ reason: "low_confidence", ...low });
     return choice;
   } };
+  return api;
+}
+export function createTypeSafeAPIPlugin(config: TypeSafeAPIConfig & { minConfidence?: number }): PluginModule {
+  const api = planningAPI(config);
   return { apiVersion: 1, activate(host) { host.registerService(TYPESAFE_API_SERVICE, 1, api); } };
 }

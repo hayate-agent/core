@@ -55,6 +55,7 @@ export class DispatcherRuntime {
   private turns = new Map<string, { observed?: ModelPair; outputLimitWithoutText?: true; tools: number; evidence: Array<{ name: string; error: boolean; call?: string; result?: string; callId?: string }> }>();
   /** Host-only bindings, never writable through worker tool arguments. */
   fixedAllowed?: (task: Readonly<Execution>) => boolean;
+  classifyPlanning?: import('./planning-choice.js').ClassifyPlanning;
   planAllowed?: (task: Readonly<Execution>, model?: string) => boolean;
   swarmPolicy?: () => import("./dispatcher-config.js").DispatcherSwarmConfig | undefined;
   swarmEligible?: (task: Readonly<Execution>) => boolean;
@@ -349,6 +350,7 @@ export class DispatcherRuntime {
     harness: this.harness, store: this.store, validators: this.validators, runtimeProvenance: this.runtimeProvenance, roles: () => this.roleSettings?.(),
     runTurn: (context, key, id, text, rule, options) => this.runTurn(context, key, id, text, rule, options),
     fixedAllowed: task => this.fixedAllowed?.(task) === true,
+    classifyPlanning: (main, text, signal, classifier) => this.classifyPlanning?.(main, text, signal, classifier) ?? Promise.resolve('unknown'),
     planAllowed: (task, model) => this.planAllowed?.(task,model) === true,
     swarm: () => this.swarmPolicy?.(), swarmEligible: task => this.swarmEligible?.(task) ?? false,
     swarmWorkspace: task => this.swarmWorkspace?.(task),

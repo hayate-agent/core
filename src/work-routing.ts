@@ -17,6 +17,9 @@ export interface RoutingPolicy {
     analysis: 'main' | 'medium' | 'high';
     workers: string[];
     coordinate?: boolean;
+    followMain?: boolean;
+    classifiers?: string[];
+    planning?: PlanningPolicy;
     validators?: string[];
     validatorFallback?: WorkerPin;
     typeSafe?: { endpoint: string; model: string };
@@ -55,9 +58,12 @@ export function validateRouting(policy: RoutingPolicy): void {
     if (
       !p ||
       Object.keys(p).some(
-        (k) => !['main', 'routine', 'analysis', 'workers', 'coordinate', 'validators', 'validatorFallback', 'typeSafe'].includes(k),
+        (k) => !['main', 'routine', 'analysis', 'workers', 'coordinate', 'followMain', 'classifiers', 'planning', 'validators', 'validatorFallback', 'typeSafe'].includes(k),
       ) ||
       !modelRef(p.main) ||
+      (p.classifiers !== undefined && (!Array.isArray(p.classifiers) || p.classifiers.length > 8 || !p.classifiers.every(modelRef))) ||
+      (p.followMain !== undefined && typeof p.followMain !== 'boolean') ||
+      (p.followMain && (!p.planning || policy.profiles.filter(item => item?.followMain).length !== 1)) ||
       seen.has(p.main) ||
       !['main', 'simple', 'medium'].includes(p.routine) ||
       !['main', 'medium', 'high'].includes(p.analysis) ||
@@ -69,6 +75,12 @@ export function validateRouting(policy: RoutingPolicy): void {
       !p.workers.every(modelRef)
     )
       throw Error('Invalid dispatcher routing profile');
+    if (p.planning !== undefined) {
+      const plan = p.planning;
+      if (!p.coordinate || !p.typeSafe || !plan || Object.keys(plan).some(k => !['simple','medium','simpleValidator'].includes(k)) ||
+          !['none','medium','dispatcher'].includes(plan.simple) || !['medium','dispatcher'].includes(plan.medium) ||
+          (plan.simpleValidator !== undefined && plan.simpleValidator !== 'medium')) throw Error('Invalid preliminary planning policy');
+    }
     if (p.validatorFallback !== undefined) {
       validateWorkerPin(p.validatorFallback);
       const { model } = p.validatorFallback;
@@ -111,6 +123,13 @@ function action(text: string) {
   if (!file || !/^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+$/.test(file)) return;
   return { file, operation: lookup ? ('routine' as const) : ('analysis' as const) };
 }
+export function routingProfile(policy: RoutingPolicy | undefined, main?: string) {
+  if (!policy || !main) return;
+  const exact = policy.profiles.find(p => p.main === main);
+  if (exact) return exact;
+  const fallback = policy.profiles.find(p => p.followMain);
+  return fallback && { ...fallback, main };
+}
 export function decideWork(
   policy: RoutingPolicy | undefined,
   roles: ModelRoles | undefined,
@@ -118,7 +137,7 @@ export function decideWork(
   text: string,
 ): Decision {
   if (!policy || policy.mode === 'off') return { kind: 'regular' };
-  const profile = policy.profiles.find((p) => p.main === main);
+  const profile = routingProfile(policy,main);
   const task = action(text);
   if (!profile) return { kind: 'regular' };
   if (!task) return { kind: profile.coordinate ? 'coordinate' : 'regular' };
@@ -131,7 +150,7 @@ export function decideWork(
 }
 // Only an explicitly configured judge. Never fill a missing role from a provider default.
 export function routeJudge(policy: RoutingPolicy, roles: ModelRoles | undefined, main: string): string | undefined {
-  const profile = policy.profiles.find((p) => p.main === main);
+  const profile = routingProfile(policy,main);
   const model = roles?.enabled && roles.roles?.validator?.model;
   return profile && model && model !== profile.validatorFallback?.model && (profile.validators ?? [main]).includes(model) ? model : undefined;
 }
@@ -166,7 +185,16 @@ export function decisionBinding(
 }
 
 // Immutable routing boundary for ordinary planned work, including graph children.
+export interface PlanningPolicy {
+  simple: 'none' | 'medium' | 'dispatcher';
+  medium: 'medium' | 'dispatcher';
+  simpleValidator?: 'medium';
+}
 export interface PlannedRoute {
+  overrides?: import('./dashboard-routing.js').RoutingOverrides;
+  classifier?: string;
+  planning?: PlanningPolicy;
+  classifierBinding?: string;
   version: 1;
   main: string;
   validator: string;
@@ -182,7 +210,7 @@ export function plannedRoute(
   main: string | undefined,
 ): PlannedRoute | undefined {
   if (!main || policy?.mode !== 'active') return;
-  const profile = policy.profiles.find((p) => p.main === main);
+  const profile = routingProfile(policy,main);
   if (!profile) return;
   const validator = routeJudge(policy, roles, main),
     planner = roles?.roles?.dispatcher?.model;
@@ -193,7 +221,10 @@ export function plannedRoute(
     const model = roles?.roles?.[role]?.model;
     if (model && profile.workers.includes(model)) roleModels[role] = model;
   }
-  return { version: 1, main, validator, planner, workers: [...profile.workers], roleModels,
+  if (profile.planning && (!roleModels.simple || !roleModels.medium || !roleModels.high ||
+      (profile.planning.simpleValidator && (!profile.validators?.includes(roleModels.medium) || roleModels.simple === roleModels.medium))))
+    throw new ToolGuardError('routing_denied', 'Planning roles missing or simple validator not approved');
+  return { version: 1, main, validator, planner, ...(profile.planning && { planning: { ...profile.planning }, classifier:profile.typeSafe?.model, classifierBinding: createHash('sha256').update(JSON.stringify([profile.typeSafe?.endpoint, profile.typeSafe?.model])).digest('hex') }), workers: [...profile.workers], roleModels,
     ...(profile.validatorFallback && { validatorFallback: { ...profile.validatorFallback } }) };
 }
 export function allowsPlan(binding: PlannedRoute, current: PlannedRoute | undefined, model?: string) {
@@ -204,6 +235,8 @@ export function allowsPlan(binding: PlannedRoute, current: PlannedRoute | undefi
     current.validator === binding.validator &&
     allowsFallback(binding.validatorFallback, current.validatorFallback) &&
     current.planner === binding.planner &&
+    (!binding.planning || (binding.classifierBinding === current.classifierBinding && binding.planning.simple === current.planning?.simple && binding.planning.medium === current.planning.medium &&
+      binding.planning.simpleValidator === current.planning.simpleValidator)) &&
     (!model || (current.workers.includes(model) && binding.workers.includes(model))) &&
     (!binding.roleModels ||
       (['simple', 'medium', 'high'] as const).every(
@@ -331,6 +364,11 @@ export function fixedStep(text: string, read: FixedRead) {
   };
 }
 
+export function explicitCoding(text: string): boolean {
+  return /^(?:bitte |please )?(?:schreibe?|implementiere?|programmiere?|erstelle?|write|implement|code|create|refactor)\s/i.test(text.trim()) &&
+    /\b(?:code|python|typescript|javascript|rust|golang|java|bash|script|skript|funktion|function|methode|class|klasse|unit-?tests?|patch)\b/i.test(text);
+}
+
 /** Only the host can create a fixed read. No fallback after the carrier is bound. */
 export async function routeWork(
   input: Inbound,
@@ -342,6 +380,7 @@ export async function routeWork(
     harness: Harness;
     dispatcher: Dispatcher;
     decisions?: string;
+    dispatchEnabled?: boolean;
     cwd(): string;
     guard(id: string): Promise<void>;
     observe(kind: Decision['kind'], role?: Complexity): void;
@@ -367,6 +406,28 @@ export async function routeWork(
   } catch {
     /* diagnostic only */
   }
+  // Explicit coding requests must not be answered as inline code by a small Main.
+  // Reuse the same host carrier and policy checks as fixed reads, but submit an
+  // ordinary profiled assignment. Conversational follow-ups still go via Main.
+  if (policy.mode === 'active' && choice.kind === 'coordinate' && freshMandate(input) &&
+      routingProfile(policy,main)?.planning && explicitCoding(input.text)) {
+    if (deps.dispatchEnabled === false) throw Error('Routing: dispatch unavailable');
+    const original = input.text;
+    const carrier = 'turn:' + createHash('sha256').update(JSON.stringify([input.sessionKey, input.id])).digest('hex');
+    const id = 'coding:' + carrier.slice(5);
+    await deps.guard(id);
+    signal.throwIfAborted();
+    if (!dispatcher.ready || input.text !== original || harness.stopping || harness.updateFenced ||
+        !await harness.admitFixedRead(input) || input.taskId !== carrier)
+      throw Error('Routing: cannot bind coding assignment');
+    signal.throwIfAborted();
+    const s = harness.sessions.get(input.sessionKey);
+    if (s?.current !== input || s.cancelling || s.queue.length || input.text !== original ||
+        (input.turn?.model ?? s.session?.status().model) !== main || !dispatcher.plannedRoute?.(input.sessionKey)?.planning)
+      throw Error('Routing: coding assignment superseded');
+    harness.guardTaskAuthority(input);
+    return (await dispatcher.submitBound(input.sessionKey, id, original, carrier)).id;
+  }
   if (policy.mode !== 'active' || choice.kind === 'regular' || choice.kind === 'coordinate' || choice.kind === 'main')
     return;
   if (choice.kind !== 'worker' || !main) throw Error('Routing: requested worker role unavailable or not permitted');
@@ -374,7 +435,7 @@ export async function routeWork(
     original = input.text;
   const validator = routeJudge(policy, deps.roles(), main);
   if (!validator) throw Error('Routing: no approved validator configured');
-  const fallback = policy.profiles.find(p => p.main === main)?.validatorFallback;
+  const fallback = routingProfile(policy,main)?.validatorFallback;
   const read: FixedRead = {
     ...(fallback && { validatorFallback: { ...fallback } }),
     version: 1,
@@ -399,7 +460,7 @@ export async function routeWork(
       input.text !== original ||
       root !== deps.cwd() ||
       routeJudge(policy, deps.roles(), main) !== validator ||
-      !allowsFallback(read.validatorFallback, policy.profiles.find(p => p.main === main)?.validatorFallback) ||
+      !allowsFallback(read.validatorFallback, routingProfile(policy,main)?.validatorFallback) ||
       (input.turn?.model ?? s.session?.status().model) !== main ||
       !sameRoute(read, decideWork(policy, deps.roles(), main, original)) ||
       !readScope(root, read.file, 'read', { path: read.file })

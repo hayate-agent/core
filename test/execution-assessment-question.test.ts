@@ -45,6 +45,39 @@ test("a stalled sequential assessment without a question reaches its parent once
   assert.equal(legacy.assessmentStalledAllowed(input), false);
 });
 
+for (const freshReport of [false, true]) test("reconciled hold: only a newer report reaches Main once across restart, fresh=" + freshReport, async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "reconciled-report-"));
+  t.after(() => rm(home, {recursive:true, force:true}));
+  const file = path.join(home, "executions.json");
+  const store = new ExecutionStore(file); await store.load();
+  const task = await store.submit("parent","req","fix","sequential",1,{taskId:"t",depth:0,original:"fix"});
+  const claim = await store.claim(task.id);
+  await store.intent(task.id, claim.token!, "effect", "unsafe");
+  const checkpoint = JSON.stringify({ outcomes: [], assessment: {index:0,reply:"connector verified; reload outstanding"} });
+  await store.checkpoint(task.id, claim.token!, checkpoint);
+  await store.fail(task.id, claim.token!, "assessment-stalled");
+  const storage = new PartitionedJson(file, { executions: 1, events: 1, turns: 1, waitAuthorityDenials: 1 });
+  const data = (await storage.load())!;
+  const row = (data.executions as any[])[0];
+  row.parentContinuation = {requestId:"prior",executionHash:"a".repeat(64),fingerprint:"b".repeat(64),evidence:"previous",at:100};
+  row.lastWorkerReportAt = freshReport ? 101 : 100;
+  delete row.assessmentStalledEventId; data.events = [];
+  await storage.save(data, true);
+  const reload = new ExecutionStore(file); await reload.load();
+  await reload.recover(new Map()); await reload.recover(new Map());
+  assert.equal(reload.events().length, freshReport ? 1 : 0);
+  assert.equal(reload.list()[0]!.checkpoint, checkpoint);
+  assert.equal(reload.list()[0]!.status, "blocked");
+  if (!freshReport) return;
+  const eventId = reload.events()[0]!.id;
+  const text = reload.assessmentStalledText(reload.list()[0]!);
+  assert.match(text, /connector verified; reload outstanding/);
+  await reload.ack(eventId); await reload.recover(new Map());
+  assert.equal(reload.events().length, 0);
+  assert.ok(reload.assessmentStalledAllowed({source:"host", sessionKey:"parent", id:"dispatch-event:" + eventId, text,
+    hostEvent:{executionId:task.id,assessmentStalled:{eventId}}}));
+});
+
 test("startup restores a legacy acknowledged assessment question exactly once without replaying its effect", async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "legacy-question-"));
   t.after(() => rm(home, { recursive: true, force: true }));

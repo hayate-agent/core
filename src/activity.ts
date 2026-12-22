@@ -5,11 +5,15 @@ import { executionMetadata, type ExecutionMetadata } from "./builtin-plugins/exe
 
 /** Operator view of one Dispatcher plan; bounded plain data. */
 export interface DispatchPlanView {
+  planner?: string;
+  validator?: string;
+  classification?: string;
+  strategy?: string;
   title: string;
   mode: "sequential" | "parallel";
   /** Steps completed earlier and archived in the immutable plan history (not listed in `steps`). */
   completedEarlier?: number;
-  steps: Array<{ id: number; index: number; role: "simple" | "medium" | "high"; title: string; state: "done" | "running" | "pending" | "gap" }>;
+  steps: Array<{ plannedModel?: string; id: number; index: number; role: "simple" | "medium" | "high"; title: string; state: "done" | "running" | "pending" | "gap" }>;
 }
 /** Host evidence only. No model text, arguments, results or authorization are accepted. */
 export interface ActivitySnapshot {
