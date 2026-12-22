@@ -552,6 +552,10 @@ async function main(argv: string[]): Promise<void> {
     model: config.model,
     thinking: config.thinking,
     beforeRequest: reloadRuntimeSettings,
+    coordinating: key => {
+      const input = harness.sessions.get(key)?.current;
+      return !!input && coordinating(input);
+    },
     beforeModel: routing?.mode === 'active' ? (key, model) => {
       if (dispatchRuntime?.profiledWorker(key)) dispatchRuntime.guardWorkerModel(key, model);
     } : undefined,

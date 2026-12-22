@@ -11,15 +11,11 @@ assignment in its own conversation, using the original input and turn binding
 and exact ordered titles. Absent or ambiguous evidence is not permission to retry.
 This projection cannot mark a todo done, authorize work or release a hold.
 
-## Sequential evidence checkpoints
+## Sequential step validation
 
-For ordinary sequential Pi workers, after 12 observations (or at least
-three after five minutes in the turn), the next foreground model request
-asks for a tool-free evidence report. Successful write/edit/apply_patch
-calls reset the observation count. This is not a timeout: already issued
-calls settle normally, and a long tool call is never interrupted by it.
-Direct jobs, fixed reads, swarm members and consistency-only reports are
-excluded. A finished worker turn is not a completed plan step. Independent
+Workers keep their tools until they return. A count of tool results or elapsed
+time during active work does not trigger a report or handoff. A finished
+worker turn is not a completed plan step. Independent
 validation decides whether to accept the evidence, continue the same
 step on a specific gap, or retain an unresolved result. Only a committed
 sequential outcome counts as done.

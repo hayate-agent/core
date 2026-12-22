@@ -136,7 +136,9 @@ test("successful pages and different failures interrupt error streaks even in lo
   assert.equal(stops, 0);
 });
 
-test("a busy profiled worker receives bounded in-turn checkpoints, never a replacement", async () => {
+test("a busy profiled worker keeps working past five minutes and long tool batches without steering", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
   const key = "task:token", sessionKey = "dispatch:" + key, to = {channel:"dispatch",target:key};
   const messages: string[] = [], diagnostics: string[] = [];
   const live = {current:{id:"input"},session:{steer:async (text:string) => {messages.push(text);}}};
@@ -150,48 +152,13 @@ test("a busy profiled worker receives bounded in-turn checkpoints, never a repla
     for(let i=0;i<count;i++) for(const phase of ["start","end"] as const)
       bridge.channel.turnEvent!(to,{type:"tool",phase,name,callId:String(i)},{sessionKey} as never);
   };
-  calls(30,"read"); calls(1,"edit"); calls(31,"bash");
-  assert.equal(messages.length,0);
-  calls(1,"read");
-  assert.equal(messages.length,1);
-  live.current.id="different"; calls(50,"read");
-  assert.equal(messages.length,1);
-  live.current.id="input"; calls(100,"bash");
-  await bridge.channel.send(to,"retained");
-  assert.equal(await run,"retained");
-  assert.equal(messages.length,2);
-  assert.match(messages[1]!,/STEP-STATUS/);
-  assert.equal(diagnostics.length,2);
-});
-
-test("slow sequential checkpoint waits for a settled batch and live ownership, then requests only one report", async t => {
-  const key = "task:token", sessionKey = "dispatch:" + key, to = {channel:"dispatch",target:key};
-  let reports = 0, now = Date.now();
-  t.mock.method(Date, "now", () => now);
-  const live = {current:{id:"input"},session:{requestStepReport:()=>{reports++;return true;}}};
-  const harness = {accept:async () => {}, sessions:new Map([[sessionKey,live]])} as unknown as Harness;
-  const row = {id:"task",token:"token",status:"running",parent:"parent",parentStopped:false};
-  const bridge = new DispatcherRuntime(harness, {list:()=>[row]} as unknown as ExecutionStore);
-  const run = bridge.runTurn({signal:new AbortController().signal} as never,
-    key,"input","work",{model:"p/test"},{assessStep:true});
-  const tool = (callId:string, phase:"start" | "end") =>
-    bridge.channel.turnEvent!(to,{type:"tool",phase,name:"read",callId},{sessionKey} as never);
-  const read = (id:string) => { tool(id,"start"); tool(id,"end"); };
-  read("1"); read("2"); read("3");
-  assert.equal(reports,0);
+  calls(3,"read");
   now += 300_000;
-  tool("4","start"); read("5");
-  assert.equal(reports,0);
-  row.parentStopped = true;
-  tool("4","end");
-  assert.equal(reports,0);
-  row.parentStopped = false;
-  live.current.id = "new"; read("6");
-  assert.equal(reports,0);
-  live.current.id = "input"; read("7"); read("8");
-  assert.equal(reports,1);
+  calls(100,"bash");
   await bridge.channel.send(to,"retained");
   assert.equal(await run,"retained");
+  assert.deepEqual(messages,[]);
+  assert.deepEqual(diagnostics,[]);
 });
 
 test("completed worker disarms the stall timer", async () => {

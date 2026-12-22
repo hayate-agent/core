@@ -52,7 +52,7 @@ export class DispatcherRuntime {
   private activityRoutes = new Map<string, { id: string; to: Address; input: Inbound; parent: string; outputTags?: string[] }>();
   private pending = new Map<string, { resolve(value: string): void; reject(error: Error): void; progress(event?: TurnEvent): void }>();
   /** Host-observed selection/tool count of the current worker turn, keyed by task:token. */
-  private turns = new Map<string, { reportRequested?: true; observed?: ModelPair; outputLimitWithoutText?: true; tools: number; evidence: Array<{ name: string; error: boolean; call?: string; result?: string; callId?: string }> }>();
+  private turns = new Map<string, { observed?: ModelPair; outputLimitWithoutText?: true; tools: number; evidence: Array<{ name: string; error: boolean; call?: string; result?: string; callId?: string }> }>();
   /** Host-only bindings, never writable through worker tool arguments. */
   fixedAllowed?: (task: Readonly<Execution>) => boolean;
   planAllowed?: (task: Readonly<Execution>, model?: string) => boolean;
@@ -356,7 +356,7 @@ export class DispatcherRuntime {
     resetTurn: key => { this.turns.set(key, { tools: 0, evidence: [] }); },
   }), prepareWorker: task => this.prepareWorker(task) }; }
   /** One worker turn in the exact task-bound session. Cancellation waits for the pump. */
-  async runTurn(context: DispatchContext, key: string, id: string, text: string, rule: ModelPair, options?: { reportOnly?: boolean; assessStep?: boolean }): Promise<string> {
+  async runTurn(context: DispatchContext, key: string, id: string, text: string, rule: ModelPair, options?: { reportOnly?: boolean }): Promise<string> {
     const sessionKey = `dispatch:${key}`;
     if (options?.reportOnly) this.reportOnly.add(sessionKey);
     let resolve!: (value: string) => void;
@@ -379,44 +379,6 @@ export class DispatcherRuntime {
     let lastFailure: string | undefined, repeats = 0, loopTool: string | undefined;
     // Scoped to this turn, not the validator's bounded evidence history. Match IDs
     // when available; fall back to name for starts or ends without an ID.
-    // Activity and a delivered result are different signals. Ask for a
-    // checkpoint inside this exact turn; never cancel or spawn another owner
-    // merely because an investigation has taken many tool calls.
-    // The validator's evidence ring is a storage bound, not a work budget.
-    // Use the ordinary long-turn checkpoint for both kinds of workers.
-    let started = Date.now(), observations = 0, steering = 0, reported = false;
-    const checkpoint = (name: string, failed: boolean) => {
-      if (options?.reportOnly || context.signal.aborted || reported || steering >= 2) return;
-      if (!failed && ["write", "edit", "apply_patch"].includes(name)) {
-        observations = 0;
-        started = Date.now();
-      } else observations++;
-      if (activeTools.length) return;
-      if (observations < 32 && !(options?.assessStep && observations >= 3 && Date.now() - started >= 300_000)) return;
-      const live = this.harness.sessions?.get(sessionKey);
-      if (!live?.session || live.current?.id !== id) return;
-      const row = this.taskForSession(sessionKey);
-      if (!row || row.fixedRead || row.status !== "running" || row.parentStopped ||
-          row.dependency?.expiresAt !== undefined && row.dependency.expiresAt <= Date.now() ||
-          row.ownershipHold || row.decisions?.some(d => d.state === "pending") ||
-          this.harness.routedHandoffPending?.(row.parent, row.dependency?.taskId ?? "")) return;
-      if (options?.assessStep && live.session.requestStepReport?.()) {
-        reported = true;
-        const turn = this.turns.get(key);
-        if (turn) turn.reportRequested = true;
-        diagnose("Worker evidence checkpoint requested: same turn, tool-free report for independent step validation.");
-        return;
-      }
-      if (!row.plannedRoute || observations < 32) return;
-      observations = 0;
-      steering++;
-      diagnose("Long worker tool sequence: requested an in-turn outcome checkpoint; original execution retains ownership.");
-      const message = steering === 1
-        ? "Review the current step against facts already established. Avoid broad re-reads. If implementation is required and authorized, move to the smallest verified change now. For investigation, close the specific missing fact. If blocked, identify the exact dependency."
-        : "Return a bounded STEP-STATUS report now with the outcome, existing evidence and exact remaining gap for independent assessment. Do not start another exploration cycle.";
-      void live.session.steer("Host checkpoint, no new authority. Preserve all restrictions and do not replay effects. " + message)
-        .catch(() => diagnose("In-turn checkpoint delivery failed; no replacement worker started."));
-    };
     const activeTools: Array<{ name: string; callId?: string }> = [];
     const progress = (event?: TurnEvent) => {
       if (event?.type === "tool") {
@@ -426,7 +388,6 @@ export class DispatcherRuntime {
           if (index < 0) index = activeTools.findIndex(tool => tool.name === event.name && (!event.callId || !tool.callId));
           if (index >= 0) activeTools.splice(index, 1);
           if (!event.parentToolCallId && !stopping) {
-            if (index >= 0) checkpoint(event.name, !!event.error);
             const error = event.error && !activeTools.length && (event.fingerprint ?? event.evidence ?? event.detail);
             const failure = error ? event.name + "\n" + error : undefined;
             repeats = !failure ? 0 : failure === lastFailure ? repeats + 1 : 1;
