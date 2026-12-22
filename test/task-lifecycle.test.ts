@@ -12,7 +12,7 @@ import { installCommands } from "../src/commands.js";
 import { reclaimTaskBookOffline } from "../src/task-book-maintenance.js";
 import { SessionLock } from "../src/session-lock.js";
 import { mkdir } from "node:fs/promises";
-import { backgroundJobGuidance, taskLifecyclePlugin } from "../src/task-lifecycle-plugin.js";
+import { backgroundJobGuidance, offersBackgroundJobs, taskLifecyclePlugin } from "../src/task-lifecycle-plugin.js";
 import { orderViews } from "../src/order-views.js";
 import { reviewTaskLifecycleProposal } from "../src/task-lifecycle-review.js";
 import { DispatcherRuntime } from "../src/dispatcher-runtime.js";
@@ -471,6 +471,30 @@ test("order command dispatch rejects synthetic channel labels under open-admin b
   assert.equal(store.coreTask(ref.id)!.operatorStatus, "open");
   await h.accept({ ...msg(`/orders done ${ref.id}`, "owner"), id: "real-ingress" }); await h.drained();
   assert.equal(store.coreTask(ref.id)!.operatorStatus, "done");
+});
+
+test("external literal orders get immediate check guidance, not operator job authority", async t => {
+  const { store } = await storeFixture(t);
+  const h = new Harness({ runtime: new FakeRuntime(), executionStore: store, taskLifecycle: { enabled: true, explicitChatJobs: true },
+    reportContext: async input => backgroundJobGuidance(input) });
+  h.addChannel(new MemoryChannel()); h.onStateChange = async () => {}; t.after(() => h.stop(0));
+  const input = { ...msg("Check the review and sync", "external"), id: "mcp", literal: true as const };
+  assert.equal(offersBackgroundJobs(input), false);
+  assert.equal(offersBackgroundJobs({ ...input, literal: undefined }), false);
+  assert.equal(offersBackgroundJobs({ ...input, literal: undefined, operatorSurface: true }), true);
+  const session = await h.sessionFor(input.sessionKey) as import("./fakes.js").FakeSession;
+  const held = holdNextPrompt(session);
+  try {
+    await h.accept(input);
+    await held.waitForStart();
+    const instructions = session.options.at(-1)?.instructions ?? "";
+    assert.match(instructions, /Complete authorized checks now/);
+    assert.doesNotMatch(instructions, /plugin_background_job/);
+    await assert.rejects(h.scheduleConversationJob(input.sessionKey, "Check later", 1000, "sync"), /live authorized turn/);
+    await assert.rejects(h.agentBackgroundJob(input.sessionKey, "list", {}), /live authorized conversation/);
+    assert.equal(store.tasks().length, 0);
+  } finally { held.release(); }
+  await h.drained();
 });
 
 test("the agent schedules a follow-up without model approval, and only the due tick executes it", async t => {

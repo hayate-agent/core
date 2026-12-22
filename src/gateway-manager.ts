@@ -10,6 +10,11 @@ import type { SettingsService } from "./settings.js";
 import type { GatewayOverride } from "./gateway-provider.js";
 import type { GatewayFactoryContext, GatewayInstance, GatewayModule } from "./gateway-provider.js";
 
+export function messageDeliveryId(sessionKey: string, requestId: string, to: Address, text: string, attachment?: InboundAttachment): string {
+  return "message:" + createHash("sha256").update(JSON.stringify(attachment
+    ? [sessionKey, requestId, to, text, attachment] : [sessionKey, requestId, to, text])).digest("hex");
+}
+
 /** Independently versioned trusted ESM gateway factories. Not a plugin sandbox. */
 export class GatewayManager {
   private readonly active = new Map<string, GatewayInstance>();
@@ -110,8 +115,7 @@ export class GatewayManager {
       if (!info?.text || info.connected === false || (attachment && !info.files)) throw Error("Gateway messaging is unavailable or disconnected");
       if (attachment) await verifyOutboundFile(this.context.home, sessionKey, attachment);
       signal?.throwIfAborted();
-      const deliveryId = "message:" + createHash("sha256").update(JSON.stringify(attachment
-        ? [sessionKey, requestId, to, text, attachment] : [sessionKey, requestId, to, text])).digest("hex");
+      const deliveryId = messageDeliveryId(sessionKey, requestId, to, text, attachment);
       // One transport attempt, through the same delivery/activation fence as replies.
       // Stable ID is a provider hint, not an exactly-once or automatic replay claim.
       await this.harness.deliver(to, text, { deliveryId,

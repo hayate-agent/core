@@ -14,7 +14,9 @@ const gateway = (output: string) => `import {writeFile} from 'node:fs/promises';
 export default {apiVersion:1,updateAdmission:'foreground-owned',async create(){let live=false;
 return {channel:{name:'chat',messaging:{describe:()=>({text:true,connected:live,destinationFormat:'exact room ID'}),
 async destinations(){return {destinations:[{target:'room1',name:'Room'}]}}},
-async start(){live=true},async stop(){live=false},async send(to,text,meta){await writeFile(${JSON.stringify(output)},JSON.stringify({to,text,meta}))}}}}};`;
+async start(){live=true},async stop(){live=false},async send(to,text,meta){
+if(to.target==='unverified')throw Object.assign(Error('private'),{code:'unverified_target',[Symbol.for('hayate.message.notSent.v1')]:meta.deliveryId});
+await writeFile(${JSON.stringify(output)},JSON.stringify({to,text,meta}))}}}}};`;
 
 test("generic live gateway discovery and receipt-backed delivery use the real host, including removal fencing", async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "hy-gateway-message-"));
@@ -39,6 +41,8 @@ test("generic live gateway discovery and receipt-backed delivery use the real ho
   const sent = JSON.parse(await readFile(output, "utf8"));
   assert.deepEqual(sent.to, { channel: "chat", target: "room1" }); assert.equal(sent.text, "authorized");
   assert.match(sent.meta.deliveryId, /^message:/);
+  const refused = JSON.parse(await tool.execute({ action: "send", gateway: "chat", target: "unverified", text: "authorized", requestId: "refused" }, { sessionKey: "main" }));
+  assert.equal(refused.status, "not_sent"); assert.equal(refused.reason, "unverified_target");
   await settings.setGatewayPlugin("chat", { disabled: true }); await manager.request("chat"); await manager.tick();
   assert.deepEqual(manager.messagingCapabilities(), []);
   await assert.rejects(manager.sendMessage("main", "task2", { channel: "chat", target: "room1" }, "no"), /unavailable/);

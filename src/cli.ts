@@ -103,7 +103,7 @@ import { operatorRulesPlugin } from "./operator-rules-plugin.js";
 import { SudoSessions, SudoStore, sudoSecretAccess } from "./sudo.js";
 import { ConfigOverlays, configOverlayPlugin, hostConfig } from "./config-overlays.js";
 import { Components } from "./components.js";
-import { backgroundJobGuidance, taskLifecyclePlugin } from "./task-lifecycle-plugin.js";
+import { backgroundJobGuidance, offersBackgroundJobs, taskLifecyclePlugin } from "./task-lifecycle-plugin.js";
 import { taskLifecycleAuthorizer, taskEvidenceCloseAuthorizer } from "./task-lifecycle-review.js";
 import { taskPriorityPlugin } from "./task-priority-plugin.js";
 import { operatorPriorityIntent } from "./priority-intent.js";
@@ -555,6 +555,10 @@ async function main(argv: string[]): Promise<void> {
     model: config.model,
     thinking: config.thinking,
     beforeRequest: reloadRuntimeSettings,
+    offersBackgroundJobs: key => {
+      const current = harness.sessions.get(key)?.current;
+      return !!current && offersBackgroundJobs(current);
+    },
     coordinating: key => {
       const input = harness.sessions.get(key)?.current;
       return !!input && coordinating(input);

@@ -1,5 +1,5 @@
 {
-  "contentDigest": "9fc2065bc75141b762c0d5fd768f7f9a044e5313f5d1a62fb4aa35a1ca9795d9",
+  "contentDigest": "8577c3bae39692ffd0427dc44148cde8c9ec926251b15fadca2113fbf25ec59a",
   "files": [
     {
       "mode": "100644",
@@ -809,7 +809,7 @@
     {
       "mode": "100644",
       "path": "src/cli.ts",
-      "sha256": "802dcb7c883b2b4fb30f24e1a454928bf100518a9935ff36a1d906531e8ff8dd"
+      "sha256": "cdb470554dbca13240a2c3f51ea15eaa74ea94d95f0355e4c4431785a4b4bd77"
     },
     {
       "mode": "100644",
@@ -1059,7 +1059,7 @@
     {
       "mode": "100644",
       "path": "src/gateway-manager.ts",
-      "sha256": "394cded743b1c2ce6a3f9f6d06a6bbfc10104b404d2c750ce6c36066cec9a7eb"
+      "sha256": "5e027d2d7ce71652f2a3d97d75338a7b140b592b3c88d97b3d6bde29ee198264"
     },
     {
       "mode": "100644",
@@ -1079,7 +1079,7 @@
     {
       "mode": "100644",
       "path": "src/harness.ts",
-      "sha256": "d068f6f378a59703c7c013ad4b27bb582ced3811938347b9afdc4510e8d0a614"
+      "sha256": "0842732fc5c293d078af8d4f68f8728724e34cbcfd36f4f8b66fd1fd7adf5451"
     },
     {
       "mode": "100644",
@@ -1264,7 +1264,7 @@
     {
       "mode": "100644",
       "path": "src/message-plugin.ts",
-      "sha256": "a4800442794f70bc0c00d8a1fbd7c634e8204d65e4cada751de503309be1a2c7"
+      "sha256": "fbab1fe21e62676cec2a26a8fbd387a087d5fe723a1ab98bccf7c712df8d5fb5"
     },
     {
       "mode": "100644",
@@ -1569,7 +1569,7 @@
     {
       "mode": "100644",
       "path": "src/runtime/pi.ts",
-      "sha256": "df1a292f2aee2b8cf1b11484423cf8b81e1c2c0c95f0647615c175e8ffbc18ce"
+      "sha256": "3c34466a668666b3adef1d3eb9937143fb4e402f4728db6deafa3a12f5722082"
     },
     {
       "mode": "100644",
@@ -1759,7 +1759,7 @@
     {
       "mode": "100644",
       "path": "src/task-lifecycle-plugin.ts",
-      "sha256": "e8d9819c20d284c8aee9d0e5b3f838f2169f13595af6532aba66811b6266153e"
+      "sha256": "2f3485c43ab1a5442938b87af03a0f79ee7cf988f0e6d9883a39a3f3befa17bf"
     },
     {
       "mode": "100644",
@@ -2594,7 +2594,7 @@
     {
       "mode": "100644",
       "path": "test/coordinator-tools.test.ts",
-      "sha256": "4165fa40a4c7c25e1a146c4821f815461574c17a5dabda6f61572daccb0ceb06"
+      "sha256": "cc8e1f4c233b8130400c680a55908aae9a777a9c9236c218a6231d7a535b28c0"
     },
     {
       "mode": "100644",
@@ -3089,7 +3089,7 @@
     {
       "mode": "100644",
       "path": "test/gateway-messaging.test.ts",
-      "sha256": "b87e50caa0bfca7911cb5ff8493f014a3b27df63256367e05929050c2ac5052c"
+      "sha256": "e99cf7ca35e968735b65fb8688ef3de0015562769134befafb0f81d763144c9f"
     },
     {
       "mode": "100644",
@@ -3784,7 +3784,7 @@
     {
       "mode": "100644",
       "path": "test/message-plugin.test.ts",
-      "sha256": "2c042b7c4a4cb92b95291f19a512183ebe2e008afe4a98a43275b2b8d9f73345"
+      "sha256": "058ae8bb3c4ac957cfe4e3b2102a1fee1fb1e01e51e58bf941195404bcaada97"
     },
     {
       "mode": "100644",
@@ -5139,7 +5139,7 @@
     {
       "mode": "100644",
       "path": "test/task-lifecycle.test.ts",
-      "sha256": "d1696922c50c9bce000bdd0f768edcc9633fae3037277cad6e93cb4b573af2e6"
+      "sha256": "7f5a23ad323fa407413ec2c8fa2497cc88db5720584ac5ea6f51a3998ab9d20c"
     },
     {
       "mode": "100644",
@@ -5905,5 +5905,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "e51156dc9c33b93c074c18cafda11187867281e5",
   "schema": 1,
-  "sourceSHA": "d8feec794bddb4dfed393a7b01ae33bdd4a57d18"
+  "sourceSHA": "a73127790c4e49a3a9ef50d29a353a38e024346c"
 }

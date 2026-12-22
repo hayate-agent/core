@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, readFile, readdir } from "node:fs/promises";
@@ -60,6 +61,22 @@ test("concurrent identical retries make only one transport attempt", async t => 
   const f = await fixture(t), tool = await f.open();
   const receipts = await Promise.all(Array.from({ length: 8 }, () => tool.execute(send, { sessionKey: "main" })));
   assert.equal(new Set(receipts).size, 1); assert.equal(f.calls, 1);
+});
+
+test("only a delivery-bound pre-dispatch failure is not_sent, durable and redacted", async t => {
+  const f = await fixture(t), tool = await f.open(); let calls = 0;
+  const id = "message:" + createHash("sha256").update(JSON.stringify(["main", send.requestId,
+    { channel: send.gateway, target: send.target }, send.text])).digest("hex");
+  f.gateways.sendMessage = async () => {
+    calls++;
+    throw Object.assign(Error("private"), { code: "unverified_target", [Symbol.for("hayate.message.notSent.v1")]: id });
+  };
+  const receipt = JSON.parse(await tool.execute(send, { sessionKey: "main" }));
+  assert.equal(receipt.status, "not_sent"); assert.equal(receipt.reason, "unverified_target");
+  assert.doesNotMatch(JSON.stringify(receipt), /private/);
+  assert.deepEqual(JSON.parse(await (await f.open()).execute(send, { sessionKey: "main" })), receipt);
+  assert.equal(calls, 1);
+  assert.equal(JSON.parse(await tool.execute({ ...send, requestId: "another" }, { sessionKey: "main" })).status, "uncertain");
 });
 
 test("unknown external effect is retained as uncertain and never automatically replayed", async t => {
