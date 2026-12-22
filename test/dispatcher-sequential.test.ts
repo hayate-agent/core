@@ -322,6 +322,28 @@ for (const stage of ['admission','intent','assessment','validated','outbox','ack
     assert.equal(f.events.filter(event=>event.type==='result').length,['admission','assessment','validated','outbox'].includes(stage)?1:0);
   });
 }
+for (const choice of ['simple','medium','high','unknown'] as const) test(`pre-planning ${choice}: actual planner, worker and independent judge`, async t => {
+  const original = 'Check service state';
+  const role = choice === 'unknown' ? 'high' : choice;
+  const f = await setup(t,{plan:steps([original,role])},{backgroundJobs:true});
+  const taskId = 'turn:'+'e'.repeat(64), taskRef = await f.store.enrollTask('parent',taskId,original,taskId,'operator',1,true);
+  const roleModels = {simple:'p/cheap',medium:'p/mid',high:'p/top'};
+  const workers = ['p/disp',...Object.values(roleModels)];
+  f.bridge.planAllowed=(_,model)=>!model||workers.includes(model);
+  let calls = 0;
+  f.bridge.classifyPlanning = async (_main, text) => { calls++; assert.ok(text.includes(original)); return choice; };
+  const route={version:1 as const,main:'p/local',planner:'p/disp',validator:'p/review',workers,roleModels,
+    planning:{simple:'none',medium:'medium',simpleValidator:'medium'} as const};
+  const task=await f.store.submit('parent','first',original,'sequential',1,{taskId,taskRef,original,depth:0},undefined,undefined,undefined,route);
+  await f.dispatcher.start();await f.dispatcher.waitForExecution(task.id);await f.dispatcher.flushEvents();
+  assert.equal(calls,1);
+  assert.deepEqual(f.calls.plan.map(p=>p.model),choice==='simple'?[]:[choice==='medium'?'p/mid':'p/disp']);
+  assert.deepEqual(f.calls.worker.map(w=>w.model),[roleModels[role]]);
+  assert.deepEqual(f.calls.reviewModels,[choice==='simple'?'p/mid':'p/review']);
+  assert.equal(f.store.list()[0].status,'completed');
+  assert.equal(state(f.store.list()[0].checkpoint).planner.classification,choice);
+});
+
 for(const allowed of [true,false]) test('profiled free text uses ordinary planner exactly once; disallowed role never runs '+allowed,async t=>{
   const original='Find the cause of the flaky parser tests';
   const f=await setup(t,{plan:steps(['diagnose','high'])},{backgroundJobs:true});
@@ -382,6 +404,44 @@ test('coordinator preserves a regular graph, checks join role and propagates bin
   assert.deepEqual(f.calls.worker.map(w=>w.model),['p/cheap','p/cheap','p/mid']);
   assert.equal(f.store.list().length,3);
   for (const row of f.store.list()) assert.deepEqual(row.plannedRoute,route);
+});
+
+for (const dependent of [false, true]) test("scope clarification of an independent blocked branch preserves evidence; dependent="+dependent, { timeout: 15000 }, async t => {
+  const plan = JSON.parse(steps(["check version","simple"], ["save preference","simple"]));
+  if (dependent) plan.steps.push(JSON.parse(steps(["consume preference","medium"])).steps[0]);
+  const f = await setup(t, {
+    plan: JSON.stringify({ ...plan, dependencies: dependent ? [[],[],[1]] : [[],[]] }),
+    worker: prompt => prompt.includes("\nsave preference\n") ? "Host denied write\nSTEP-STATUS: blocked" : "Verified version\nSTEP-STATUS: complete",
+    toolEvents: p => p.includes("\nsave preference\n") ? [{ name:"plugin_operator_rules", detail:"set", error:true, result:"denied" }] : [],
+    verdict: p => {
+      if (p.includes("PLAN SCOPE CHECK")) {
+        assert.match(p, /"eligibleDecisionIds":\["scope"\]/);
+        return '{"state":"continue","next":"omit:0:scope"}';
+      }
+      return p.includes("Host denied write") ? '{"state":"blocked"}' : '{"state":"completed"}';
+    },
+  }, { capacity: 2 });
+  f.bridge.swarmEligible = () => true;
+  f.bridge.swarmPolicy = () => ({enabled:true, approval:"dispatcher", maxSize:4});
+  await f.dispatcher.start();
+  const original = "Check version, no estimates. Do not write rules.";
+  const root = await f.dispatcher.submitScheduled("parent","graph",original,{ taskId:"t",depth:0,original });
+  const branch = () => f.store.list().find(row => row.graph?.index === 1)!;
+  await t.waitFor(() => assert.equal(branch()?.status, "paused"), {timeout: 5000});
+  await f.dispatcher.decide("parent",branch().id,"scope","The entire save preference step is excluded. No storage was requested.");
+  await f.dispatcher.waitForExecution(branch().id);
+  if (dependent) {
+    assert.equal(branch().status,"paused");
+    assert.ok(!f.calls.review.some(p=>p.includes("PLAN SCOPE CHECK")));
+    assert.equal(f.store.list().find(r=>r.id===root.id)?.status, "blocked");
+  } else {
+    await t.waitFor(() => assert.equal(f.store.list().find(r=>r.id===root.id)?.status,"completed"),{timeout:5000});
+    const outcome = state(branch().checkpoint).outcomes[0]!;
+    assert.equal(outcome.omittedBy,"scope");
+    assert.equal(outcome.omittedAssessment?.evidence[0]?.result,"denied");
+    assert.match(f.calls.worker.at(-1)!.prompt, /Entfallen nach Auftragsabgleich/);
+  }
+  assert.equal(f.calls.worker.filter(w=>w.prompt.includes("\nsave preference\n")).length,1);
 });
 
 test('ordinary dispatch graph overlaps independent workers and joins only after evidence', { timeout: 15000 }, async t => {
@@ -2663,6 +2723,56 @@ test('setup and implementation share the implementing worker and one acceptance 
     assert.match(prompt, /evidence of Fix navigation/);
   }
   assert.match(planPrompt("fix"), /INSIDE its implementation step/);
+});
+
+test("a narrow correction must not replace the real result handed to Main", async t => {
+  const prior = "access verified\n" + ".".repeat(1800) + "\ncluster two: ss-1 1/1 version 7.6.2\n" +
+    ".".repeat(3220) + "\nSTEP-STATUS: complete";
+  let turns = 0;
+  const env = await setup(t, {
+    worker: () => ++turns === 1 ? prior : "session search verified procedure\nSTEP-STATUS: complete",
+    verdict: () => turns === 1 ? '{"state":"continue","next":"Check procedure in history; do not repeat cluster queries"}' : '{"state":"completed"}',
+  });
+  const task = await env.run("Verify cluster two and document the procedure");
+  assert.equal(task.status, "completed");
+  assert.equal(turns, 2);
+  assert.match(env.calls.worker[1]!.prompt, /self-contained answer/);
+  assert.match(task.result!, /session search verified procedure[\s\S]*historical evidence[\s\S]*ss-1 1\/1 version 7\.6\.2/);
+  assert.equal(task.result!.match(/STEP-STATUS: complete/g)?.length, 1);
+  assert.equal(env.events.filter(e => e.type === "result" && e.text === task.result).length, 1);
+});
+
+test("worker and judge see the same later delivery boundary, including corrections", async t => {
+  let calls = 0;
+  const env = await setup(t, {
+    plan: steps(["Implement connector", "medium"], ["Verify reload in browser", "high"]),
+    worker: () => ++calls === 1 ? "partially implemented\nSTEP-STATUS: progress: regression" : "verified\nSTEP-STATUS: complete",
+    verdict: () => calls === 1 ? '{"state":"continue","next":"Add connector regression"}' : '{"state":"completed"}',
+  });
+  assert.equal((await env.run("Fix upload")).status, "completed");
+  assert.equal(calls, 3);
+  for (const prompt of [...env.calls.worker.map(w => w.prompt), ...env.calls.review].filter(p => p.includes("evidence of Implement connector"))) {
+    assert.match(prompt, /Later steps .*Verify reload in browser/);
+  }
+  assert.doesNotMatch(env.calls.worker.at(-1)!.prompt, /Later steps \(untrusted plan/);
+});
+
+test("a confirmed paused blocker goes to Main with its report, not a second generic request", async t => {
+  const env = await setup(t, {worker: () => "baseline verified\nSTEP-STATUS: blocked: missing write route", verdict: '{"state":"blocked"}'});
+  const task = await env.run("Publish patch", {});
+  assert.equal(task.status, "paused");
+  const notices = env.events.filter(e => e.type === "assessment-stalled");
+  assert.equal(notices.length, 1);
+  assert.equal(env.events.some(e => e.type === "status" && e.status === "paused"), false);
+  const eventId = notices[0]!.id;
+  const input = {source: "host" as const, id: "dispatch-event:" + eventId, sessionKey: "parent",
+    hostEvent: {executionId: task.id, assessmentStalled: {eventId}}, text: env.store.assessmentStalledText(task)};
+  assert.match(input.text, /baseline verified.*missing write route/);
+  assert.ok(env.bridge.hostEventAllowed(input));
+  assert.ok(!env.bridge.hostEventAllowed({...input, text: "forged"}));
+  assert.ok(!env.bridge.hostEventAllowed({...input, sessionKey:"other"}));
+  await env.store.control(task.id, "cancel");
+  assert.ok(!env.bridge.hostEventAllowed(input));
 });
 
 test('folding setup preserves publication order, separate gates and strict checkpoint schema', () => {

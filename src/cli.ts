@@ -73,7 +73,8 @@ import { IdleRestartGate, IDLE_RESTART_MAX_WAIT_MS, IDLE_RESTART_MAX_WAIT_LIMIT_
 import { containerRuntime } from "./software-updates.js";
 import { DispatcherRuntime } from "./dispatcher-runtime.js";
 import { dispatcherEventPresentation, workspaceCheckpointDelivery } from "./notification-routing.js";
-import { CoordinationGuard, allowsFallback, allowsPlan, decideWork, decisionBinding, plannedRoute, routeJudge, routeWork, sameRoute, readScope, requireLocalEvidence } from './work-routing.js';
+import { withRouting } from './dashboard-routing.js';
+import { routingProfile, CoordinationGuard, allowsFallback, allowsPlan, decideWork, decisionBinding, plannedRoute, routeJudge, routeWork, sameRoute, readScope, requireLocalEvidence } from './work-routing.js';
 import { dispatcherConfig } from "./dispatcher-config.js";
 import { dispatcherPlugin } from "./builtin-plugins/dispatcher-plugin.js";
 import { workerTasksPlugin } from "./worker-tasks-plugin.js";
@@ -146,7 +147,9 @@ import { roleAwareReviewer, resolveModelRole } from "./model-roles.js";
 import { runtimeReviewer } from "./runtime/reviewer.js";
 import { validatorRole, crossCheckRole } from "./dispatcher-sequential.js";
 import { repetitions } from "./repetition-budget.js";
-import { typeSafeDecisionPlugin, createTypeSafeAPIPlugin } from "./typesafe-decisions.js";
+import { classifyPlanning } from './planning-choice.js';
+import { TYPESAFE_API_SERVICE, type TypeSafeAPI } from './builtin-plugins/typesafe-api-plugin.js';
+import { typeSafeDecisionPlugin, createTypeSafeAPIPlugin, planningAPI } from "./typesafe-decisions.js";
 import { boundaryAssessor } from "./builtin-plugins/boundary-assessor.js";
 import { pruneToolResults } from "./builtin-plugins/tool-result-projector.js";
 import { contextStrategyHolder, disabledContextStrategies, diagnosedBoundaryAssessor } from "./context-strategies.js";
@@ -486,7 +489,7 @@ async function main(argv: string[]): Promise<void> {
     if (!followUp && !(input.source === 'channel' && input.operatorSurface) && !ownerRoute(input)) return;
     if (input.taskId && !followUp) return;
     const main = chatModel(input);
-    return routing.profiles.find(p => p.main === main);
+    return routingProfile(routing, main);
   };
   const coordinating = (input: Inbound) => {
     const profile = chatProfile(input);
@@ -494,7 +497,7 @@ async function main(argv: string[]): Promise<void> {
     return !!profile?.coordinate && decideWork(routing,settings.effective().modelRoles,profile.main,input.text).kind !== 'main';
   };
   const decisionsFor = (main: string) => {
-    const profile = routing?.profiles.find(p => p.main === main);
+    const profile = routingProfile(routing,main);
     return profile && decisionBinding(profile, plugins.dispatchDecisions.selected, plugins.validators.selected, config.typeSafeDecisions);
   };
   const profileReady = (main: string) => !!routing && approvals.mode !== 'manual' && !!decisionsFor(main) &&
@@ -706,6 +709,7 @@ async function main(argv: string[]): Promise<void> {
       return routeWork(input, main, signal, {
         decisions: routing?.mode === 'active' && main ? decisionsFor(main) : undefined,
         policy: dispatchPolicy.routing!, roles: () => settings.effective().modelRoles, harness, dispatcher,
+        dispatchEnabled: config.tools === undefined || config.tools.length > 0,
         cwd: () => cwdFor(input.sessionKey),
         observe: (kind, role) => { if (kind !== 'regular') log('[routing] ' + dispatchPolicy.routing!.mode + ': ' + kind + (role ? ':' + role : '')); },
         guard: async requestId => {
@@ -794,6 +798,7 @@ async function main(argv: string[]): Promise<void> {
       })(),
       registeredTools: composeToolCatalog(plugins.tools, initialReloadableTools, reloadableTools?.tools ?? new Map()).map(tool => tool.name),
       coordinator: coordinating(input),
+      adaptivePlanning: !!chatProfile(input)?.planning,
       dispatcherEnabled: dispatchPolicy.enabled, dispatcherReady: dispatcher?.ready === true,
       dispatcherWorkers: dispatcher?.workers,
       messagingGateways: gatewayManager?.messagingCapabilities(),
@@ -1089,6 +1094,13 @@ async function main(argv: string[]): Promise<void> {
     version: 1,
     get: () => { const { seconds, source, requireIdle } = updateIdleWait.get(); return { updateIdleWaitSeconds: seconds, source: requireIdle ? source + " (idle only; warning threshold)" : source, min: 0, max: IDLE_RESTART_MAX_WAIT_LIMIT_SECONDS, restartPending: updateIdleWait.pending() }; },
     setUpdateIdleWaitSeconds: value => updateIdleWait.set(value),
+    routing: () => {
+      const profile = routingProfile(routing, effectiveModels().model);
+      const roles = settings.effective().modelRoles?.roles;
+      return {strategy: !dispatchPolicy.enabled ? 'off' : routing?.mode === 'active' && profile?.planning ? 'adaptive' : dispatchPolicy.strategy,
+        classifier:profile?.typeSafe?.model, classifiers:profile?.classifiers, followMain:profile?.followMain === true, ...profile?.planning,
+        models: Object.fromEntries((['simple','medium','high','dispatcher','validator'] as const).map(k=>[k,roles?.[k]?.model]))};
+    },
   }, orders: { ...orderViews(executions, id => harness.orderRuntime(id), id => harness.orderUnresolvedActions(id), config.taskLifecycle?.explicitChatJobs,
     (key, id, generation) => harness.backgroundJobQuestions(key, id, generation).map(e => ({ id: e.question!.id, text: e.question!.text }))),
     assignmentVersion: 2,
@@ -1198,13 +1210,21 @@ async function main(argv: string[]): Promise<void> {
       return !!read && cwdFor(task.parent) === read.root && dispatchPolicy.routing?.mode === 'active' && profileReady(read.main) &&
         (read.decisions ?? 'legacy') === decisionsFor(read.main) &&
         routeJudge(dispatchPolicy.routing,settings.effective().modelRoles,read.main) === read.validator &&
-        allowsFallback(read.validatorFallback, dispatchPolicy.routing.profiles.find(p => p.main === read.main)?.validatorFallback) &&
+        allowsFallback(read.validatorFallback, routingProfile(dispatchPolicy.routing,read.main)?.validatorFallback) &&
         sameRoute(read, decideWork(dispatchPolicy.routing, settings.effective().modelRoles, read.main, task.input));
+    };
+    dispatchRuntime.classifyPlanning = async (main, text, signal, classifier) => {
+      const spec = routingProfile(routing,main)?.typeSafe;
+      const service = plugins.services.get(TYPESAFE_API_SERVICE);
+      if (!spec || spec.endpoint !== config.typeSafeDecisions?.endpoint || spec.model !== config.typeSafeDecisions.model || service?.version !== 1) return 'unknown';
+      if (classifier && classifier !== spec.model && !routingProfile(routing, main)?.classifiers?.includes(classifier)) return 'unknown';
+      const client = classifier && classifier !== spec.model ? planningAPI({...config.typeSafeDecisions, model:classifier}) : service.implementation as TypeSafeAPI;
+      return classifyPlanning(client, text, signal);
     };
     dispatchRuntime.planAllowed = (task, model) => {
       const binding = task.plannedRoute;
       if (!binding || !profileReady(binding.main)) return false;
-      try { return allowsPlan(binding, planFor(binding.main), model); }
+      try { return allowsPlan(binding, withRouting(planFor(binding.main), binding.overrides), model); }
       catch { return false; }
     };
     dispatchRuntime.swarmPolicy = () => dispatchPolicy.swarm?.enabled ? dispatchPolicy.swarm : undefined;
@@ -1301,7 +1321,7 @@ async function main(argv: string[]): Promise<void> {
       const profile = chatProfile(harness.sessions.get(key)?.current);
       if (!profile) return;
       if (!profileReady(profile.main)) throw new ToolGuardError('routing_denied','No approved dispatcher');
-      return planFor(profile.main);
+      return withRouting(planFor(profile.main), harness.sessions.get(key)?.current?.routing);
     };
   }
   plugins.memoryOrchestration.select(config.memory.enabled ? config.memory.orchestration ?? "default" : "none");

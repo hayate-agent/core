@@ -31,6 +31,7 @@ export interface PluginPanel {
 import { validAssignment } from './task-lifecycle.js';
 /** Remote transport input; routing/source fields are owned by the host. */
 export interface PluginMessage {
+  routing?: import('./dashboard-routing.js').RoutingOverrides;
   assignment?: Omit<import('./task-lifecycle.js').AssignmentBinding,'input'>;
   session: string;
   target: string;
@@ -112,6 +113,10 @@ function wrapChannel(channel: PluginChannel): Channel {
         replyTo: { channel: name, target: message.target, thread: message.thread },
         ...(typeof message.sentAt === "number" && Number.isSafeInteger(message.sentAt) && message.sentAt > 0 ? { sentAt: message.sentAt } : {}),
       };
+      if (message.routing !== undefined) {
+        if (name !== 'workspaces' || message.sender !== 'operator' || message.session !== message.target) throw Error('Invalid routing ingress');
+        input.routing = routingOverrides(message.routing);
+      }
       if (message.assignment !== undefined) {
         if (name !== 'workspaces' || message.sender !== 'operator' || message.target !== message.session || !input.id ||
             !input.id.startsWith(input.sessionKey+':')) throw Error('Invalid assignment ingress');
@@ -229,7 +234,9 @@ export interface PluginService { version: number; implementation: unknown }
 export interface PluginServices { get(name: string): PluginService | undefined }
 
 /** Version 1: the maximum wait for an idle moment before an automatic update restart. */
+import { routingOverrides } from './dashboard-routing.js';
 export interface HostAgentSettings {
+  routing?(): unknown;
   readonly version: 1;
   get(): { updateIdleWaitSeconds: number; source: string; min: number; max: number; restartPending: boolean };
   /** undefined restores the installation default. Rejects values outside min..max. */

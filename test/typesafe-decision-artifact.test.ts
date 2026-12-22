@@ -26,10 +26,10 @@ test("built shared transport, both decision exports and host hooks register with
       assert.equal(network.mock.callCount(), 0);
     } finally { await host.stop(); }
   }
-  const { TYPESAFE_BANKS, registeredBank } = await import(artifact("builtin-plugins/typesafe-question-banks"));
+  const { TYPESAFE_BANKS, registeredBank, PLANNING_BANK } = await import(artifact("builtin-plugins/typesafe-question-banks"));
   assert.ok(Object.isFrozen(TYPESAFE_BANKS));
-  assert.deepEqual(Object.keys(TYPESAFE_BANKS).sort(), [COMPLETION_BANK.id, DISPATCH_BANK.id, READY_BANK.id].sort());
-  for (const bank of [COMPLETION_BANK, DISPATCH_BANK, READY_BANK]) {
+  assert.deepEqual(Object.keys(TYPESAFE_BANKS).sort(), [COMPLETION_BANK.id, DISPATCH_BANK.id, READY_BANK.id, PLANNING_BANK.id].sort());
+  for (const bank of [COMPLETION_BANK, DISPATCH_BANK, READY_BANK, PLANNING_BANK]) {
     assert.equal(registeredBank(bank), bank);
     assert.equal(registeredBank({ ...bank, id: bank.id.replace(/_v1$/, "_v999") }), undefined);
     assert.equal(registeredBank({ ...bank, choices: Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`choice_${i}`, "too many"])) }), undefined);
