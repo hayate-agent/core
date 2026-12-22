@@ -92,6 +92,25 @@ test('a delivered result alone cannot certify missing steps or a swarm with gaps
   row.checkpoint = JSON.stringify({ v: 1, swarm: { members: [{ id: 'm1' }], results: { m1: { verdict: 'gap' } } } });
   assert.deepEqual(show(), { phase: 'unresolved' });
 });
+test('a retained assessment stall does not hide current work or the next check after a decision', () => {
+  const row = { id: 'a', parent: 'p', strategy: 'sequential', status: 'blocked',
+    diagnosticCode: 'assessment-stalled', lastWorkerReportAt: 10 } as Execution;
+  const show = () => dispatchView(row, [row], () => true, 20);
+  assert.equal(show()?.phase, 'held');
+  row.status = 'ready';
+  row.assessmentRetryAt = 50;
+  assert.deepEqual(show(), { phase: 'retry', nextAt: 50, lastWorkerReportAt: 10 });
+  delete row.assessmentRetryAt;
+  row.status = 'running';
+  assert.equal(show()?.phase, 'unresolved');
+  row.token = 'current';
+  assert.equal(show()?.phase, 'executing');
+  row.checkpoint = JSON.stringify({ outcomes: [], assessment: { index: 0, reply: 'report' } });
+  assert.equal(show()?.phase, 'checking');
+  assert.equal(dispatchView(row, [row], () => true, 20, 'binding_revoked')?.phase, 'held');
+  assert.equal(row.diagnosticCode, 'assessment-stalled');
+});
+
 test('scope, generation, missing and cyclic graph edges fail closed', () => {
   const row = (id: string, index: number, waitingOn?: string) =>
     ({

@@ -642,6 +642,22 @@ export class PiSession implements RuntimeSession {
           // message. A further restart must still be able to identify that request.
           await this.session.sendCustomMessage({ customType: RECOVERY_CONTINUATION_TYPE, content: text, display: false }, { triggerTurn: true });
         } else await this.session.prompt(text, { source: "rpc", images: options.images });
+        // Some providers stop with only reasoning when tools disappear after
+        // a tool batch. Request the missing report once, before releasing the
+        // original turn. Keep the active checkpoint's tool fence and route.
+        if (this.slot.stepReport === "active" && last?.stopReason === "stop" &&
+            !last.content.some(c => c.type === "toolCall" || (c.type === "text" && c.text.trim()))) {
+          await this.session.waitForIdle();
+          assertDurableResultFence(this.slot);
+          if (!turn.aborted) {
+            options.beforeExecution?.();
+            await this.session.sendCustomMessage({
+              customType: "dispatch-step-report",
+              display: false,
+              content: "Host checkpoint: the last response had no visible report. Using only the tool results already in this session, write the concrete findings and remaining gap now. End with the original STEP-STATUS line. No tool calls, no repeated actions, no new authority.",
+            }, { triggerTurn: true });
+          }
+        }
       } finally {
         await this.session.waitForIdle();
         if (this.slot.resultPersistenceFailed) throw Error("Tool result persistence failed; execution fenced");

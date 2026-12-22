@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { fauxAssistantMessage, fauxProvider, fauxThinking, fauxToolCall, getCurrentSystemPrompt, getCurrentTools,
+import { type TranscriptContext, fauxAssistantMessage, fauxProvider, fauxThinking, fauxToolCall, getCurrentSystemPrompt, getCurrentTools,
   InMemoryCredentialStore, InMemoryModelsStore } from "@earendil-works/pi-ai";
 import { PiRuntime } from "../src/runtime/pi.js";
 import { Harness } from "../src/harness.js";
@@ -13,8 +13,10 @@ import { DispatcherRuntime } from "../src/dispatcher-runtime.js";
 import { Dispatcher } from "../src/dispatcher.js";
 import { legacyValidatorRegistry } from "./completion-selected.js";
 
-for (const scenario of ["report", "cutoff", "empty-cutoff"]) test("SDK: independent assessment and next step exactly once; "+scenario, {timeout:30000}, async t => {
-  const cutoff = scenario !== "report", empty = scenario === "empty-cutoff";
+for (const scenario of ["report", "cutoff", "empty-cutoff", "silent-stop", "twice-silent"]) test("SDK: independent assessment and next step exactly once; "+scenario, {timeout:30000}, async t => {
+  const cutoff = scenario.endsWith("cutoff"), empty = scenario === "empty-cutoff";
+  const silent = scenario === "silent-stop" || scenario === "twice-silent";
+  const reported = !cutoff && scenario !== "twice-silent";
   const cwd = await mkdtemp(path.join(os.tmpdir(),"step-checkpoint-"));
   const prior = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = cwd;
@@ -51,9 +53,15 @@ for (const scenario of ["report", "cutoff", "empty-cutoff"]) test("SDK: independ
     ...Array.from({length:empty ? 0 : 12},(_,i)=>read(i+1)),
     ctx=>{
       seen.push("report:"+getCurrentTools(ctx.messages).length+":"+getCurrentSystemPrompt(ctx.messages).includes("tool-free STEP-STATUS"));
+      if (silent) return fauxAssistantMessage(fauxThinking("private test marker"), {stopReason:"stop"});
       if (cutoff) return fauxAssistantMessage(fauxThinking("private test marker"), {stopReason:"length"});
       return fauxAssistantMessage("Checked entries 1-12. Last value: entry 12\nSTEP-STATUS: progress: check entry 13");
     },
+    ...(silent ? [(ctx: TranscriptContext)=>{
+      seen.push("recover:"+getCurrentTools(ctx.messages).length+":"+JSON.stringify(ctx.messages).includes("entry 12"));
+      return scenario === "twice-silent" ? fauxAssistantMessage("", {stopReason:"stop"})
+        : fauxAssistantMessage("Checked entries 1-12. Last value: entry 12\nSTEP-STATUS: progress: check entry 13");
+    }] : []),
     ctx=>{
       seen.push("judge:"+JSON.stringify(ctx.messages).includes("Last value: entry 12"));
       const prompt = ctx.messages.flatMap(m => typeof m.content === "string" ? [m.content]
@@ -88,7 +96,7 @@ for (const scenario of ["report", "cutoff", "empty-cutoff"]) test("SDK: independ
     await dispatcher.start();await dispatcher.waitForExecution(task.id);await dispatcher.flushEvents();
     const result = store.list("chat")[0]!;
     assert.equal(result.status,"completed",JSON.stringify({errors,seen,reads,code:result.diagnosticCode}));
-    assert.deepEqual(seen,[empty ? "report:1:false" : "report:0:true","judge:"+!cutoff,"reportRecorded:"+!cutoff,"retainedCutoff:"+cutoff,"notice:"+cutoff,"feedback:"+cutoff,"resume:true","next:true"]);
+    assert.deepEqual(seen,[empty ? "report:1:false" : "report:0:true",...(silent ? ["recover:0:true"] : []),"judge:"+reported,"reportRecorded:"+reported,"retainedCutoff:"+cutoff,"notice:"+cutoff,"feedback:"+cutoff,"resume:true","next:true"]);
     assert.deepEqual(reads,Array.from({length:14},(_,i)=>"read:"+(i+1)).slice(empty ? 12 : 0));
     assert.equal(JSON.parse(result.checkpoint!).outcomes.length,2);
   } finally { await dispatcher.stop();await host.stop(1000); }
