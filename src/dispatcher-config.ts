@@ -16,6 +16,7 @@ export interface DispatcherConfig {
   enabled: boolean;
   strategy: string;
   routing?: RoutingPolicy;
+  supervision?: import('./worker-supervision.js').SupervisionPolicy;
   /** Independent decision provider; omission preserves legacy configurations. */
   decisionProvider?: string | false;
   /** Explicit operator declaration: the configured runtime/backend supports concurrency. */
@@ -57,6 +58,12 @@ export function swarmConfig(value: unknown): DispatcherSwarmConfig {
 export function dispatcherConfig(value?: Partial<DispatcherConfig>): DispatcherConfig {
   if (value !== undefined && (!value || typeof value !== "object" || Array.isArray(value))) throw Error("Invalid dispatcher configuration");
   const config = { enabled: false, strategy: "direct", concurrentRequests: false, capacity: 4, countAuxiliaryRuns: false, retentionDays: 7, workerRetryMax: 12, ...value };
+  if (config.supervision !== undefined) {
+    const p = config.supervision;
+    if (!p || typeof p !== 'object' || Array.isArray(p) || Object.keys(p).some(k=>!['calls','seconds','similar','timeoutMs'].includes(k)) ||
+        ![p.calls,p.seconds,p.similar,p.timeoutMs].every(n=>Number.isSafeInteger(n) && n>0) || p.similar < 2 || p.similar > p.calls || p.timeoutMs > 30000)
+      throw Error('Invalid dispatcher supervision policy');
+  }
   if (config.routing !== undefined) {
     validateRouting(config.routing);
     if (config.routing.mode !== 'off' && (!config.enabled || config.strategy !== 'sequential')) throw Error('Work routing requires sequential dispatcher');

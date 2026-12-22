@@ -2,7 +2,7 @@ import { trace as routeTrace } from './benchmark/route-trace.js';
 import type { AdmissionReason } from './execution.js';
 import { recoveryBlock, type ExecutionRecoveryPolicy } from "./execution-recovery.js";
 import { validateWorkerPin } from "./model-roles.js";
-import { executionDecisionRevision, ExecutionClaimConflict, ExecutionDecisionConflict, ExecutionDeadlineExpired, ExecutionWorkerFailure, ExecutionAssessmentHold, ExecutionAssessmentStalled, type Execution, type ExecutionEvent, type ExecutionStore } from "./execution.js";
+import { executionRecoveryHash, executionDecisionRevision, ExecutionClaimConflict, ExecutionDecisionConflict, ExecutionDeadlineExpired, ExecutionWorkerFailure, ExecutionAssessmentHold, ExecutionAssessmentStalled, type Execution, type ExecutionEvent, type ExecutionStore } from "./execution.js";
 import { toolGuardDenialReason } from "./tool-guard-error.js";
 import { PriorityScheduler, type TaskPriority } from "./task-priority.js";
 
@@ -34,6 +34,7 @@ export interface DispatcherStrategy {
   version: number;
   replaySafe: boolean;
   reconcile?: boolean;
+  rebind?(task:Readonly<Execution>,authorize:()=>void,request?:{fingerprint:string;evidence:string}):Promise<import('./worker-rebind.js').Rebind>;
   /** Trusted strategy preparation, persisted before an opaque worker intent. */
   prepareWorker?(task: Readonly<Execution>): Promise<void>;
   refreshAssessment?: import("./execution-recovery.js").RecoveryStrategy["refreshAssessment"];
@@ -415,6 +416,23 @@ export class Dispatcher {
       if (pending) void pending.then(() => this.kick()).catch(this.report);
       else void this.kick().catch(this.report);
     }
+  }
+  async rebindWorker(task:Execution, request?:{requestId:string;fingerprint:string;evidence:string}) {
+    if(request && task.rebind?.requestId===request.requestId){
+      if(task.rebind.fingerprint!==request.fingerprint||task.rebind.evidence!==request.evidence)throw Error('Recovery identity conflict');
+      return {id:task.id,recorded:true,replayed:true};
+    }
+    const hash=executionRecoveryHash(task),strategy=this.strategyFor(task);
+    if(!strategy?.rebind || !strategy.reconcile || task.status!=='blocked'||task.diagnosticCode!=='assessment-blocked'||task.token||task.parentStopped||task.ownershipHold||task.recoveryEnrollment==='held-legacy'||task.question||task.recoveryGrant||task.rebind) throw Error('Ineligible recovery');
+    const authorize=()=>{
+      const current=this.store.findExecution(row=>row.id===task.id,task.parent);
+      if(!current||executionRecoveryHash(current)!==hash||this.active.has(task.id)||this.stopped||this.admissionFenced()||!this.parentEnabled(task.parent)||!this.store.executionTaskAllowed(task)||this.store.parentTakeoverActive(task)||this.store.admission(task)==='technical_blocker'||
+        task.dependency?.expiresAt!==undefined&&task.dependency.expiresAt<=Date.now()||recoveryBlock(task,strategy,this.recoveryPolicy))throw Error('Stale or held recovery');
+    };
+    authorize();const change=await strategy.rebind(task,authorize,request);authorize();
+    if(!request)return {id:task.id,fingerprint:change.fingerprint,from:task.intent?.route,to:change.worker};
+    await this.store.continueReconciled(task.parent,task.id,request.requestId,hash,request.evidence,request.fingerprint,authorize,false,change);
+    await this.kick();return {id:task.id,recorded:true,to:change.worker,effectReplayGranted:false};
   }
   async continueReconciled(parent: string, id: string, requestId: string, executionHash: string, evidence: string, fingerprint: string, resumePaused = false): Promise<void> {
     if (this.active.has(id) || !this.parentEnabled(parent) || this.admissionFenced()) throw Error("Execution owner or host remains active/fenced");

@@ -33,7 +33,7 @@ export function planningAPI(config: TypeSafeAPIConfig & { minConfidence?: number
   const { minConfidence, ...transport } = config;
   const floor = typeSafeMinConfidence(minConfidence);
   const wire = createTypeSafeAPI(transport);
-  const api: TypeSafeAPI = { async choose(bank, state, signal, failure, uncertainty) {
+  const api: TypeSafeAPI = { progress: wire.progress, async choose(bank, state, signal, failure, uncertainty) {
     let low: { choice: string; confidence: number } | undefined;
     const choice = await wire.choose(bank, state, signal, failure, detail => {
       if (detail?.reason === "low_confidence") low = { choice: detail.choice, confidence: detail.confidence };

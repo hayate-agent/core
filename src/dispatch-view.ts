@@ -46,6 +46,8 @@ export interface DispatchView {
     | 'stopped'
     | 'unresolved';
   reason?: import('./execution.js').AdmissionReason;
+  automaticResume?: false;
+  assessmentStep?: number;
   causeStep?: number;
   lastWorkerReportAt?: number;
   lastMilestoneAt?: number;
@@ -62,6 +64,10 @@ export function dispatchView(
   now: number,
   reason?: import('./execution.js').AdmissionReason,
 ): DispatchView | undefined {
+  // Parent ownership is transient. Do not mask a persistent hold or imply
+  // that ending the parent turn will enqueue a paused execution.
+  if (reason === 'parent_active' && (task.status === 'paused' || task.status === 'blocked'))
+    reason = task.intent ? 'effects_unknown' : undefined;
   const seen = new Set<string>();
   let row = task;
   const assignment = planAssignment(task);
@@ -137,7 +143,9 @@ export function dispatchView(
   // A scoped decision can wake a retained assessment without erasing its
   // diagnostic history. Only a still-blocked execution is held by that stall.
   if (row.status === 'blocked' && row.diagnosticCode === 'assessment-stalled') return view('held');
-  if (row.assessmentHold) return view(row.assessmentHold.state, row.workerRetry?.nextAt);
+  if (row.assessmentHold && (row.status === 'paused' || row.status === 'blocked') && !row.workerRetry && !row.assessmentRetryAt)
+    return {...view(row.assessmentHold.state), automaticResume:false, assessmentStep:row.assessmentHold.step+1};
+  if (row.assessmentHold && row.status !== 'running' && row.status !== 'ready') return view(row.assessmentHold.state, row.workerRetry?.nextAt);
   if (row.workerRetry || row.assessmentRetryAt) return view('retry', row.workerRetry?.nextAt ?? row.assessmentRetryAt);
   if (row.status === 'blocked' || row.status === 'paused') return view(row.status);
   if (row.status !== 'running') return;

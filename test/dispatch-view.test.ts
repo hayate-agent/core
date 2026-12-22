@@ -7,6 +7,16 @@ import os from 'node:os';
 import { ExecutionStore, type Execution } from '../src/execution.js';
 import { dispatchView } from '../src/dispatch-view.js';
 
+test('a parent status check cannot mask a persistent hold or turn a paused execution into a queue', () => {
+  const row = {status:'paused',assessmentHold:{state:'blocked',step:0},diagnosticCode:'assessment-blocked'} as Execution;
+  const show=()=>dispatchView(row,[row],()=>true,0,'parent_active');
+  assert.deepEqual(show(),{phase:'blocked',automaticResume:false,assessmentStep:1});
+  row.status='blocked';row.intent={key:'step',replay:'unsafe'} as Execution['intent'];
+  assert.equal(show()?.reason,'effects_unknown');
+  row.status='ready';assert.equal(show()?.reason,'parent_active');
+  row.status='running';row.token='owned';assert.equal(dispatchView(row,[row],()=>true,0,'claimed')?.phase,'executing');
+});
+
 test('A → B → join, independent C survives a stalled review and inbox restart', async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'graph-status-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

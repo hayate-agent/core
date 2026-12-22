@@ -16,7 +16,7 @@ import { contextPolicy } from "./context-maintenance.js";
 import { memoryConfig, type MemoryConfig } from "./memory.js";
 import { reviewConfig } from "./review-config.js";
 import { validateWasmTools } from "./wasm-tools.js";
-import { validateModelRoles, type ModelRoles } from "./model-roles.js";
+import { validateWorkerPin, validateModelRoles, type ModelRoles } from "./model-roles.js";
 import { dispatcherConfig } from "./dispatcher-config.js";
 import { modelRetryPolicy } from "./model-retry.js";
 import { softwareUpdatePolicy, type SoftwareUpdateConfig } from "./software-updates.js";
@@ -88,6 +88,7 @@ export interface HarnessConfig {
   modelRoles?: ModelRoles;
   hashtag?: HashtagConfig;
   dispatcher?: Partial<import("./dispatcher-config.js").DispatcherConfig>;
+  retainedWorkerRoles?: Record<string, Record<import('./model-roles.js').Complexity, import('./model-roles.js').WorkerPin>>;
   sessions?: { provider: string; options?: unknown };
   /** Installation-owned assertion; never inferred from cwd, prose or tool input. */
   singleOperatorHistory?: SingleOperatorHistory;
@@ -203,6 +204,14 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
   validateConfigOverlayPolicy(overrides.configOverlays);
   validateComponentPolicy(overrides.components);
   dispatcherConfig(overrides.dispatcher);
+  if (overrides.retainedWorkerRoles !== undefined) {
+    const entries = Object.entries(overrides.retainedWorkerRoles);
+    if (!overrides.retainedWorkerRoles || Array.isArray(overrides.retainedWorkerRoles) || entries.length > 64) throw Error('Invalid retained worker policy');
+    for (const [id, roles] of entries) {
+      if (!/^[a-f0-9-]{36}$/.test(id) || Object.keys(roles).sort().join(',') !== 'high,medium,simple') throw Error('Invalid retained worker roles');
+      for (const pair of Object.values(roles)) validateWorkerPin(pair);
+    }
+  }
   validateWasmTools(overrides.wasmTools ?? []);
   if (overrides.mcp !== undefined && (overrides.mcp === null || typeof overrides.mcp !== "object" || typeof overrides.mcp.enabled !== "boolean")) {
     throw new Error("mcp.enabled must be a boolean");
@@ -293,6 +302,7 @@ export function defaultConfig(overrides: Partial<HarnessConfig> = {}): HarnessCo
     modelRoles: overrides.modelRoles,
     hashtag: overrides.hashtag,
     dispatcher: dispatcherConfig(overrides.dispatcher),
+    retainedWorkerRoles: overrides.retainedWorkerRoles,
     sessions: overrides.sessions ?? { provider: "native" },
     singleOperatorHistory: overrides.singleOperatorHistory,
     compaction: overrides.compaction ?? { strategy: "native" },

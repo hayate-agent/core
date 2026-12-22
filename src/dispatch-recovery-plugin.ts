@@ -5,6 +5,24 @@ import type { PluginModule } from "./plugins.js";
 import type { ArchiveEntry } from "./session-archive.js";
 
 type History = { sessionId: string; entries: ArchiveEntry[]; incomplete?: boolean };
+export function recoveryFingerprint(executionHash:string,session:string|undefined,history:History|undefined) {
+        const hash = createHash("sha256").update(executionHash).update(JSON.stringify([session, history?.sessionId, history?.incomplete]));
+        const pending = new Set<string>(), seen = new Set<string>(); let complete = !!history?.entries.length && !history.incomplete;
+        for (const entry of history?.entries ?? []) {
+          hash.update(JSON.stringify(entry)); if (entry.truncated || ["compaction", "branch_summary"].includes(entry.role)) complete = false;
+          let value: Record<string, unknown>;
+          try { value = JSON.parse(entry.text); } catch { if (entry.role === "toolResult") complete = false; continue; }
+          if (!value || typeof value !== "object") { if (entry.role === "toolResult") complete = false; continue; }
+          if (entry.role === "assistant") {
+            const calls = value.type === "toolCall" ? [value] : value.type === "assistantBlocks" && Array.isArray(value.blocks) ? value.blocks.filter(block => block?.type === "toolCall") : [];
+            for (const call of calls) { if (typeof call.id !== "string" || seen.has(call.id)) complete = false; else { seen.add(call.id); pending.add(call.id); } }
+          } else if (entry.role === "toolResult") {
+            if (value.type !== "toolResult" || typeof value.toolCallId !== "string" || !pending.delete(value.toolCallId)) complete = false;
+          }
+        }
+        const fingerprint = hash.digest("hex"), canContinue = complete && !pending.size;
+  return {fingerprint,canContinue,complete,pending};
+}
 /** Read-only evidence, never runtime.open(), a filesystem path or a replay grant. */
 export function dispatchRecoveryPlugin(get: () => Dispatcher | undefined, read: (key: string) => Promise<History | undefined>): PluginModule {
   return { apiVersion: 1, activate(api) {
@@ -30,21 +48,7 @@ export function dispatchRecoveryPlugin(get: () => Dispatcher | undefined, read: 
         const history = session ? await read(session) : undefined;
         const current = dispatcher.store.findExecution(row => row.id === task.id, parent);
         if (!current || executionRecoveryHash(current) !== executionHash || context.signal?.aborted) throw Error("Execution changed while reading evidence");
-        const hash = createHash("sha256").update(executionHash).update(JSON.stringify([session, history?.sessionId, history?.incomplete]));
-        const pending = new Set<string>(), seen = new Set<string>(); let complete = !!history?.entries.length && !history.incomplete;
-        for (const entry of history?.entries ?? []) {
-          hash.update(JSON.stringify(entry)); if (entry.truncated || ["compaction", "branch_summary"].includes(entry.role)) complete = false;
-          let value: Record<string, unknown>;
-          try { value = JSON.parse(entry.text); } catch { if (entry.role === "toolResult") complete = false; continue; }
-          if (!value || typeof value !== "object") { if (entry.role === "toolResult") complete = false; continue; }
-          if (entry.role === "assistant") {
-            const calls = value.type === "toolCall" ? [value] : value.type === "assistantBlocks" && Array.isArray(value.blocks) ? value.blocks.filter(block => block?.type === "toolCall") : [];
-            for (const call of calls) { if (typeof call.id !== "string" || seen.has(call.id)) complete = false; else { seen.add(call.id); pending.add(call.id); } }
-          } else if (entry.role === "toolResult") {
-            if (value.type !== "toolResult" || typeof value.toolCallId !== "string" || !pending.delete(value.toolCallId)) complete = false;
-          }
-        }
-        const fingerprint = hash.digest("hex"), canContinue = complete && !pending.size;
+        const {fingerprint,canContinue,complete,pending}=recoveryFingerprint(executionHash,session,history);
         if (continuing) {
           if (typeof input.fingerprint !== "string" || input.fingerprint !== fingerprint || !canContinue || typeof input.requestId !== "string" || typeof input.evidence !== "string") throw Error("Fresh complete reconciled evidence required; unknown effects remain fenced");
           await dispatcher.continueReconciled(parent, task.id, input.requestId, executionHash, input.evidence, fingerprint, resumePaused);

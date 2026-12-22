@@ -1,3 +1,4 @@
+import { guardGlimmer, nativeOnly, coordinatorEvidence, coordinatorExcerpt } from './glimmer-tools.js';
 import { trace as routeTrace } from '../benchmark/route-trace.js';
 import { reserveHistoryDirectory, type HistoryOperator } from "../history-ownership.js";
 import { mcpLanguageInstructions, type LanguagePolicy } from "../language.js";
@@ -165,6 +166,7 @@ export interface PiRuntimeOptions {
   /** Refresh validated configuration at a future prompt boundary. */
   beforeRequest?: () => Promise<void>;
   beforeModel?: (key: string, model: string) => void;
+  workerProgressHint?: (key: string) => Promise<string | undefined>;
   /** Fresh validated skill context before each turn, without reloading extensions. */
   skillContext?: () => Promise<string>;
   toolGuard?: (sessionKey: string, tool: string, input: unknown) => Promise<void>;
@@ -1359,7 +1361,7 @@ export class PiRuntime implements AgentRuntime {
       const optional = (text: string) => /^# Persona overlay: MEMORY\.md\n/.test(text);
       const selected = persona.filter(text => !optional(text));
       const prefix = [...(childSession ? [COMPACT_WORKER_PROMPT] : []), OPERATOR_AUTHORITY,
-        !childSession && !this.opts.coordinating?.(sessionKey) ? MAIN_RULES : "", TASK_COMPLETION, CONTEXT_RESULT_CONTRACT];
+        !childSession && !this.opts.coordinating?.(sessionKey) ? MAIN_RULES : "", TASK_COMPLETION, this.opts.coordinating?.(sessionKey) ? coordinatorEvidence : CONTEXT_RESULT_CONTRACT];
       const historical = persona.filter(optional).join("\n\n");
       // Even a content-addressed memory reference changes as memory grows. Keep
       // it out of the leading persona, including the storage-failure fallback.
@@ -1553,6 +1555,9 @@ export class PiRuntime implements AgentRuntime {
               const policy = this.opts.pruning?.();
               if (policy) messages = await compactAccumulatedToolContext(artifactDirectory, messages, policy);
               if (policy && this.opts.projectToolResults) messages = projectToolResultPrefixes(messages, policy, this.opts.projectToolResults);
+              if (this.opts.coordinating?.(sessionKey)) messages = messages.map(message => message.role !== 'toolResult' ? message : {
+                ...message, content:message.content.map(part=>part.type==='text' ? {...part,text:coordinatorExcerpt(part.text)} : part)
+              });
               return messages.length !== event.messages.length || messages.some((message, index) => message !== event.messages[index]) ? { messages } : undefined;
             });
             pi.on("before_agent_start", async (event) => {
@@ -1672,6 +1677,11 @@ export class PiRuntime implements AgentRuntime {
         try { slot.onEvent?.({ type: "model_queue", state }); } catch { /* Telemetry cannot fail inference. */ }
       };
       try {
+        if (!background && sessionKey.startsWith('dispatch:') && this.opts.workerProgressHint) {
+          const hint = await this.opts.workerProgressHint(sessionKey);
+          requestOptions?.signal?.throwIfAborted();
+          if (hint) context = {...context, messages:[...context.messages, {role:'system', content:hint, timestamp:Date.now()}]};
+        }
         release = await this.admitModel(model, modelWorkClass(sessionKey, background || requestOptions?.maxTokens === 1, slot.modelWork) === "interactive", requestOptions?.signal,
           () => { queued = true; queueEvent("waiting"); });
         requestOptions?.signal?.throwIfAborted();
@@ -1693,10 +1703,20 @@ export class PiRuntime implements AgentRuntime {
             toolsRemoved: m.toolsRemoved?.filter(visible),
           }) };
         }
-        const response = await stream(model, context, local && (model.api === "openai-completions" || model.api === "openai-responses")
+        const glimmer = model.id === 'muse-glimmer-1.5-30b';
+        const invoke = (input: typeof context) => stream(model, input, local && (model.api === "openai-completions" || model.api === "openai-responses")
           ? { ...requestOptions, fetch: modelWorkFetch(requestOptions?.fetch ?? globalThis.fetch, this.workProof,
             sessionKey, background, slot.modelWork) }
           : requestOptions);
+        const first = await invoke(context);
+        const response = glimmer ? guardGlimmer(first, async () => {
+          requestOptions?.signal?.throwIfAborted();
+          assertDurableResultFence(slot);
+          slot.beforeExecution?.();
+          this.opts.beforeModel?.(sessionKey, model.provider + '/' + model.id);
+          return invoke({...context, messages:[...context.messages, {role:'system',timestamp:Date.now(),
+            content:nativeOnly + (coordinator ? ' '+coordinatorEvidence : '')}]});
+        }, requestOptions?.signal) : first;
         // Release after the COMPLETE model response, not after headers/first delta.
         // The public SDK result promise resolves at done/error, before tool execution.
         const result = response.result();

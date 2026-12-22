@@ -79,7 +79,7 @@ export function validateRouting(policy: RoutingPolicy): void {
       const plan = p.planning;
       if (!p.coordinate || !p.typeSafe || !plan || Object.keys(plan).some(k => !['simple','medium','simpleValidator'].includes(k)) ||
           !['none','medium','dispatcher'].includes(plan.simple) || !['medium','dispatcher'].includes(plan.medium) ||
-          (plan.simpleValidator !== undefined && plan.simpleValidator !== 'medium')) throw Error('Invalid preliminary planning policy');
+          (plan.simpleValidator !== undefined && !['medium','reviewer'].includes(plan.simpleValidator))) throw Error('Invalid preliminary planning policy');
     }
     if (p.validatorFallback !== undefined) {
       validateWorkerPin(p.validatorFallback);
@@ -188,13 +188,14 @@ export function decisionBinding(
 export interface PlanningPolicy {
   simple: 'none' | 'medium' | 'dispatcher';
   medium: 'medium' | 'dispatcher';
-  simpleValidator?: 'medium';
+  simpleValidator?: 'medium' | 'reviewer';
 }
 export interface PlannedRoute {
   overrides?: import('./dashboard-routing.js').RoutingOverrides;
   classifier?: string;
   planning?: PlanningPolicy;
   classifierBinding?: string;
+  simpleJudge?: string;
   version: 1;
   main: string;
   validator: string;
@@ -221,11 +222,23 @@ export function plannedRoute(
     const model = roles?.roles?.[role]?.model;
     if (model && profile.workers.includes(model)) roleModels[role] = model;
   }
+  const simpleJudge = profile.planning?.simpleValidator && roles?.roles?.[profile.planning.simpleValidator]?.model;
   if (profile.planning && (!roleModels.simple || !roleModels.medium || !roleModels.high ||
-      (profile.planning.simpleValidator && (!profile.validators?.includes(roleModels.medium) || roleModels.simple === roleModels.medium))))
+      (profile.planning.simpleValidator && (!simpleJudge || !profile.validators?.includes(simpleJudge) || roleModels.simple === simpleJudge))))
     throw new ToolGuardError('routing_denied', 'Planning roles missing or simple validator not approved');
-  return { version: 1, main, validator, planner, ...(profile.planning && { planning: { ...profile.planning }, classifier:profile.typeSafe?.model, classifierBinding: createHash('sha256').update(JSON.stringify([profile.typeSafe?.endpoint, profile.typeSafe?.model])).digest('hex') }), workers: [...profile.workers], roleModels,
+  return { version: 1, main, validator, planner, ...(simpleJudge && {simpleJudge}), ...(profile.planning && { planning: { ...profile.planning }, classifier:profile.typeSafe?.model, classifierBinding: createHash('sha256').update(JSON.stringify([profile.typeSafe?.endpoint, profile.typeSafe?.model])).digest('hex') }), workers: [...profile.workers], roleModels,
     ...(profile.validatorFallback && { validatorFallback: { ...profile.validatorFallback } }) };
+}
+// Only after checking the operator's per-execution role pins. A completed
+// planning phase cannot use the host-simple judge; never relax active judges.
+export function allowsRetainedPlan(binding: PlannedRoute, live: PlannedRoute | undefined, checkpoint?: string, model?: string) {
+  if (!live || !checkpoint || !binding.roleModels || !live.planning || !binding.planning || binding.simpleJudge) return false;
+  try {
+    const state = JSON.parse(checkpoint);
+    if (!state.planner?.requested?.model || state.planner.source || !state.plan?.length) return false;
+    return allowsPlan(binding, {...live, workers:[...live.workers,...Object.values(binding.roleModels)],
+      roleModels:binding.roleModels, planning:{...live.planning,simpleValidator:binding.planning.simpleValidator}}, model);
+  } catch { return false; }
 }
 export function allowsPlan(binding: PlannedRoute, current: PlannedRoute | undefined, model?: string) {
   return (
@@ -235,6 +248,7 @@ export function allowsPlan(binding: PlannedRoute, current: PlannedRoute | undefi
     current.validator === binding.validator &&
     allowsFallback(binding.validatorFallback, current.validatorFallback) &&
     current.planner === binding.planner &&
+    (!binding.simpleJudge || binding.simpleJudge === current.simpleJudge) &&
     (!binding.planning || (binding.classifierBinding === current.classifierBinding && binding.planning.simple === current.planning?.simple && binding.planning.medium === current.planning.medium &&
       binding.planning.simpleValidator === current.planning.simpleValidator)) &&
     (!model || (current.workers.includes(model) && binding.workers.includes(model))) &&
