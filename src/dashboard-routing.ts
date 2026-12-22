@@ -25,6 +25,6 @@ export function withRouting(plan: PlannedRoute | undefined, values?: RoutingOver
   if (overrides.medium) planning.medium = overrides.medium;
   if (overrides.simpleValidator === 'validator') delete planning.simpleValidator;
   // An override cannot authorize a new validator that the installation did not approve.
-  if (overrides.simpleValidator === 'medium' && !plan.planning.simpleValidator) throw Error('Medium validator not approved');
+  if (overrides.simpleValidator === 'medium' && plan.planning.simpleValidator !== 'medium') throw Error('Medium validator not approved');
   return {...plan, planning, overrides};
 }

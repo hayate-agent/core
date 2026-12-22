@@ -74,7 +74,7 @@ import { containerRuntime } from "./software-updates.js";
 import { DispatcherRuntime } from "./dispatcher-runtime.js";
 import { dispatcherEventPresentation, workspaceCheckpointDelivery } from "./notification-routing.js";
 import { withRouting } from './dashboard-routing.js';
-import { routingProfile, CoordinationGuard, allowsFallback, allowsPlan, decideWork, decisionBinding, plannedRoute, routeJudge, routeWork, sameRoute, readScope, requireLocalEvidence } from './work-routing.js';
+import { routingProfile, CoordinationGuard, allowsFallback, allowsPlan, allowsRetainedPlan, decideWork, decisionBinding, plannedRoute, routeJudge, routeWork, sameRoute, readScope, requireLocalEvidence } from './work-routing.js';
 import { dispatcherConfig } from "./dispatcher-config.js";
 import { dispatcherPlugin } from "./builtin-plugins/dispatcher-plugin.js";
 import { workerTasksPlugin } from "./worker-tasks-plugin.js";
@@ -555,6 +555,7 @@ async function main(argv: string[]): Promise<void> {
     model: config.model,
     thinking: config.thinking,
     beforeRequest: reloadRuntimeSettings,
+    workerProgressHint: async key => dispatchRuntime?.checkProgress(key),
     offersBackgroundJobs: key => {
       const current = harness.sessions.get(key)?.current;
       return !!current && offersBackgroundJobs(current);
@@ -1217,6 +1218,13 @@ async function main(argv: string[]): Promise<void> {
         allowsFallback(read.validatorFallback, routingProfile(dispatchPolicy.routing,read.main)?.validatorFallback) &&
         sameRoute(read, decideWork(dispatchPolicy.routing, settings.effective().modelRoles, read.main, task.input));
     };
+    if (dispatchPolicy.supervision) {
+      const cfg = config.typeSafeDecisions;
+      if (!cfg) throw Error('Supervision requires typeSafeDecisions');
+      const client = planningAPI({...cfg, timeoutMs:dispatchPolicy.supervision.timeoutMs});
+      dispatchRuntime.supervision = {policy:dispatchPolicy.supervision, confidence:cfg.minConfidence ?? 0.9,
+        assess:async (state,signal) => client.progress?.(state,signal)};
+    }
     dispatchRuntime.classifyPlanning = async (main, text, signal, classifier) => {
       const spec = routingProfile(routing,main)?.typeSafe;
       const service = plugins.services.get(TYPESAFE_API_SERVICE);
@@ -1225,10 +1233,35 @@ async function main(argv: string[]): Promise<void> {
       const client = classifier && classifier !== spec.model ? planningAPI({...config.typeSafeDecisions, model:classifier}) : service.implementation as TypeSafeAPI;
       return classifyPlanning(client, text, signal);
     };
+    // Existing execution IDs only. Never change a retained intent or grant a
+    // different worker, planner, validator or endpoint access to its report.
+    dispatchRuntime.retainedRoles = task => {
+      const pins = config.retainedWorkerRoles?.[task.id];
+      const bound = task.plannedRoute;
+      if (!pins || !bound?.roleModels) return;
+      const roles: Record<import('./model-roles.js').Complexity,import('./model-roles.js').ModelPair> = {...pins};
+      if (task.rebind) {
+        const role=task.rebind.role;
+        const live=settings.effective().modelRoles?.roles?.[role];
+        if (!live?.model || pins[role].model!==task.rebind.original.model || withRouting(planFor(bound.main),bound.overrides)?.roleModels?.[role]!==live.model) return;
+        roles[role]={...live};
+      }
+      if (!task.checkpoint || !(['simple','medium','high'] as const).every(k => !!roles[k].model && roles[k].model === bound.roleModels?.[k] && bound.workers.includes(roles[k].model!))) return;
+      return {enabled:true,roles};
+    };
+    dispatchRuntime.replacementPlan = task => {
+      const bound=task.plannedRoute;
+      if (!bound || !dispatchRuntime?.retainedRoles?.(task) || !dispatchRuntime.planAllowed?.(task,task.intent?.route?.model)) return;
+      return withRouting(planFor(bound.main),bound.overrides);
+    };
     dispatchRuntime.planAllowed = (task, model) => {
       const binding = task.plannedRoute;
       if (!binding || !profileReady(binding.main)) return false;
-      try { return allowsPlan(binding, withRouting(planFor(binding.main), binding.overrides), model); }
+      try {
+        const live = withRouting(planFor(binding.main), binding.overrides);
+        if (allowsPlan(binding,live,model)) return true;
+        return !!dispatchRuntime?.retainedRoles?.(task) && allowsRetainedPlan(binding,live,task.checkpoint,model);
+      }
       catch { return false; }
     };
     dispatchRuntime.swarmPolicy = () => dispatchPolicy.swarm?.enabled ? dispatchPolicy.swarm : undefined;

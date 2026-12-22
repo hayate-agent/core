@@ -54,6 +54,7 @@ export function executionControlPlugin(get: () => Dispatcher | undefined, direct
           try {
             if (buffer.slice(end + 1).length) throw Error("One request per connection");
             const frame = JSON.parse(buffer.slice(0, end));
+            if (frame?.op === 'rebind-worker') socket.setTimeout(75000);
             if (frame?.op === "reset-conversation" || frame?.op === "retire-scheduled-duplicate" || frame?.op === "retire-scheduled-assessment") socket.setTimeout(0); // owned script drain may take its full deadline
             const result = await executionControlRequest(get(), frame, resetConversation, freezeLoop, scheduler, retireDuplicate, orderControl);
             if (!closed && !socket.destroyed) socket.end(JSON.stringify({ ok: true, result }) + "\n");
@@ -139,6 +140,9 @@ export async function executionControlRequest(dispatcher: Dispatcher | undefined
     checkpointHash: task.checkpoint ? createHash("sha256").update(task.checkpoint).digest("hex") : undefined,
     expiresAt: task.dependency?.expiresAt, parentStopped: !!task.parentStopped, ownershipHold: !!task.ownershipHold,
   };
+  if(frame.op==='inspect-rebind' && Object.keys(frame).length===3)return dispatcher.rebindWorker(task);
+  if(frame.op==='rebind-worker' && Object.keys(frame).length===6 && typeof frame.fingerprint==='string' && /^[a-f0-9]{64}$/.test(frame.fingerprint) && typeof frame.requestId==='string' && /^[a-zA-Z0-9_.:-]{1,160}$/.test(frame.requestId) && typeof frame.evidence==='string' && frame.evidence.trim() && frame.evidence.length<=4000)
+    return dispatcher.rebindWorker(task,{fingerprint:frame.fingerprint,requestId:frame.requestId,evidence:frame.evidence});
   if (frame.op === "retire-scheduled-assessment") {
     const { requestId, text, checkpointHash, occurrence, source, expectedRevision, orderRevision } = frame;
     if (!orderControl?.completedOccurrence || Object.keys(frame).length !== 10 ||

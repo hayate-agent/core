@@ -51,13 +51,13 @@
     "session-query-worker.py": "8ef96900c6d7f31d468b2cdd96e936d07e8a6f99fd6044b688ad6f89ea625115",
     "subagent-plugin.ts": "5b7ae55c28e50c48ce0a3671c400245ee0fd725ce7c5ad6866a8e63f0b65cd5e",
     "tool-result-projector.ts": "330b5c3a536153222e879abda872c366c0fc09fa47db351395a5dae357edc890",
-    "typesafe-api-plugin.ts": "62b7d06bdd696027099a9f77af713cafa071f91144d611c1ec4d06d95769d0df",
+    "typesafe-api-plugin.ts": "b48f05de78c03c65eec0bf53061523b3cd8c2af08fb688a96346ee4c2f507c97",
     "typesafe-decision-plugin.ts": "3768b51ce94945deb78803fb55d47390aa74f96fb9c8a83bd4e47adce18ca29a",
-    "typesafe-question-banks.ts": "ec3c0593cfef8376e9f01f4817eb7b8394a47462c771a7f9ccab38a778dfe34f",
+    "typesafe-question-banks.ts": "7b7b491caabc6982f6f423c7ea3046d9a6b015b0077f06cbc701150e7bc25f6e",
     "typesafe-validator-provider.ts": "5526e153f22af9055122780f1f5c9e8b08b4635869818f07e8525afc825304d5",
     "wasm-tools-plugin.ts": "438c6ac8899e283e4268f51ef451275bf16a37b584db84ee8302a26200cc70de"
   },
   "repository": "https://git.vanillacore.net/harness/plugins",
-  "revision": "e51156dc9c33b93c074c18cafda11187867281e5",
+  "revision": "ef0c53317b2cdc11f5a75ef7eacfdc12c3c67621",
   "schema": 1
 }

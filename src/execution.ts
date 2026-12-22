@@ -189,6 +189,7 @@ export interface Execution {
   contradictoryCompletionReopen?: { requestId: string; checkpointHash: string; text: string; at: number };
   /** Bounded host event dedup receipts, committed atomically with checkpoints. */
   checkpointNotices?: string[];
+  supervision?: import('./worker-supervision.js').ProgressReceipt[];
   /** Worker-authored update, not proof of progress. Never store raw error output here. */
   lastWorkerReportAt?: number;
   /** Independent assessment, never heartbeat or tool activity. */
@@ -201,6 +202,7 @@ export interface Execution {
   diagnosticCode?: ExecutionDiagnosticCode;
   /** Prior token-scoped transcript, never an ownership credential. */
   recoverySession?: string;
+  rebind?: {key:string; role:import('./model-roles.js').Complexity; previous:import('./work-routing.js').PlannedRoute; original:import('./model-roles.js').ModelPair; session:string; requestId:string; evidence:string; advice:string; fingerprint:string; at:number};
   resolutions?: Array<{ actor: string; action: "continue" | "retry"; evidence: string; at: number }>;
   /** Consumed atomically by the next claim; history is not authorization. */
   recoveryGrant?: { action: "continue" | "retry"; restarts: number };
@@ -1996,6 +1998,14 @@ export class ExecutionStore {
     });
   }
   /** Host-only observation for the exact retained worker, including a revoked claim. */
+  recordSupervision(id: string, token: string, receipt: import('./worker-supervision.js').ProgressReceipt): Promise<void> {
+    return this.mutate(draft => {
+      const task = this.owned(draft,id,token);
+      if (task.intent?.key !== receipt.step || task.parentStopped || task.ownershipHold || this.authority(task.dependency?.taskRef,draft) ||
+          (task.dependency?.expiresAt !== undefined && task.dependency.expiresAt <= this.now())) throw Error('Stale progress check');
+      task.supervision = [...(task.supervision ?? []).slice(-7), structuredClone(receipt)];
+    });
+  }
   workerDiagnostic(id: string, token: string, text: string): Promise<void> {
     return this.mutate(draft => {
       const task = this.find(draft, id);
@@ -2663,7 +2673,7 @@ export class ExecutionStore {
   }
   /** Explicit acknowledgement retains ambiguous intent and audit history. No budget reset. */
   continueReconciled(parent: string, id: string, requestId: string, executionHash: string, evidence: string, fingerprint: string,
-    eligible: (task: Readonly<Execution>) => void, resumePaused = false): Promise<void> {
+    eligible: (task: Readonly<Execution>) => void, resumePaused = false, change?:import('./worker-rebind.js').Rebind): Promise<void> {
     return this.mutate(draft => {
       const task = this.find(draft, id);
       if (task.parent !== parent || /^(dispatch|subagent):/.test(parent)) throw Error("Parent execution ownership required");
@@ -2680,6 +2690,12 @@ export class ExecutionStore {
           task.question && task.question.answer === undefined || task.dependency?.expiresAt !== undefined && task.dependency.expiresAt <= this.now()) throw Error("Execution authority remains held");
       if (resumePaused && task.diagnosticCode !== "manual-pause") throw Error("No exact manual pause to resume");
       eligible(structuredClone(task));
+      if(change) {
+        if(!change.advice || change.fingerprint!==fingerprint || !task.intent?.route || !task.recoverySession || !task.plannedRoute || task.rebind || task.status!=='blocked' || task.diagnosticCode!=='assessment-blocked') throw Error('Not a blocked retained intent');
+        task.rebind={key:task.intent.key,role:change.role,previous:task.plannedRoute,original:task.intent.route,session:task.recoverySession,requestId,evidence,advice:change.advice,fingerprint,at:this.now()};
+        task.intent.route=structuredClone(change.worker);task.plannedRoute=structuredClone(change.binding);
+        delete task.assessmentHold;delete task.diagnosticCode;
+      }
       // Preserve intent, worker session, checkpoint, counters and all policy gates.
       // In particular do NOT use resolve()'s policy-bypassing recoveryGrant.
       task.parentContinuation = { requestId, executionHash, evidence, fingerprint, ...(resumePaused ? { resumedManualPause: true } : {}), at: this.now() };
