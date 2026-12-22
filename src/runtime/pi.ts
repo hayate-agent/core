@@ -144,6 +144,7 @@ export interface PiRuntimeOptions {
   /** Tool names only from the owning cron checkpoint; current catalog/guards win. */
   knownTools?: (key: string) => readonly string[];
   coordinating?: (key: string) => boolean;
+  offersBackgroundJobs?: (key: string) => boolean;
   sessionProvider?: () => SessionProvider | undefined;
   compaction?: () => CompactionStrategy;
   compactionOwner?: () => "harness" | "agent";
@@ -1682,10 +1683,14 @@ export class PiRuntime implements AgentRuntime {
         const receipt = routeTrace()?.request(model.provider + '/' + model.id);
         // Project this request only: the same session may return to ordinary Main.
         // Filter SDK schema deltas, never history, permissions or worker tools.
-        if (!background && this.opts.coordinating?.(sessionKey)) {
+        const coordinator = !background && this.opts.coordinating?.(sessionKey);
+        const hideJobs = !background && this.opts.offersBackgroundJobs?.(sessionKey) === false;
+        if (coordinator || hideJobs) {
+          const visible = (tool: { name: string }) => (!coordinator || coordinatorTools.has(tool.name)) &&
+            (!hideJobs || tool.name !== "plugin_background_job");
           context = { ...context, messages: context.messages.map(m => m.role !== "system" ? m : {
-            ...m, toolsAdded: m.toolsAdded?.filter(t => coordinatorTools.has(t.name)),
-            toolsRemoved: m.toolsRemoved?.filter(t => coordinatorTools.has(t.name)),
+            ...m, toolsAdded: m.toolsAdded?.filter(visible),
+            toolsRemoved: m.toolsRemoved?.filter(visible),
           }) };
         }
         const response = await stream(model, context, local && (model.api === "openai-completions" || model.api === "openai-responses")

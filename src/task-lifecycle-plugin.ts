@@ -5,10 +5,16 @@ import type { PluginModule } from "./plugins.js";
 import { renderTask, withSettledTodos, type TaskTodo } from "./task-lifecycle.js";
 import type { TaskLifecycleVerdict } from "./task-lifecycle-review.js";
 
-export function backgroundJobGuidance(input: Pick<Inbound, "source" | "operatorSurface" | "explicitBackgroundJob" | "sessionKey" | "taskRef">): string {
-  if (/^(dispatch|subagent):/.test(input.sessionKey ?? "")) return "";
-  // Turns of an open order (cron occurrence, continuation, running job) may defer follow-ups too.
-  if (!(input.source === "channel" && input.operatorSurface === true && !input.explicitBackgroundJob) && !input.taskRef) return "";
+type JobTurn = Pick<Inbound, "source" | "operatorSurface" | "literal" | "explicitBackgroundJob" | "sessionKey" | "taskRef">;
+
+/** Model visibility only. The harness still verifies ownership and live parent state on every call. */
+export function offersBackgroundJobs(input: JobTurn): boolean {
+  if (input.literal || /^(dispatch|subagent):/.test(input.sessionKey)) return false;
+  return !!input.taskRef || (input.source === "channel" && input.operatorSurface === true && !input.explicitBackgroundJob);
+}
+
+export function backgroundJobGuidance(input: JobTurn): string {
+  if (!offersBackgroundJobs(input)) return "";
   return "Background jobs are available via plugin_background_job for deferred one-time work: delayed follow-ups or work that should start later, including follow-ups you identify for work already assigned. The operator does not need to ask for a job explicitly. Work that should start now belongs in this turn or, when larger, to Dispatcher workers (plugin_dispatch). Confirm scheduling only after a successful tool receipt.";
 }
 

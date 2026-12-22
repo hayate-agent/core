@@ -22,12 +22,12 @@ for (const local of [false, true]) test("coordinator sees only routing tools; or
   const faux = fauxProvider({tokensPerSecond:1000000});
   models.registerNativeProvider(faux.provider);
   const model = faux.getModel(), pair = {model:model.provider+"/"+model.id,thinking:"off"};
-  let coordinating = false;
+  let coordinating = false, jobs = true;
   const plugins = ["plugin_dispatch","plugin_dispatch_recovery","plugin_tasks","plugin_task_continuation",
-    "plugin_skill_search","plugin_operator_rules"];
+    "plugin_skill_search","plugin_operator_rules","plugin_background_job"];
   const runtime = new PiRuntime({
     cwd, sessionsDir:path.join(cwd,"sessions"), model:pair.model, tools:["read", ...plugins], skillPaths:[],
-    personaSections:async()=>[], approvals:{mode:"off",tools:[]}, coordinating:()=>coordinating,
+    personaSections:async()=>[], approvals:{mode:"off",tools:[]}, coordinating:()=>coordinating, offersBackgroundJobs:()=>jobs,
     contextBudgets:()=>({ localModels:local ? [pair.model] : [] }),
     skillContext:async()=>"search-instruction-marker",
     pluginTools:()=>plugins.map(name=>({name,description:name,parameters:{type:"object",properties:{}},execute:async()=>"ok"})),
@@ -35,10 +35,12 @@ for (const local of [false, true]) test("coordinator sees only routing tools; or
   Object.assign(runtime,{modelRuntime:async()=>models});
   const session = await runtime.open("chat");
   try {
-    for (const active of [false, true, false]) {
+    for (const [active, allowed] of [[false,true], [false,false], [false,true], [true,true], [false,true]] as const) {
       coordinating = active;
+      jobs = allowed;
       faux.setResponses([ctx=>{
         const names = getCurrentTools(ctx.messages).map(t=>t.name);
+        assert.equal(names.includes("plugin_background_job"), !active && allowed);
         if (active) assert.deepEqual(names.sort(), plugins.slice(0,4).sort());
         else {
           assert.ok(names.includes("read") && names.includes("plugin_skill_search"));

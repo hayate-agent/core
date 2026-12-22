@@ -1,6 +1,7 @@
 import { trace as routeTrace } from './benchmark/route-trace.js';
 import { PARKED_JOB_MS, renderTask, isChatOrder, mergePlanUpdate, mergeChatPlan, commitTaskOutcome, type TaskRef, type TaskTodo, type TaskOutcome } from "./task-lifecycle.js";
 import { completionFailureDetail } from "./validator.js";
+import { offersBackgroundJobs } from "./task-lifecycle-plugin.js";
 import { TaskToolEvidenceStore } from "./task-tool-evidence.js";
 /**
  * The agent loop. One long-running process; per conversation (session key) a FIFO
@@ -56,6 +57,8 @@ type RecoverySessionApi = {
   recoverInterruptedResults?: (turn: Readonly<import("./execution.js").DurableTurn> | undefined, owner: Readonly<import("./runtime/recovery-decision.js").RecoveryOwnership>) => Promise<import("./runtime/recovery-decision.js").RecoveryDecision>;
 };
 const FOREGROUND_YIELD = Symbol("foreground priority before background prompt");
+const NO_CHAT_JOBS = "This turn cannot schedule background jobs. Complete authorized checks now. If a later check is necessary, report the exact outstanding condition to the caller. Do not promise monitoring or substitute a cron.";
+
 /** Work routing for the interactive Main chat (operator decision 2026-12-11). */
 export const MAIN_CHAT_WORK_ROUTING = "Main chat work routing: answer questions, status and small bounded work directly in this turn. Hand larger or multi-step work that should start now to Dispatcher workers with plugin_dispatch action=submit (no taskId needed): send independent work together with actual data/resource dependencies in one request, including shell, SSH, API and test work. The Dispatcher schedules ready sub-tasks concurrently and selects a complexity-appropriate model per step, so this chat stays interactive. Use plugin_background_job only for delayed/deferred one-time work, crons for recurring schedules and work items for planned or assigned work. An independent validator checks this turn against the operator's request; when you leave authorized work unfinished, say concretely what remains instead of promising it.";
 /** A stale continuation / wait recheck withdrawn before its prompt: no turn ran, nothing settles. */
@@ -913,7 +916,7 @@ export class Harness {
   private operatorTaskInstructions(input: Inbound): string | undefined {
     if (this.plainConversationInput(input)) {
       const open = this.sessions.get(input.sessionKey)?.chatPlan?.filter(t => t.status !== "done" && t.status !== "omitted");
-      return (this.opts.coordinating?.(input) ? 'Main coordinates only. Do not execute work or repeat accepted submissions. For a new multi-step chat assignment, plugin_tasks propose-plan execution=dispatch requires at least two todos ALL status=open. Use execution=checklist for updates (no submission).' : MAIN_CHAT_WORK_ROUTING) +
+      return (!offersBackgroundJobs(input) ? NO_CHAT_JOBS : this.opts.coordinating?.(input) ? 'Main coordinates only. Do not execute work or repeat accepted submissions. For a new multi-step chat assignment, plugin_tasks propose-plan execution=dispatch requires at least two todos ALL status=open. Use execution=checklist for updates (no submission).' : MAIN_CHAT_WORK_ROUTING) +
         (open?.length ? `\nChat plan, unfinished todos (plugin_tasks show for all): ${JSON.stringify(open.map(({ id, title, status }) => ({ id, title, status })))}` : "");
     }
     if (!this.opts.taskLifecycle?.enabled || !input.taskRef) return;
@@ -2483,7 +2486,7 @@ export class Harness {
     if (!input || !this.sessions.get(key)?.prompting) throw Error("Continuation requires an active working turn");
     if (this.plainConversationInput(input)) {
       // An untrusted proposal for independent validation; timed waits belong to Jobs/Crons.
-      if (plan.wait) throw Error("Timed waits belong to a background job or cron; use plugin_background_job with delayMs.");
+      if (plan.wait) throw Error(offersBackgroundJobs(input) ? "Timed waits belong to a background job or cron; use plugin_background_job with delayMs." : NO_CHAT_JOBS);
       if (!["continue", "waiting", "blocked", "completed"].includes(plan.state) || (plan.state === "continue" && (!plan.next?.trim() || plan.next.length > 4000))) throw Error("Invalid continuation plan");
       input.continuation = { state: plan.state, ...(plan.state === "continue" || plan.state === "blocked" ? { next: plan.next } : {}) };
       return;
