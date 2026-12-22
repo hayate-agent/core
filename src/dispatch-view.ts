@@ -48,6 +48,7 @@ export interface DispatchView {
   reason?: import('./execution.js').AdmissionReason;
   automaticResume?: false;
   assessmentStep?: number;
+  holdCause?: import('./worker-continuity.js').HoldCause;
   causeStep?: number;
   lastWorkerReportAt?: number;
   lastMilestoneAt?: number;
@@ -144,7 +145,7 @@ export function dispatchView(
   // diagnostic history. Only a still-blocked execution is held by that stall.
   if (row.status === 'blocked' && row.diagnosticCode === 'assessment-stalled') return view('held');
   if (row.assessmentHold && (row.status === 'paused' || row.status === 'blocked') && !row.workerRetry && !row.assessmentRetryAt)
-    return {...view(row.assessmentHold.state), automaticResume:false, assessmentStep:row.assessmentHold.step+1};
+    return {...view(row.assessmentHold.state), automaticResume:false, assessmentStep:row.assessmentHold.step+1,...(row.assessmentHold.cause && {holdCause:row.assessmentHold.cause})};
   if (row.assessmentHold && row.status !== 'running' && row.status !== 'ready') return view(row.assessmentHold.state, row.workerRetry?.nextAt);
   if (row.workerRetry || row.assessmentRetryAt) return view('retry', row.workerRetry?.nextAt ?? row.assessmentRetryAt);
   if (row.status === 'blocked' || row.status === 'paused') return view(row.status);

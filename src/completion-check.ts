@@ -1,3 +1,4 @@
+import { holdCause } from './worker-continuity.js';
 import { trace as routeTrace } from './benchmark/route-trace.js';
 import type { Inbound } from "./types.js";
 import type { AssessmentBackend as ReviewBackend } from "./assessment-backend.js";
@@ -30,6 +31,7 @@ export interface CompletionCrossCheck { backend: ReviewBackend; model?: string }
 /** Captures an "uncertain" answer's own rationale; a missing one is a marked placeholder. */
 const gaps = new WeakMap<Inbound, import("./done-contract.js").AcceptanceGap>();
 function observeUncertainty<P extends { assess(request: any): Promise<unknown> }>(provider: P) {
+  let cause: ReturnType<typeof holdCause>;
   let uncertainty: ReturnType<typeof completionFailureDetail>;
   let reviewed: { next: string; review: NonNullable<NonNullable<Inbound['continuation']>['repetitionReview']> } | undefined;
   const observed = { ...provider, async assess(request: Parameters<P["assess"]>[0]) {
@@ -37,6 +39,7 @@ function observeUncertainty<P extends { assess(request: any): Promise<unknown> }
     const result = await provider.assess(request);
     if (result && typeof result === "object" && !Array.isArray(result)) {
       const answer = result as Record<string, unknown>;
+      cause = answer.state==='blocked'||answer.state==='waiting'?holdCause(answer.holdCause):undefined;
       const review = answer.repetitionReview as { evidence?: unknown; reason?: unknown } | undefined;
       if (answer.state === 'continue' && typeof answer.next === 'string' && answer.next.trim() && answer.next.length <= 4000 &&
           review && typeof review.evidence === 'string' && review.evidence.trim() && review.evidence.length <= 2000 &&
@@ -61,7 +64,7 @@ function observeUncertainty<P extends { assess(request: any): Promise<unknown> }
     return result;
   } } as P;
   return { observed, uncertainty: () => uncertainty,
-    attach: (result: Inbound['continuation']): Inbound['continuation'] => result?.state === 'continue' && reviewed && reviewed.next === result.next
+    attach: (result: Inbound['continuation']): Inbound['continuation'] => cause && (result?.state==='blocked'||result?.state==='waiting') ? {...result,holdCause:cause} : result?.state === 'continue' && reviewed && reviewed.next === result.next
       ? { ...result, repetitionReview: reviewed.review } : result };
 }
 

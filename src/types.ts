@@ -63,7 +63,7 @@ export interface Inbound {
   /** Durable, bounded continuation plan supplied during this turn. */
   continuation?: { /** Optional existing task in this session; never grants new authority. */
     taskId?: string;
-    state: "continue" | "waiting" | "blocked" | "completed"; next?: string; expiresAt?: number;
+    state: "continue" | "waiting" | "blocked" | "completed"; holdCause?: import('./worker-continuity.js').HoldCause; next?: string; expiresAt?: number;
     /** Independent validator suggestion; adopted only by the originating durable turn settlement. */
     taskPlan?: { basisEventId: string; todos: import("./task-lifecycle.js").TaskTodo[] };
     /** Advisory preparation; host executes existing maintenance before authorized work. */
@@ -333,6 +333,7 @@ export interface AgentRuntime {
   reviewCodeHttp?(prompt: string, assessment: import("./builtin-plugins/review-executor.js").ReviewHttpContext, executionId: string, signal: AbortSignal): Promise<string>;
   classifyComplexityHttp?(assessment: import("./classifier-http.js").ClassifierAssessment): Promise<import("./model-roles.js").Complexity | undefined>;
   /** Tool-free single-request sequential planner on the exact dispatcher role; no session, fallback or retry. */
+  recoverWorkerReport?(request: import('./planner-http.js').PlannerHttpRequest):Promise<string|undefined>;
   planDispatchHttp?(request: import("./planner-http.js").PlannerHttpRequest): Promise<import("./planner-http.js").PlannerHttpOutcome>;
   readonly name: string;
   open(sessionKey: string, options?: OpenSessionOptions): Promise<RuntimeSession>;

@@ -1,5 +1,5 @@
 {
-  "contentDigest": "6f3dc0bc0d66ce231f4e2144adf70c35392dfd5aa7824527feda0db1a0b829b0",
+  "contentDigest": "534531cf67d87ae9201df90299ada63755f642640c4a504e2adebaa520211348",
   "files": [
     {
       "mode": "100644",
@@ -829,7 +829,7 @@
     {
       "mode": "100644",
       "path": "src/completion-check.ts",
-      "sha256": "d6976df6e2086c4be91865525238082ec3357eea93adc376317219901f649e4f"
+      "sha256": "652c61c8b6719424b9edf51c9b263974de3169ad8364c721c422f2acd4bc03ea"
     },
     {
       "mode": "100644",
@@ -974,7 +974,7 @@
     {
       "mode": "100644",
       "path": "src/dispatch-view.ts",
-      "sha256": "5ec8d04f060d6205938c9f539f4cb064cf4724bfb7c228e2176f7cce13965963"
+      "sha256": "2c20679f6704f2f26c5fb2248c536d68f0d2f06f6886e926f8b5c747b2db1d38"
     },
     {
       "mode": "100644",
@@ -989,12 +989,12 @@
     {
       "mode": "100644",
       "path": "src/dispatcher-sequential.ts",
-      "sha256": "6e7fcdd8f06c246b53dc63d7d0d2a3a5568f71e48ab6e0ddc874edab40f823b1"
+      "sha256": "bf92d55d9e667406aa72b85575d0feb278e08f0099797492d7285bdb99ba88c1"
     },
     {
       "mode": "100644",
       "path": "src/dispatcher-step-prompt.ts",
-      "sha256": "bf93b079b8ff0581c90af31de170fff0177a57e3ad8b24ffbf1e15c0ca2329aa"
+      "sha256": "140beddaabd80ac0360d77ac6701b725552fb89dab26e2e451af9dca3c001438"
     },
     {
       "mode": "100644",
@@ -1004,7 +1004,7 @@
     {
       "mode": "100644",
       "path": "src/dispatcher.ts",
-      "sha256": "31c6e91b9b1efd169f50d3462b81ac9ade0dc516998e6d66e5be8dd9cdfeeddf"
+      "sha256": "ad5df803f52a7673ee0e9c7402c15490d41b2e12018d2b68385317bed9f927f5"
     },
     {
       "mode": "100644",
@@ -1039,7 +1039,7 @@
     {
       "mode": "100644",
       "path": "src/execution.ts",
-      "sha256": "5d3a25f580a90b57a9f688238d873c9dc9192e9bcabb07a73f11f477b1eafd37"
+      "sha256": "ed03f93aff68dea07d52e200135b0f1d62da2ca768c344ed1635537f07ef43ee"
     },
     {
       "mode": "100644",
@@ -1574,7 +1574,7 @@
     {
       "mode": "100644",
       "path": "src/runtime/pi.ts",
-      "sha256": "a37c2e09b6c7b17aa1404f7729ffb19f0b07a3bd3858a46419b9ca369c48ef8a"
+      "sha256": "b8793f5e7455b0f3ae587e97804da85138e591ccf39355fdbc0c38b70d938f4e"
     },
     {
       "mode": "100644",
@@ -1814,7 +1814,7 @@
     {
       "mode": "100644",
       "path": "src/types.ts",
-      "sha256": "d176936ec78ab09d3adcbe86d6ce803d3a69f2f0f6a0f5145762baed20b9bcff"
+      "sha256": "d4256ca8435ce08e23a60734e92eed2433998e46062b4e4282c8a211b1250719"
     },
     {
       "mode": "100644",
@@ -1870,6 +1870,11 @@
       "mode": "100644",
       "path": "src/worker-context.ts",
       "sha256": "e28b2133098b0227b9759f2bcbfd95c7d77ac07d02d15683d11b330eb1c7fd12"
+    },
+    {
+      "mode": "100644",
+      "path": "src/worker-continuity.ts",
+      "sha256": "9602dfa7a6b8571b2a24444f2b777c2536ec0114da4a5e2b7647eae24e2799ae"
     },
     {
       "mode": "100644",
@@ -2809,7 +2814,7 @@
     {
       "mode": "100644",
       "path": "test/dispatcher-sequential.test.ts",
-      "sha256": "ff14a5a50e88bfb88dee437fa197b051f61cc6533bde2d1b5ef4b59262508aae"
+      "sha256": "39777fd5a4304fb19f448637545d4f918a1502930e315858017e3f7b17a71cc8"
     },
     {
       "mode": "100644",
@@ -2854,7 +2859,7 @@
     {
       "mode": "100644",
       "path": "test/dispatcher.test.ts",
-      "sha256": "706fba16c8ff0489bf4e40ab890e6d65d47f928533193140d05af2b4c6fb4dbd"
+      "sha256": "b387ef5462e22d81e09ce2774fe90812a95c9c28359a5fc3e5bcf4b04d9469a6"
     },
     {
       "mode": "100644",
@@ -5454,7 +5459,7 @@
     {
       "mode": "100644",
       "path": "test/worker-context-live.test.ts",
-      "sha256": "9bcf2daffb09509cf092e1fef2e0cb3b81dae084d97d26a178f725cccba3a674"
+      "sha256": "5d4ba0310b8444df64285a0c0b5d20788ea4bda0ff6af1cc8a7d9654d47b5bc8"
     },
     {
       "mode": "100644",
@@ -5465,6 +5470,11 @@
       "mode": "100644",
       "path": "test/worker-continuation-contract.test.ts",
       "sha256": "5e50bdf2cc5a77e690cab5a56484722fe325df82a107a4b0cedcb8593bb12d71"
+    },
+    {
+      "mode": "100644",
+      "path": "test/worker-continuity.test.ts",
+      "sha256": "bbe66707f7643bbc15bbabfa2ff4cb90b1f0adce0cebceed86a8851f420b6eae"
     },
     {
       "mode": "100644",
@@ -5935,5 +5945,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "ef0c53317b2cdc11f5a75ef7eacfdc12c3c67621",
   "schema": 1,
-  "sourceSHA": "c7c5bc67f46bc43b8ec3e8b33e7fea71bb370836"
+  "sourceSHA": "d0c1ea1d312e2d2dd7100ccdcce5788b3855cff2"
 }

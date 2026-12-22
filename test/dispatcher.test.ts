@@ -4,7 +4,41 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { Dispatcher } from "../src/dispatcher.js";
-import { ExecutionStore } from "../src/execution.js";
+import { ExecutionAssessmentHold, ExecutionStore } from "../src/execution.js";
+
+for (const concurrent of [false, true]) test(`routing hold before decision consumption yields only for new steering (concurrent=${concurrent})`, async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "dispatcher-decision-hold-"));
+  const file = path.join(home, "ledger.json"), store = new ExecutionStore(file);
+  await store.load();
+  let attempts = 0;
+  const dispatcher = new Dispatcher(store, {
+    name: "sequential", version: 1, replaySafe: false, decisionBoundary: () => true,
+    async execute(task, context) {
+      attempts++;
+      if (concurrent && attempts === 1)
+        await store.recordDecision(task.parent, task.id, "new", "Updated evidence");
+      // Bound the old busy loop so a regression fails rather than timing out.
+      if (attempts > 2) await context.decisions!();
+      throw new ExecutionAssessmentHold("blocked", 0, "Routing no longer permitted");
+    },
+  }, 1, async () => {}, () => {});
+  t.after(async () => { await dispatcher.stop(); await rm(home, { recursive: true, force: true }); });
+  const task = await store.submit("parent", "request", "original", "sequential");
+  await store.recordDecision(task.parent, task.id, "existing", "Retained evidence");
+  await dispatcher.start();
+  for (let i = 0; i < 3; i++) {
+    await dispatcher.kick();
+    await dispatcher.waitForExecution(task.id);
+  }
+  assert.equal(attempts, concurrent ? 2 : 1);
+  const reloaded = new ExecutionStore(file);
+  await reloaded.load();
+  const [held] = reloaded.list();
+  assert.equal(held!.status, "paused");
+  assert.equal(held!.diagnosticCode, "assessment-blocked");
+  assert.equal(held!.token, undefined);
+  assert.deepEqual(held!.decisions?.map(d => d.state), concurrent ? ["pending", "pending"] : ["pending"]);
+});
 
 test('scheduler ticks and counts never copy unrelated history; candidates are isolated', async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'scheduler-candidates-'));
