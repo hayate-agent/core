@@ -28,5 +28,5 @@ export const essentialPluginTools=new Set(['plugin_context_maintenance','plugin_
  * models never search for a tool they do not know exists, so an enabled
  * dispatcher and configured reviewer were silently never used. Child sessions
  * keep these deferred (or excluded via childDeniedTools). */
-export const mainDelegationTools=new Set(['plugin_dispatch','plugin_review']);
+export const mainDelegationTools=new Set(['plugin_work','plugin_dispatch','plugin_review']);
 export const eagerPluginTool=(name:string,childSession:boolean)=>essentialPluginTools.has(name)||!childSession&&mainDelegationTools.has(name);

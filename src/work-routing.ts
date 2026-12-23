@@ -319,6 +319,7 @@ export class CoordinationGuard {
     const request = args as { action?: unknown; execution?: unknown; id?: unknown;
       taskId?: unknown; state?: unknown; evidence?: unknown } | null;
     const action = request?.action;
+    if (tool === 'plugin_work' && input.source==='channel' && input.operatorSurface && !input.literal && !input.hostEvent && !input.continuationDepth && !input.waitCheck && !input.waitRecheck) return;
     if (tool === 'plugin_dispatch' && action === 'status') return;
     if (tool === 'plugin_dispatch' && action === 'submit') {
       if (!ready) throw new ToolGuardError('dispatcher_unavailable', 'No approved dispatcher');

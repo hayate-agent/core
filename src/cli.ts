@@ -95,6 +95,7 @@ import { dispatchProgressPlugin } from "./dispatch-progress-plugin.js";
 import { dispatchPlanHistoryPlugin } from "./dispatch-plan-history-plugin.js";
 import { dispatchSwarmPlugin } from "./dispatch-swarm-plugin.js";
 import { swarmDeliverable } from "./dispatcher-swarm.js";
+import { workControlPlugin } from './work-control.js';
 import { dispatchRecoveryPlugin } from "./dispatch-recovery-plugin.js";
 import { dispatchDecisionsPlugin } from "./dispatch-decisions-plugin.js";
 import { cronCheckpointPlugin } from "./cron-checkpoint.js";
@@ -596,7 +597,7 @@ async function main(argv: string[]): Promise<void> {
     tools: (() => {
       const workflow = workflowTools(config.tools, config.memory.enabled, false, config.taskLifecycle?.explicitChatJobs, config.workItems);
       const tools = workflow?.length ? [...new Set([...workflow, ...(reviewModule?.modelTools ?? [])])] : workflow;
-      return dispatchPolicy.enabled && tools?.length ? [...new Set([...tools, "plugin_dispatch", "plugin_dispatch_decisions", "plugin_dispatch_plan_history", "plugin_dispatch_progress", "plugin_dispatch_recovery", "plugin_worker_tasks"])] : tools;
+      return dispatchPolicy.enabled && tools?.length ? [...new Set([...tools, "plugin_work", "plugin_dispatch", "plugin_dispatch_decisions", "plugin_dispatch_plan_history", "plugin_dispatch_progress", "plugin_dispatch_recovery", "plugin_worker_tasks"])] : tools;
     })(),
     recallStep: key => skipMemory(key) ? Promise.resolve('') : workingMemory.recallWorking(key, harness.sessions.get(key)?.current?.text ?? ""),
     captureStep: async (key, step) => {
@@ -824,7 +825,7 @@ async function main(argv: string[]): Promise<void> {
       selectedTools: (() => {
         const workflow = workflowTools(config.tools, config.memory.enabled, false, config.taskLifecycle?.explicitChatJobs, config.workItems);
         const tools = workflow?.length ? [...new Set([...workflow, ...(reviewModule?.modelTools ?? [])])] : workflow;
-        return dispatchPolicy.enabled && tools?.length ? [...new Set([...tools, "plugin_dispatch", "plugin_dispatch_decisions", "plugin_dispatch_plan_history", "plugin_dispatch_progress", "plugin_dispatch_recovery", "plugin_worker_tasks"])] : tools;
+        return dispatchPolicy.enabled && tools?.length ? [...new Set([...tools, "plugin_work", "plugin_dispatch", "plugin_dispatch_decisions", "plugin_dispatch_plan_history", "plugin_dispatch_progress", "plugin_dispatch_recovery", "plugin_worker_tasks"])] : tools;
       })(),
       registeredTools: composeToolCatalog(plugins.tools, initialReloadableTools, reloadableTools?.tools ?? new Map()).map(tool => tool.name),
       coordinator: coordinating(input),
@@ -1198,7 +1199,7 @@ async function main(argv: string[]): Promise<void> {
     admit: (id: string, request: import("./context-maintenance.js").MaintenanceRequest, version: number) => maintenance.admit(values["--maintenance-session"]!, id, request, version),
     cancel: (id: string, version: number) => maintenance.cancelAdmission(values["--maintenance-session"]!, id, version),
     maintain: () => harness.maintainIdle(values["--maintenance-session"]!),
-  }), path.resolve(values["--maintenance-directory"]))] : []), ...(values["--observe-directory"] ? [sessionObserverPlugin(Object.freeze({ observeSession: (key: string) => harness.observeSession(key) }), path.resolve(values["--observe-directory"]), values["--observe-session"]!)] : []), validatorPlugin, memoryOrchestrationPlugin(plugins.memoryOrchestration, settings, harness, config.memory.enabled), completionStrategyPlugin(completion, settings, harness), contextStrategyPlugin(strategies, settings, harness, maintenance), compactionStrategyPlugin(selectedCompaction, settings, harness, maintenance), nightlyStrategyPlugin(nightly, settings, improvement), reportPlugin, dispatcherPlugin(() => dispatcher), dispatchDecisionsPlugin(() => dispatcher), dispatchPlanHistoryPlugin(() => dispatcher), dispatchProgressPlugin(() => dispatcher), dispatchSwarmPlugin(() => dispatcher), dispatchRecoveryPlugin(() => dispatcher, key => runtime.retainedSessionHistory?.(key) ?? Promise.resolve(undefined)), ...(dispatchPolicy.enabled ? [executionControlPlugin(() => dispatcher, path.join(config.home, "operator-control"), key => harness.resetSession(key), (key, digest, paused) => harness.freezeLoopForMigration(key, digest, paused), scheduler,
+  }), path.resolve(values["--maintenance-directory"]))] : []), ...(values["--observe-directory"] ? [sessionObserverPlugin(Object.freeze({ observeSession: (key: string) => harness.observeSession(key) }), path.resolve(values["--observe-directory"]), values["--observe-session"]!)] : []), validatorPlugin, memoryOrchestrationPlugin(plugins.memoryOrchestration, settings, harness, config.memory.enabled), completionStrategyPlugin(completion, settings, harness), contextStrategyPlugin(strategies, settings, harness, maintenance), compactionStrategyPlugin(selectedCompaction, settings, harness, maintenance), nightlyStrategyPlugin(nightly, settings, improvement), reportPlugin, dispatcherPlugin(() => dispatcher), dispatchDecisionsPlugin(() => dispatcher), dispatchPlanHistoryPlugin(() => dispatcher), dispatchProgressPlugin(() => dispatcher), dispatchSwarmPlugin(() => dispatcher), dispatchRecoveryPlugin(() => dispatcher, key => runtime.retainedSessionHistory?.(key) ?? Promise.resolve(undefined)), ...(dispatchPolicy.enabled ? [workControlPlugin(()=>dispatcher,key=>runtime.retainedSessionHistory(key),task=>task.plannedRoute?!!dispatchRuntime?.planAllowed?.(task,task.intent?.route?.model):task.fixedRead?!!dispatchRuntime?.fixedAllowed?.(task):true),executionControlPlugin(() => dispatcher, path.join(config.home, "operator-control"), key => harness.resetSession(key), (key, digest, paused) => harness.freezeLoopForMigration(key, digest, paused), scheduler,
       (key, duplicate, keeper, revision, keeperRevision, requestId) => harness.retireScheduledDuplicate(key, duplicate, keeper, revision, keeperRevision, requestId),
       { completedOccurrence: (key, occurrence, source, ref) => harness.completedLoopOccurrence(key, occurrence, source, ref),
         runtime: order => harness.orderRuntime(order), control: (order, action, request, actor) => harness.operatorOrderControl(order, action, request, actor) })] : []), workerTasksPlugin(config.home, () => dispatcher, async (parent, requestId, input) => {

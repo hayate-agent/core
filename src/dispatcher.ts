@@ -1,5 +1,6 @@
 import { trace as routeTrace } from './benchmark/route-trace.js';
 import type { AdmissionReason } from './execution.js';
+import { canReassessStall } from './dispatcher-sequential.js';
 import { recoveryBlock, type ExecutionRecoveryPolicy } from "./execution-recovery.js";
 import { validateWorkerPin } from "./model-roles.js";
 import { executionRecoveryHash, executionDecisionRevision, ExecutionClaimConflict, ExecutionDecisionConflict, ExecutionDeadlineExpired, ExecutionWorkerFailure, ExecutionAssessmentHold, ExecutionAssessmentStalled, type Execution, type ExecutionEvent, type ExecutionStore } from "./execution.js";
@@ -105,7 +106,12 @@ export class Dispatcher {
     if (this.active.has(task.id)) return 'capacity';
   }
   dispatchViews(parent: string, ids: string[]) {
-    return this.store.dispatchViews(parent, ids, row => this.admission(row));
+    return this.store.dispatchViews(parent, ids, row => {
+      const reason = this.admission(row);
+      // Display the actual hold without changing scheduler admission.
+      return (reason === 'effects_unknown' || reason === 'parent_active') && canReassessStall(row)
+        ? 'retained_assessment' : reason;
+    });
   }
   get ready(): boolean { return this.recovered && !this.stopped; }
   /** Instance-wide worker occupancy; scheduler/submission and Main have no worker slot. */
@@ -493,9 +499,10 @@ export class Dispatcher {
     await this.store.answer(parent, id, task.question.id, text, true, revision);
     await this.kick();
   }
-  async control(parent: string, id: string, action: "pause" | "resume" | "cancel"): Promise<void> {
+  async control(parent: string, id: string, action: "pause" | "resume" | "cancel", expectedHash?:string): Promise<void> {
     if (!this.store.list(parent).some(task => task.id === id)) throw Error("Unknown execution in this conversation");
-    await this.store.control(id, action);
+    if (expectedHash === undefined) await this.store.control(id, action);
+    else await this.store.control(id, action, expectedHash);
     if (action !== "resume") {
       this.active.get(id)?.abort.abort();
       for (const row of this.store.list(parent)) if (row.graph && !row.token) this.active.get(row.id)?.abort.abort();
