@@ -554,6 +554,13 @@ export class DispatcherRuntime {
         void this.store.observeExecution(task.id, task.token, event.selection).catch(() => {});
       }
     },
+    workerToolDetail: (to,id,event,key) => {
+      if(key!=='dispatch:'+to.target) return;
+      const route=this.activityRoutes.get(key),owner=this.taskForSession(key);
+      if (!route || route.id!==id || !owner || owner.id!==route.parent || owner.status!=='running' || owner.parentStopped || owner.ownershipHold ||
+          route.to.channel!=='workspaces' || owner.parent!=='plugin:workspaces:'+route.to.target) return;
+      this.harness.channels.get('workspaces')?.workerToolDetail?.(route.to,id,event,owner.parent);
+    },
     taskActivity: (to, event, input) => {
       const sessionKey = `dispatch:${to.target}`;
       if (input.sessionKey !== sessionKey) return;

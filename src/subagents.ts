@@ -302,8 +302,24 @@ export class Subagents {
     await this.harness.stopConversation(record.sessionKey);
     await this.flushResults();
   }
+  private workTarget(id:string,key:string,terminal=false) {
+    const r=this.records.get(id);
+    if (!r || r.sessionKey!==key || !r.parent.startsWith('plugin:workspaces:') ||
+        (!terminal && (r.parentStopped || r.ownershipHold || r.state!=='running'))) return;
+    const to=r.origin ?? this.harness.sessions.get(r.parent)?.replyTo;
+    if(to?.channel==='workspaces' && r.parent==='plugin:workspaces:'+to.target) return {to,parent:r.parent};
+  }
   readonly channel: Channel = {
     name:"subagents",start:async()=>{},stop:async()=>{for (const timer of this.timers.values()) clearTimeout(timer);this.timers.clear();},
+    taskActivity:(to,event,input)=>{
+      const target=this.workTarget(to.target,input.sessionKey,['completed','failed','cancelled'].includes(event.snapshot.phase));
+      if(target) this.harness.channels.get('workspaces')?.taskActivity?.(target.to,{...event,snapshot:{...event.snapshot,role:'worker',parent:undefined}},
+        {sessionKey:target.parent,source:'host',text:''});
+    },
+    workerToolDetail:(to,id,event,key)=>{
+      const target=this.workTarget(to.target,key);
+      if(target) this.harness.channels.get('workspaces')?.workerToolDetail?.(target.to,id,event,target.parent);
+    },
     turnStatus:async(_to,input,status)=>{
       const record=[...this.records.values()].find(r=>r.sessionKey===input.sessionKey);
       if (record && record.state === "queued" && status==="started") {record.state="running";await this.save();}
