@@ -130,13 +130,23 @@ export class Dispatcher {
       const visited = new Set<string>();
       for (;;) {
         if (!this.ready || this.admissionFenced() || !enabled()) break;
-        const task = this.store.findExecution(row => !visited.has(row.id) && !!ciWaits(row));
+        const task = this.store.findExecution(row => !visited.has(row.id) && (!!ciWaits(row) ||
+          row.status==='paused' && row.diagnosticCode==='assessment-waiting' && row.assessmentHold?.cause==='prerequisite' &&
+          !row.question && !!row.lastWorkerReportAt && Date.now()-row.lastWorkerReportAt>=60000 &&
+          Date.now()-row.lastWorkerReportAt<86400000 && /\bCI\b|\/actions\/runs\//i.test(row.settledEffect?.result??'')));
         if (!task) break;
         visited.add(task.id);
         const waits = ciWaits(task), strategy = this.strategyFor(task);
         const allowed = () => this.ready && enabled() && !this.admissionFenced() && this.parentEnabled(task.parent) &&
           !this.active.has(task.id) && this.store.executionTaskAllowed(task) && !!strategy?.decisionBoundary?.(task);
-        if (!waits || !allowed()) continue;
+        if (!allowed()) continue;
+        if (!waits) {
+          // Incomplete provider observations (e.g. logs rather than ci_runs)
+          // cannot certify a result. Let the independent judge request a
+          // scoped evidence check once per report, not a new assignment.
+          if (strategy?.refreshAssessment && await this.store.refreshTechnicalWait(task,strategy,this.recoveryPolicy)) await this.kick();
+          continue;
+        }
         try {
           const reports:string[]=[];
           for (const wait of waits) {

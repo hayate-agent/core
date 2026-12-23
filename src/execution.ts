@@ -2603,6 +2603,22 @@ export class ExecutionStore {
         (!!planning || !!recovery?.planRetryRevision) && (!scheduled || task.workerRetry?.attempts === 1) || !!task.assessmentHold && (priorHold?.state !== task.assessmentHold.state || priorHold?.step !== task.assessmentHold.step));
     });
   }
+  async refreshTechnicalWait(snapshot:Execution,strategy:RecoveryStrategy,policy?:ExecutionRecoveryPolicy) {
+    const expected=executionRecoveryHash(snapshot);
+    if(!strategy.refreshAssessment?.(snapshot,this.now()))return false;
+    return this.mutate(draft=>{
+      const task=this.find(draft,snapshot.id);
+      if(executionRecoveryHash(task)!==expected || task.status!=='paused' || task.intent || task.token || task.question ||
+          task.diagnosticCode!=='assessment-waiting' || task.assessmentHold?.cause!=='prerequisite' ||
+          task.parentStopped || task.ownershipHold || task.recoveryEnrollment!=='current' || task.workerRetry || task.assessmentRetryAt ||
+          !this.executionTaskAllowed(task) || this.parentOwnsTask(task,draft.turns) || (task.dependency?.expiresAt??Infinity)<=this.now() ||
+          recoveryBlock(task,strategy,policy))return false;
+      const review=strategy.refreshAssessment?.(structuredClone(task),this.now());
+      if(!review || review.checkpoint.length>64000 || review.internalQuestion || review.reconcileAfter!==undefined)return false;
+      task.checkpoint=review.checkpoint;task.status='ready';
+      this.event(draft,task,'status',review.reason);return true;
+    });
+  }
   /** Host-only recovery of a failed worker. Preserve intent and transcript;
    * the matching strategy must reconcile uncertain effects in a new worker claim.
    * Manual pauses, semantic blockers, questions and expired authority never qualify.
