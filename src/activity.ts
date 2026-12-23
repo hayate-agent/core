@@ -26,7 +26,7 @@ export interface ActivitySnapshot {
   outputTags?: string[];
   context: "operator" | "host" | "scheduled" | "worker";
   phase: "starting" | "running" | "tool" | "completed" | "failed" | "cancelled";
-  activity: "opening session" | "selecting model" | "runtime active" | "tool running" | "tool settled" | "turn settled" | "compacting context" | "compaction completed" | "compaction failed; original retained" | "compaction cancelled; original retained" | "model reasoning active" | "preparing tool arguments" | "waiting for local model capacity" | "local model request admitted" | "local model wait cancelled" | "skill reference loaded" | "skill created" | "skill updated" | "working memory recalled";
+  activity: "opening session" | "selecting model" | "runtime active" | "tool running" | "tool settled" | "turn settled" | "compacting context" | "compaction completed" | "compaction failed; original retained" | "compaction cancelled; original retained" | "awaiting model response" | "generating response" | "model reasoning active" | "preparing tool arguments" | "waiting for local model capacity" | "local model request admitted" | "local model wait cancelled" | "skill reference loaded" | "skill created" | "skill updated" | "working memory recalled";
   tools: Array<{ callId: string; name: string }>;
   execution?: ExecutionMetadata;
   executionState?: "pending" | "observed" | "unavailable";
@@ -126,8 +126,9 @@ export class TurnActivity {
       this.publish("progress", undefined, { kind: event.resource, action: event.action, ...(name ? { name } : {}), ...(event.locale ? { locale: event.locale } : {}), label: resourceUsageLabel(event) });
       return;
     }
-    if (event.type === "model_progress") {
-      const next = event.phase === "reasoning" ? "model reasoning active" : "preparing tool arguments";
+    if (event.type === "model_progress" || event.type === 'text' && event.delta && !this.tools.size) {
+      const next = event.type === 'text' ? 'generating response' : event.phase === 'request' ? 'awaiting model response' :
+        event.phase === "reasoning" ? "model reasoning active" : "preparing tool arguments";
       const changed = this.activity !== next;
       this.phase = "running"; this.activity = next;
       if (this.executionState === "pending") this.executionState = "unavailable";

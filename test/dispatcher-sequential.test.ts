@@ -112,6 +112,9 @@ async function setup(t: import("node:test").TestContext, script: Script, opts: {
     ...(opts.backgroundJobs ? { executionStore: store, taskLifecycle: { enabled: true, explicitChatJobs: true } } : {}) });
   harness.onStateChange = async () => {};
   bridge = new DispatcherRuntime(harness, store, undefined, () => ({ config: opts.roles ?? roles, defaults }), opts.validators ?? legacyValidatorRegistry(), opts.runtimeProvenance);
+  // Legacy correction fixtures exercise an aligned decision. Explicit conflict,
+  // outage and missing-model cases are covered by correction-scope.test.ts.
+  bridge.correctionJudge = async () => 'aligned';
   harness.addChannel(bridge.channel);
   const events: ExecutionEvent[] = [];
   const errors: unknown[] = [];
@@ -984,10 +987,10 @@ for (const gate of ["current", "manual-pause", "held-legacy", "expired", "opaque
   }
 });
 
-test('a change during work reconciles the executable plan before validation without repeating effects', async t => {
+for(const fallback of [false,true]) test('a change during work reconciles the executable plan before validation without repeating effects; fallback='+fallback, async t => {
   const original='Build locally and verify after release'; let planning=0;
   const f=await setup(t,{plan:()=>++planning===1 ? steps(['Record baseline','simple'],['Wait for another owner','medium']) :
-      JSON.stringify({updates:[{id:1,task:'Build locally first, then verify after release'}]}),
+      fallback?'malformed':JSON.stringify({updates:[{id:1,task:'Build locally first, then verify after release'}]}),
     worker:async p=>{
       if(p.includes('STEP 1/2'))return 'baseline saved\nSTEP-STATUS: complete';
       if(p.includes('CONTINUE STEP'))return 'local build verified\nSTEP-STATUS: complete';
@@ -1002,12 +1005,48 @@ test('a change during work reconciles the executable plan before validation with
   await f.dispatcher.start();await f.dispatcher.waitForExecution(task.id);
   const row=f.store.list()[0]!, saved=state(row.checkpoint);
   assert.equal(row.status,'completed',JSON.stringify([f.errors,row.diagnosticCode,f.events.slice(-2)]));
-  assert.equal(saved.plannedRevision,1);assert.equal(planning,2);
-  assert.equal(f.calls.worker.length,3);assert.match(f.calls.worker[2]!.prompt,/Build locally first/);
-  assert.match(dispatchPlanView(row)!.steps[1]!.title,/Build locally first/);
+  assert.equal(saved.plannedRevision,1);assert.equal(planning,fallback?3:2);
+  assert.equal(row.decisions![0]!.state,'applied');
+  assert.equal(f.calls.worker.length,3);assert.match(f.calls.worker[2]!.prompt,/We own the build/);
+  assert.match(dispatchPlanView(row)!.steps[1]!.title,fallback?/Revision 1/:/Build locally first/);
+  assert.doesNotMatch(dispatchPlanView(row)!.steps[1]!.title,/We own the build/);
   assert.equal(saved.contracts!['1']!.criteria[0]!.outcome,'Wait for another owner');
   assert.equal(reviseOpenPlan(saved,'{"updates":[{"id":0,"task":"Repeat baseline"}]}',2),undefined);
   assert.equal(reviseOpenPlan(saved,'{"updates":[]}',1),undefined);
+});
+
+test('failed revision stays pending across reload until a matching plan is committed on automatic retry',async t=>{
+  const original='Build locally and verify after release'; let planning=0;
+  const f=await setup(t,{plan:()=>++planning===1?steps(['Build','medium'],['Verify','simple']):planning<4?'invalid':JSON.stringify({updates:[{id:0,task:'Build locally first'}]}),
+    worker:async p=>{
+      if(p.includes('STEP 1/2'))await f.dispatcher.decide('parent',f.store.list()[0]!.id,'ownership','We own the build.');
+      return 'verified\nSTEP-STATUS: complete';
+    }},{backgroundJobs:true});
+  const taskId='turn:'+'e'.repeat(64),taskRef=await f.store.enrollTask('parent',taskId,original,taskId,'operator',1,true);
+  f.bridge.planAllowed=()=>true;
+  const route={version:1 as const,main:'p/main',planner:'p/disp',validator:'p/review',workers:['p/disp','p/cheap','p/mid','p/top'],roleModels:{simple:'p/cheap',medium:'p/mid',high:'p/top'}};
+  const task=await f.store.submit('parent','first',original,'sequential',1,{taskId,taskRef,original,depth:0},undefined,undefined,undefined,route);
+  await f.dispatcher.start();await f.dispatcher.waitForExecution(task.id);
+  const reopened=new ExecutionStore(f.file);await reopened.load();const pending=reopened.list()[0]!;
+  assert.equal(pending.decisions![0]!.state,'pending');assert.equal(pending.planRetryRevision,1);
+  assert.equal(f.calls.worker.length,1);assert.equal(state(pending.checkpoint).plannedRevision,undefined);
+  assert.equal(reopened.dispatchViews('parent',[task.id])[task.id]?.decisionState,'pending');
+  await f.tickAt(pending.workerRetry!.nextAt);await f.dispatcher.waitForExecution(task.id);
+  const row=f.store.list()[0]!;assert.equal(row.status,'completed',JSON.stringify(f.errors));
+  assert.equal(row.decisions![0]!.state,'applied');assert.equal(state(row.checkpoint).plannedRevision,1);
+  assert.equal(row.workerRetry,undefined);assert.equal(f.calls.worker.length,2);
+});
+
+for (const answer of ['conflict','unknown',undefined]) test('unconfirmed validator hint never enters correction prompt: '+answer,async t=>{
+  let calls=0, judged=0;
+  const f=await setup(t,{plan:steps(['Inspect the manifest','simple']),
+    worker:p=>p.startsWith('CONTINUE STEP')?'verified\nSTEP-STATUS: complete':'incomplete\nSTEP-STATUS: progress',
+    verdict:()=>++calls===1?JSON.stringify({state:'continue',next:'Replace the remote manifest immediately'}):'{"state":"completed"}'});
+  f.bridge.correctionJudge=answer ? async data=>{judged++;assert.match(data,/Replace the remote manifest/);return answer;} : undefined;
+  const task=await f.run('Inspect the manifest');
+  assert.equal(task.status,'completed');assert.equal(judged,answer?1:0);
+  assert.match(f.calls.worker[1]!.prompt,/Follow only the current scoped step/);
+  assert.doesNotMatch(f.calls.worker[1]!.prompt,/Replace the remote manifest/);
 });
 
 test("parent follow-up is appended after the held step and never overtakes it", async t => {

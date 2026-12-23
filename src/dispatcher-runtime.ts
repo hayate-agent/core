@@ -50,6 +50,7 @@ const activityAnchor = (task: Execution) => task.dependency?.anchor && { id: tas
  * declared replay-safe. Optional trusted policy may require operator resolution. */
 export class DispatcherRuntime {
   supervision?: Supervision;
+  correctionJudge?: import('./correction-scope.js').ScopeJudge;
   replacementPlan?: (task:Readonly<Execution>)=>Execution['plannedRoute'];
   retainedRoles?: (task: Readonly<Execution>) => ModelRoles | undefined;
   private checks = new Map<string,{monitor: WorkerSupervision; signal: AbortSignal}>();
@@ -365,6 +366,7 @@ export class DispatcherRuntime {
   get sequential(): DispatcherStrategy { return this.sequentialStrategy ??= { ...sequentialStrategy({
     harness: this.harness, store: this.store, validators: this.validators, runtimeProvenance: this.runtimeProvenance, roles: () => this.roleSettings?.(),
     runTurn: (context, key, id, text, rule, options) => this.runTurn(context, key, id, text, rule, options),
+    correctionJudge: () => this.correctionJudge,
     replacementPlan: task => this.replacementPlan?.(task),
     retainedRoles: task => this.retainedRoles?.(task),
     fixedAllowed: task => this.fixedAllowed?.(task) === true,

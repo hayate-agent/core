@@ -140,6 +140,9 @@ export class ExecutionAssessmentStalled extends Error {
   constructor(reason = "Assessment stopped without new evidence. New information or an explicit continuation is required; prior results are retained.") { super(reason); }
 }
 
+export class PlanRevisionFailure extends Error {
+  constructor(readonly revision:number) { super('Plan revision unavailable'); }
+}
 export class PlanningFailure extends Error {
   constructor(readonly route: {role:'dispatcher'|'medium';model:string;thinking?:string}) {
     super('Planer technisch fehlgeschlagen; kein Modellwechsel.');
@@ -222,6 +225,7 @@ export interface Execution {
   /** Internal worker/strategy pauses have a durable dispatcher wake-up, not a parent nudge. */
   workerRetry?: { attempts: number; nextAt: number };
   planningRetry?: PlanningFailure['route'];
+  planRetryRevision?: number;
   /** Independent semantic hold: retain actionable attention while rechecking. */
   assessmentHold?: { state: "blocked" | "waiting"; step: number; cause?:HoldCause };
   retiredAssessment?: { request: AssessmentRetirement; at: number; intent?: Execution["intent"] };
@@ -2022,6 +2026,13 @@ export class ExecutionStore {
           this.event(draft, task, "status", notice.text);
         }
       }
+      if (decisionRevision && task.plannedRoute && !task.graph && !task.fixedRead && task.strategy==='sequential') {
+        const plan=JSON.parse(checkpoint);
+        if (plan.v===1 && !plan.swarm && plan.plannedRevision===decisionRevision) {
+          this.acknowledgeDecisions(task,token);
+          if(task.planRetryRevision) { delete task.planRetryRevision;delete task.workerRetry;delete task.diagnosticCode; }
+        }
+      }
       if (observation === "report") task.lastWorkerReportAt = this.now();
       if (observation === "milestone") task.lastMilestoneAt = this.now();
       if (task.planningRetry) { delete task.planningRetry; delete task.workerRetry; delete task.diagnosticCode; }
@@ -2373,15 +2384,26 @@ export class ExecutionStore {
       return { head, completed, segments, maxStepId };
     });
   }
+  private acknowledgeDecisions(task:Execution, token:string) {
+    let changed=false;
+    for (const d of task.decisions ?? []) if (d.state === 'pending') {
+      d.state='applied'; d.appliedAt=this.now(); d.appliedClaim=createHash('sha256').update(token).digest('hex');
+      changed=true;
+    }
+    return changed;
+  }
   /** Delivery receipt at an owned boundary; never a semantic approval. */
   applyDecisions(id: string, token: string): Promise<ExecutionDecision[]> {
     let changed = false;
     return this.mutate(draft => {
       const task = this.owned(draft, id, token);
-      for (const d of task.decisions ?? []) if (d.state === "pending") {
-        changed = true;
-        d.state = "applied"; d.appliedAt = this.now(); d.appliedClaim = createHash("sha256").update(token).digest("hex");
+      // Reading steering to prepare a revision is not committing that revision.
+      if (task.plannedRoute && !task.graph && !task.fixedRead && task.strategy==='sequential' && task.checkpoint) {
+        const state=JSON.parse(task.checkpoint);
+        if (state.v===1 && !state.swarm && executionDecisionRevision(task.decisions) > (state.plannedRevision ?? 0))
+          return task.decisions ?? [];
       }
+      changed=this.acknowledgeDecisions(task,token);
       return task.decisions ?? [];
     }, () => changed);
   }
@@ -2525,13 +2547,19 @@ export class ExecutionStore {
   }
   /** Token fencing prevents a late failure from pausing a replacement claim. */
   fail(id: string, token: string, code: ExecutionDiagnosticCode,
-    recovery?: { strategy: RecoveryStrategy; policy?: ExecutionRecoveryPolicy; stalledTool?: string; planningRetry?: PlanningFailure['route']; assessmentHold?: Execution["assessmentHold"] }): Promise<void> {
+    recovery?: { strategy: RecoveryStrategy; policy?: ExecutionRecoveryPolicy; stalledTool?: string; planningRetry?: PlanningFailure['route']; planRetryRevision?:number; assessmentHold?: Execution["assessmentHold"] }): Promise<void> {
     return this.mutate(draft => {
       const task = this.find(draft, id);
       if (task.status !== "running" || task.token !== token) return;
       task.status = task.intent ? "blocked" : "paused";
       const priorHold = task.assessmentHold;
       task.assessmentHold = recovery?.assessmentHold;
+      if(recovery?.planRetryRevision) {
+        if (executionDecisionRevision(task.decisions)!==recovery.planRetryRevision) {
+          task.status='ready'; delete task.token; return;
+        }
+        task.planRetryRevision=recovery.planRetryRevision;
+      }
       if (recovery?.planningRetry && !task.intent && !task.checkpoint) task.planningRetry = recovery.planningRetry;
       task.diagnosticCode = code;
       if (!["runtime-failure", "worker-failed"].includes(code)) delete task.workerRetry;
@@ -2558,7 +2586,8 @@ export class ExecutionStore {
       }
       const ci = ciWait(task,this.now());
       const planning = recovery?.planningRetry && preWorkerHold(task);
-      this.event(draft, task, "status", planning ? 'Planer technisch fehlgeschlagen; kein Modellwechsel. Kein Worker gestartet. ' +
+      this.event(draft, task, "status", recovery?.planRetryRevision ?
+        'Planabgleich für Revision '+recovery.planRetryRevision+' ausstehend. '+(scheduled?'Automatischer neuer Versuch im selben Auftrag.':'Kein weiterer automatischer Versuch. Bestehende Nachweise erhalten.') : planning ? 'Planer technisch fehlgeschlagen; kein Modellwechsel. Kein Worker gestartet. ' +
         (scheduled ? 'Automatische Neuplanung im selben Auftrag.' : 'Kein automatischer Versuch mehr geplant; technische Prüfung erforderlich.') : ci ? 'Forgejo CI #'+ci.run+' ('+ci.sha.slice(0,8)+') ausstehend. Ergebnis wird automatisch geprüft.' : scheduled
         ? "Interne Ausführungsunterbrechung; automatischer Wiederanlauf nach Backoff, keine Nutzeraktion erforderlich."
         : this.technicalBlocker(task) ? 'Technische Prüfung erschöpft; Runtime-Operator muss den erhaltenen Bericht prüfen.'
@@ -2569,7 +2598,7 @@ export class ExecutionStore {
         : code === "deadline-expired" ? `${task.status}: deadline-expired`
         : task.diagnosticCode === "retry-exhausted" ? `${task.status}: retry-exhausted; automatische Wiederanläufe beendet nach ${this.workerRecoveryLimit()} Versuchen. Manuelle Intervention erforderlich: Aufgabe explizit fortsetzen oder abbrechen.`
         : task.status,
-        !!planning && (!scheduled || task.workerRetry?.attempts === 1) || !!task.assessmentHold && (priorHold?.state !== task.assessmentHold.state || priorHold?.step !== task.assessmentHold.step));
+        (!!planning || !!recovery?.planRetryRevision) && (!scheduled || task.workerRetry?.attempts === 1) || !!task.assessmentHold && (priorHold?.state !== task.assessmentHold.state || priorHold?.step !== task.assessmentHold.step));
     });
   }
   /** Host-only recovery of a failed worker. Preserve intent and transcript;
@@ -2747,6 +2776,11 @@ export class ExecutionStore {
           const repair = strategy?.refreshAssessment?.(structuredClone(task), this.now());
           if (repair && repair.checkpoint.length <= 64000 && !recoveryBlock(task,strategy,policy)) {
             task.checkpoint = repair.checkpoint; task.status = 'ready';
+            if (repair.reconcileAfter !== undefined) {
+              for (const [i,d] of (task.decisions ?? []).entries()) if ((d.revision ?? i+1)>repair.reconcileAfter) {
+                d.state='pending';delete d.appliedAt;delete d.appliedClaim;
+              }
+            }
             this.event(draft,task,'status',repair.reason);
           }
         }

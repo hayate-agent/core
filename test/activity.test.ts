@@ -8,7 +8,8 @@ test("host liveness is measured, coalesced, bounded and stops terminally", () =>
   const activity = new TurnActivity({ id: "stable", role: "main", context: "operator" }, e => events.push(e), { intervalMs: 1000, maxAlive: 2 }, () => now);
   activity.running();
   now = 900; activity.event({ type: "text", delta: "private output" });
-  now = 1000; activity.tick(); assert.equal(events.length, 2);
+  now = 1000; activity.tick(); assert.equal(events.length, 3);
+  assert.equal(events.at(-1)?.snapshot.activity,'generating response');
   now = 1900; activity.tick(); assert.equal(events.at(-1)?.kind, "alive");
   assert.equal(events.at(-1)?.snapshot.inactiveMs, 1000);
   now = 2900; activity.tick(); now = 3900; activity.tick();

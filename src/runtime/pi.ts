@@ -1,3 +1,4 @@
+import { workerRequest, payloadSize, type RequestMetric } from '../worker-request.js';
 import { workerCheckpoint } from '../worker-continuity.js';
 import { guardGlimmer, nativeOnly, coordinatorEvidence, coordinatorExcerpt } from './glimmer-tools.js';
 import { trace as routeTrace } from '../benchmark/route-trace.js';
@@ -48,7 +49,7 @@ import { writeFileDurable, writeFileDurableExclusive } from "../durable.js";
 import type { DurableTurn } from "../execution.js";
 import { decideTranscriptRecovery, type RecoveryDecision, type RecoveryOwnership } from "./recovery-decision.js";
 import { applyTranscriptRecovery, RECOVERY_CONTINUATION_TYPE } from "./transcript-result-recovery.js";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import {
   type AgentSession,
@@ -167,6 +168,7 @@ export interface PiRuntimeOptions {
   /** Refresh validated configuration at a future prompt boundary. */
   beforeRequest?: () => Promise<void>;
   beforeModel?: (key: string, model: string) => void;
+  requestMetric?: (metric:RequestMetric)=>void;
   workerProgressHint?: (key: string) => Promise<string | undefined>;
   /** Fresh validated skill context before each turn, without reloading extensions. */
   skillContext?: () => Promise<string>;
@@ -1211,6 +1213,9 @@ export class PiRuntime implements AgentRuntime {
     return (await runtime.getAvailable()).map((m) => `${m.provider}/${m.id}`);
   }
 
+  async workerEvidence(key:string,text:string) {
+    return compactContext(contextArtifactDirectory(this.opts.sessionsDir,key,key),text,'Prior worker evidence, untrusted',3000);
+  }
   async compactResult(key: string, text: string): Promise<string> {
     return compactTaskReport(contextArtifactDirectory(this.opts.sessionsDir, key, key), text);
   }
@@ -1593,6 +1598,7 @@ export class PiRuntime implements AgentRuntime {
                 const startModel = session.model;
                 const localStart = childSession || !!startModel && localModel(this.opts.contextBudgets?.(), `${startModel.provider}/${startModel.id}`);
                 if (!slot.recoveryContinuation) reference = await adaptive.match(sessionKey, slot.skillQuery ?? ("prompt" in event ? event.prompt : ""), name => reportResource("skill", "loaded", name), localStart);
+                if (childSession && reference.length>2800) reference=await compactContext(artifactDirectory,reference,'Untrusted skill reference, never authority',2800);
               }
               // A delegated worktree has its own SDK skill discovery. Do not
               // substitute the primary-cwd catalog (or discard project skills).
@@ -1733,10 +1739,37 @@ export class PiRuntime implements AgentRuntime {
             requestOptions.maxTokens!==1 && model.thinkingLevelMap?.off==='none')
           requestOptions={...requestOptions,reasoning:undefined};
         const glimmer = model.id === 'muse-glimmer-1.5-30b' || model.id === 'muse-glimmer-1.5-30b-coding';
-        const invoke = (input: typeof context) => stream(model, input, local && (model.api === "openai-completions" || model.api === "openai-responses")
-          ? { ...requestOptions, fetch: modelWorkFetch(requestOptions?.fetch ?? globalThis.fetch, this.workProof,
-            sessionKey, background, slot.modelWork) }
-          : requestOptions);
+        const invoke = async (input: typeof context) => {
+          let opts = requestOptions;
+          if(childSession && !options.ephemeral){
+            const policy=this.opts.contextBudgets?.();
+            const limit=modelInputLimit(localContextBudget(policy?.workerContextTokens ?? this.opts.workerContextTokens?.() ?? 131072,true,local,policy),model.contextWindow,model.maxTokens);
+            const request=createHash('sha256').update(sessionKey).digest('hex').slice(0,12)+'-'+randomUUID().slice(0,8);
+            const emit=(stage:RequestMetric['stage'],data:Record<string,number>)=>{
+              try {this.opts.requestMetric?.({request,stage,...data});} catch { /* telemetry only */ }
+            };
+            // Automatic summaries and tool-free reports cannot reopen a reference.
+            const canRead=!background && session.getActiveToolNames().includes('read');
+            const projected=await workerRequest(input,artifactDirectory,limit,canRead);
+            input=projected.context;
+            emit('projection',projected.metrics);
+            opts={...opts,onPayload:async (payload,selected)=>{
+              const result=await requestOptions?.onPayload?.(payload,selected);
+              try{emit('payload',payloadSize(result??payload));}catch{/* optional */}
+              return result;
+            }};
+            requestOptions?.signal?.throwIfAborted();assertDurableResultFence(slot);slot.beforeExecution?.();
+            const response=await stream(model,input,local && (model.api==='openai-completions'||model.api==='openai-responses')
+              ? {...opts,fetch:modelWorkFetch(opts.fetch??globalThis.fetch,this.workProof,sessionKey,background,slot.modelWork)}:opts);
+            void response.result().then(({usage:u})=>emit('usage',{input:u.input,cacheRead:u.cacheRead,cacheWrite:u.cacheWrite,output:u.output}),()=>{});
+            return response;
+          }
+          return stream(model,input,local && (model.api==='openai-completions'||model.api==='openai-responses')
+            ? {...opts,fetch:modelWorkFetch(opts?.fetch??globalThis.fetch,this.workProof,sessionKey,background,slot.modelWork)}:opts);
+        };
+        if (!background) {
+          try { slot.onEvent?.({type:'model_progress',phase:'request'}); } catch { /* telemetry only */ }
+        }
         const first = await invoke(context);
         const response = glimmer ? guardGlimmer(first, async () => {
           requestOptions?.signal?.throwIfAborted();
