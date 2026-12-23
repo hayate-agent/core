@@ -129,7 +129,7 @@ export type ExecutionDiagnosticCode = "worker-stalled" | "runtime-failure" | "wo
 export class ExecutionDeadlineExpired extends Error {
   constructor() { super("deadline-expired: saved execution deadline has elapsed"); }
 }
-import { ciWait } from './ci-wait.js';
+import { ciWaits } from './ci-wait.js';
 import {heldStepNotice,holdMessages,holdCause,retainedCutoff,type HoldCause} from './worker-continuity.js';
 export class ExecutionAssessmentHold extends Error {
   constructor(readonly state: "blocked" | "waiting", readonly step: number, reason: string, readonly hold?:HoldCause) { super(reason); }
@@ -2584,7 +2584,7 @@ export class ExecutionStore {
         this.event(draft, task, "assessment-stalled", "Retained assessment needs parent attention");
         if (!task.question) return; // Main owns the response, not a generic request for operator input.
       }
-      const ci = ciWait(task,this.now());
+      const ci = ciWaits(task,this.now())?.[0];
       const notice = heldStepNotice(task);
       const planning = recovery?.planningRetry && preWorkerHold(task);
       this.event(draft, task, "status", recovery?.planRetryRevision ?
@@ -2769,6 +2769,19 @@ export class ExecutionStore {
           task.diagnosticCode = task.assessmentHold.state === "waiting" ? "assessment-waiting" : "assessment-blocked";
           delete task.workerRetry;
           delete task.assessmentRetryAt;
+        }
+        if (enabled(task) && task.status==='paused' && task.strategy==='sequential' && task.intent && !task.token &&
+            question?.retainedAssessment && !question.worker && !question.swarm && question.answer===undefined &&
+            !task.parentStopped && !task.ownershipHold && task.recoveryEnrollment==='current' && task.diagnosticCode!=='manual-pause' &&
+            this.executionTaskAllowed(task) && !task.workerRetry && !task.assessmentRetryAt &&
+            (task.dependency?.expiresAt ?? Infinity)>this.now()) {
+          const strategy=strategies.get(task.strategy);
+          const review=strategy?.refreshAssessment?.(structuredClone(task),this.now());
+          if(review?.internalQuestion===question.id && review.checkpoint.length<=64000 && !recoveryBlock(task,strategy,policy)) {
+            task.checkpoint=review.checkpoint;task.status='ready';delete task.question;
+            draft.events=draft.events.filter(e=>e.id!==question.eventId);
+            this.event(draft,task,'status',review.reason);
+          }
         }
         if (enabled(task) && task.status === 'paused' && task.strategy === 'sequential' && !task.intent && !task.token &&
             (task.diagnosticCode === 'assessment-blocked' || task.diagnosticCode === 'assessment-waiting') && !task.parentStopped && !task.ownershipHold && !task.question &&

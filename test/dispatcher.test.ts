@@ -20,10 +20,19 @@ test('workspace answers one exact persisted question without touching another as
   const q=questions.find(x=>x.id===a)!;assert.equal(q.text,'Thinking?');
   await assert.rejects(d.answerDecision(parent,b,q.ref,'wrong'));
   await assert.rejects(d.answerDecision('plugin:workspaces:else',a,q.ref,'wrong'));
+  for(const [text,kind] of [['Warum?','approval'],['Hast du MCP geprüft?','investigation'],['Das stimmt nicht!','objection'],['Ja, aber nur falls möglich','approval'],['Bitte erläutern','uncertain']]){
+    const plan=await d.prepareInteraction(parent,a,q.ref,text!,'answer',async()=>kind);
+    assert.equal(plan.discuss,true);assert.equal(d.pendingQuestions(parent).length,2);
+    assert.equal(fresh.list(parent).find(r=>r.id===a)?.question?.answer,undefined);
+  }
+  assert.equal((await d.prepareInteraction(parent,a,q.ref,'Ja','ask',async()=>'approval')).discuss,true);
+  assert.equal((await d.prepareInteraction(parent,a,q.ref,'public','answer',async()=>'answer')).discuss,false);
+  assert.equal((await d.prepareInteraction(parent,a,q.ref,'unsure','answer',async()=>{throw Error('offline')})).discuss,true);
   await d.answerDecision(parent,a,q.ref,'public');await d.waitForExecution(a);
   assert.equal(fresh.list(parent).find(r=>r.id===a)?.question?.answer,'public');
   assert.deepEqual(d.pendingQuestions(parent).map(q=>q.id),[b]);
   await assert.rejects(d.answerDecision(parent,a,q.ref,'stale'));
+  assert.equal((await d.answerDecision(parent,a,q.ref,'public')).state,'applied');
   await d.control(parent,b,'pause');assert.deepEqual(d.pendingQuestions(parent),[]);
 });
 

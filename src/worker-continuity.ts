@@ -151,7 +151,7 @@ export function retainedCutoff(
 export function heldStepNotice(task: Pick<import('./execution.js').Execution,'checkpoint'|'assessmentHold'>) {
   const hold=task.assessmentHold;
   if (!hold) return;
-  let number=hold.step+1, access=false;
+  let number=hold.step+1, access=false, repository:string|undefined;
   try {
     const state=JSON.parse(task.checkpoint ?? ''), a=state.assessment;
     if(state.v===1 && Array.isArray(state.outcomes) && state.outcomes.length===hold.step && a?.index===hold.step) {
@@ -163,7 +163,12 @@ export function heldStepNotice(task: Pick<import('./execution.js').Execution,'ch
         Array.isArray(a.evidence) && a.evidence.some((e:{result?:string})=>typeof e?.result==='string' && /\b(?:401|403|denied|forbidden|unauthorized)\b/i.test(e.result));
     }
   } catch { /* do not infer a cause */ }
-  return {number,access};
+  if(access) {
+    const text=JSON.parse(task.checkpoint!).assessment.reply as string;
+    const match=/(?:push (?:nach|to)|write access to|schreibzugriff auf)\s+`?([a-z0-9_.-]{1,64}\/[a-z0-9_.-]{1,100})(?=`|\s|$)/i.exec(text);
+    if(match)repository=match[1];
+  }
+  return {number,access,repository};
 }
 export const holdMessages = {
   ownership:

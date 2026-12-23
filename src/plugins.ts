@@ -32,6 +32,7 @@ export interface PluginPanel {
 import { validAssignment } from './task-lifecycle.js';
 /** Remote transport input; routing/source fields are owned by the host. */
 export interface PluginMessage {
+  dispatchDialog?: import('./dispatch-dialog.js').DialogBinding;
   routing?: import('./dashboard-routing.js').RoutingOverrides;
   assignment?: Omit<import('./task-lifecycle.js').AssignmentBinding,'input'>;
   session: string;
@@ -81,6 +82,7 @@ export interface PluginChannel {
   typing?(to: Address, on: boolean): Promise<void>;
 }
 
+import {validDialog} from './dispatch-dialog.js';
 export interface PluginChannelControl {
   readonly finalReplies?: 1;
   /** This host applies the MCP OAuth tool guard to per-conversation sessions. */
@@ -116,6 +118,10 @@ function wrapChannel(channel: PluginChannel): Channel {
         replyTo: { channel: name, target: message.target, thread: message.thread },
         ...(typeof message.sentAt === "number" && Number.isSafeInteger(message.sentAt) && message.sentAt > 0 ? { sentAt: message.sentAt } : {}),
       };
+      if (message.dispatchDialog !== undefined) {
+        if(name!=='workspaces'||message.session!==message.target||message.sender!=='operator'||message.assignment||message.deliveryMode!=='idle'||!validDialog(message.dispatchDialog))throw Error('Invalid dispatch dialogue');
+        input.dispatchDialog=structuredClone(message.dispatchDialog);
+      }
       if (message.routing !== undefined) {
         if (name !== 'workspaces' || message.sender !== 'operator' || message.session !== message.target) throw Error('Invalid routing ingress');
         input.routing = routingOverrides(message.routing);
@@ -224,6 +230,7 @@ export interface HostOrders { list(sessionKey: string): OrderView[]; backgroundJ
   reviewRequirement?(sessionKey:string): {requirement:NonNullable<import('./task-lifecycle.js').AssignmentBinding['requirement']>; report(value:import('./assignment-state.js').Capability):Promise<void>} | undefined;
   assignmentState?(sessionKey:string, messageId:string, version?:1|2): ReturnType<typeof import('./assignment-state.js').assignmentState>;
   dispatchViews?(sessionKey: string, ids: readonly string[]): Record<string, import('./dispatch-view.js').DispatchView>;
+  dispatchInteraction?(key:string,id:string,ref:string,text:string,mode:string):Promise<{kind:string;discuss:boolean;title:string;question:string;instructions:string}>;
   pendingDispatchQuestions?(key:string):Array<{id:string;ref:string;title:string;text:string;revision?:string}>;
   answerDispatch?(key:string,id:string,ref:string,text:string):Promise<{state:'pending'|'applied'}>;
   /** Includes delegated chat turns intentionally absent from the job list. */

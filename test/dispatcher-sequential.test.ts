@@ -1015,6 +1015,20 @@ for(const fallback of [false,true]) test('a change during work reconciles the ex
   assert.equal(reviseOpenPlan(saved,'{"updates":[]}',1),undefined);
 });
 
+test('repeated inconclusive routed review escalates to Main without an operator question or worker replay',async t=>{
+  const original='Verify CI status';
+  const f=await setup(t,{plan:steps(['Check CI','simple']),worker:()=> 'CI pending\nSTEP-STATUS: progress',verdict:()=>'{"state":"uncertain"}'},{backgroundJobs:true});
+  const taskId='turn:'+'e'.repeat(64),taskRef=await f.store.enrollTask('parent',taskId,original,taskId,'operator',1,true);
+  f.bridge.planAllowed=()=>true;
+  const route={version:1 as const,main:'p/main',planner:'p/disp',validator:'p/review',workers:['p/disp','p/cheap','p/mid','p/top'],roleModels:{simple:'p/cheap',medium:'p/mid',high:'p/top'}};
+  const task=await f.store.submit('parent','first',original,'sequential',1,{taskId,taskRef,original,depth:0},undefined,undefined,undefined,route);
+  await f.dispatcher.start();await f.dispatcher.waitForExecution(task.id);
+  const first=f.store.list()[0]!;assert.ok(first.assessmentRetryAt);
+  await f.tickAt(first.assessmentRetryAt!);await f.dispatcher.waitForExecution(task.id);await f.dispatcher.flushEvents();
+  const held=f.store.list()[0]!;assert.equal(held.question,undefined);assert.equal(held.diagnosticCode,'assessment-stalled');
+  assert.ok(f.events.some(e=>e.type==='assessment-stalled'));assert.equal(f.calls.worker.length,1);
+});
+
 test('failed revision stays pending across reload until a matching plan is committed on automatic retry',async t=>{
   const original='Build locally and verify after release'; let planning=0;
   const f=await setup(t,{plan:()=>++planning===1?steps(['Build','medium'],['Verify','simple']):planning<4?'invalid':JSON.stringify({updates:[{id:0,task:'Build locally first'}]}),

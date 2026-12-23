@@ -32,6 +32,44 @@ test('corrected waiting report stays answerable in its own workspace, not a mode
  assert.equal(store.list()[0]!.decisions?.length,1);assert.deepEqual(d.pendingQuestions(parent),[]);await d.stop();
 });
 
+test('an internal validator question is never an operator decision and gets one scoped review',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'internal-review-')); t.after(()=>rm(dir,{recursive:true,force:true}));
+ const store=new ExecutionStore(path.join(dir,'ledger.json'));await store.load();
+ const parent='plugin:workspaces:room',original='Check project',taskId='turn:'+'a'.repeat(64),taskRef=await store.enrollTask(parent,taskId,original,taskId,'operator',1,true);
+ const route={version:1 as const,main:'p/main',planner:'p/plan',validator:'p/judge',workers:['p/plan','p/simple'],roleModels:{simple:'p/simple'}};
+ const {id}=await store.submit(parent,'one',original,'sequential',1,{taskId,taskRef,original,depth:0},undefined,undefined,undefined,route);
+ const {token}=await store.claim(id),model={model:'p/simple'},key=`step:${id}:0:simple`,contract=createDoneContract(original,`dispatch:${id}:step:0`),report='a'.repeat(64);
+ await store.intent(id,token!,key,'unsafe',model);await store.workerSession(id,token!,`dispatch:${id}:${token}`);
+ const cp={v:1,planner:{requested:{model:route.planner}},plan:[{role:'simple',task:'verify',reason:'verify',evidence:'status'}],outcomes:[],contracts:{0:contract},
+ assessment:{index:0,reply:'CI pending',decisionRevision:0,mainClarification:true,session:`dispatch:${id}:${token}`,route:model,observed:model,tools:1,evidence:[],attempts:1,outcomeDigest:report,receipt:{criteria:contract.version,report,attempts:1,invalid:0}}};
+ await store.checkpoint(id,token!,JSON.stringify(cp));await store.ask(id,token!,'technical question',true);
+ const strategy=sequentialStrategy({store,roles:()=>undefined} as never),d=new Dispatcher(store,strategy,1,async()=>{},()=>{});
+ await d.start({schedule:false});const row=store.list()[0]!;
+ assert.equal(row.status,'ready');assert.equal(row.intent!.key,key);assert.equal(row.question,undefined);
+ assert.deepEqual(d.pendingQuestions(parent),[]);assert.equal(JSON.parse(row.checkpoint!).technicalReviewReport,report);await d.stop();
+});
+
+test('ineligible retained question remains answerable by Main only after restart',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'retained-fallback-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const file=path.join(dir,'ledger.json'),store=new ExecutionStore(file);await store.load();
+ const parent='plugin:workspaces:room',original='Check project',taskId='turn:'+'a'.repeat(64),taskRef=await store.enrollTask(parent,taskId,original,taskId,'operator',1,true);
+ const route={version:1 as const,main:'p/main',planner:'p/plan',validator:'p/judge',workers:['p/plan','p/simple'],roleModels:{simple:'p/simple'}};
+ const {id}=await store.submit(parent,'one',original,'sequential',1,{taskId,taskRef,original,depth:0},undefined,undefined,undefined,route);
+ const {token}=await store.claim(id),model={model:'p/simple'},key=`step:${id}:0:simple`,contract=createDoneContract(original,`dispatch:${id}:step:0`),report='a'.repeat(64);
+ await store.intent(id,token!,key,'unsafe',model);await store.workerSession(id,token!,`dispatch:${id}:${token}`);
+ const cp={v:1,planner:{requested:{model:route.planner}},technicalReviewReport:report,plan:[{role:'simple',task:'verify',reason:'verify',evidence:'status'}],outcomes:[],contracts:{0:contract},
+ assessment:{index:0,reply:'CI pending',decisionRevision:0,mainClarification:true,session:`dispatch:${id}:${token}`,route:model,observed:model,tools:1,evidence:[],attempts:1,outcomeDigest:report,receipt:{criteria:contract.version,report,attempts:1,invalid:0}}};
+ await store.checkpoint(id,token!,JSON.stringify(cp));await store.ask(id,token!,'technical question',true);
+ const restored=new ExecutionStore(file);await restored.load();
+ const d=new Dispatcher(restored,sequentialStrategy({store:restored,roles:()=>undefined} as never),1,async()=>{},()=>{});
+ await d.start({schedule:false});d.kick=async()=>{};
+ assert.deepEqual(d.pendingQuestions(parent),[]);assert.deepEqual(d.pendingQuestions('plugin:workspaces:other'),[]);
+ await assert.rejects(d.answerDecision(parent,id,'0'.repeat(64),'new evidence'));
+ await d.answer(parent,id,restored.list()[0]!.question!.id,'new evidence');
+ const row=restored.list()[0]!;assert.equal(row.question?.answer,'new evidence');assert.equal(row.status,'ready');assert.equal(row.intent?.key,key);
+ assert.deepEqual(d.pendingQuestions(parent),[]);await d.stop();
+});
+
 test('owner updates a settled route only once, without replay or clearing the real hold',async t=>{
  const dir=await mkdtemp(path.join(tmpdir(),'review-binding-')); t.after(()=>rm(dir,{recursive:true,force:true}));
  const file=path.join(dir,'ledger.json'),store=new ExecutionStore(file);await store.load();

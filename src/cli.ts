@@ -150,7 +150,9 @@ import { runtimeReviewer } from "./runtime/reviewer.js";
 import { validatorRole, crossCheckRole, dispatchPlanView } from "./dispatcher-sequential.js";
 import { repetitions } from "./repetition-budget.js";
 import { classifyPlanning } from './planning-choice.js';
-import { CORRECTION_BANK } from './builtin-plugins/typesafe-question-banks.js';
+import { dialogInspectPlugin } from './dialog-inspect.js';
+import { guardDialog } from './dispatch-dialog.js';
+import { CORRECTION_BANK, INTERACTION_BANK } from './builtin-plugins/typesafe-question-banks.js';
 import { TYPESAFE_API_SERVICE, type TypeSafeAPI } from './builtin-plugins/typesafe-api-plugin.js';
 import { typeSafeDecisionPlugin, createTypeSafeAPIPlugin, planningAPI } from "./typesafe-decisions.js";
 import { boundaryAssessor } from "./builtin-plugins/boundary-assessor.js";
@@ -507,7 +509,7 @@ async function main(argv: string[]): Promise<void> {
     return owner?.fixedRead ?? owner?.plannedRoute;
   };
   const chatProfile = (input?: Inbound) => {
-    if (!input || routing?.mode !== 'active' || input.literal || input.explicitBackgroundJob) return;
+    if (!input || input.dispatchDialog || routing?.mode !== 'active' || input.literal || input.explicitBackgroundJob) return;
     const followUp = input.taskId?.startsWith('turn:');
     if (!followUp && !(input.source === 'channel' && input.operatorSurface) && !ownerRoute(input)) return;
     if (input.taskId && !followUp) return;
@@ -530,8 +532,15 @@ async function main(argv: string[]): Promise<void> {
     return plan && { ...plan, decisions: decisionsFor(main) };
   };
   const guardCoordinator = (key: string, tool: string, args: unknown) => {
-    if (routing?.mode !== 'active') return;
     const current = harness.sessions.get(key)?.current;
+    if(current?.dispatchDialog) {
+      const task=executions.findExecution(e=>e.id===current.dispatchDialog!.id,key);
+      if(!task || task.parentStopped || task.ownershipHold || !executions.executionTaskAllowed(task) ||
+          (task.dependency?.expiresAt ?? Infinity)<=Date.now() || !dispatcher?.pendingQuestions(key).some(q=>q.id===task.id && q.ref===current.dispatchDialog!.ref) &&
+          dispatcher?.decisionRef(task)!==current.dispatchDialog.ref)throw new ToolGuardError('authority_revoked','Question no longer current');
+      return guardDialog(current,tool,args);
+    }
+    if (routing?.mode !== 'active') return;
     if (!current) return;
     const profile = chatProfile(current);
     if (!profile) return;
@@ -599,7 +608,7 @@ async function main(argv: string[]): Promise<void> {
     tools: (() => {
       const workflow = workflowTools(config.tools, config.memory.enabled, false, config.taskLifecycle?.explicitChatJobs, config.workItems);
       const tools = workflow?.length ? [...new Set([...workflow, ...(reviewModule?.modelTools ?? [])])] : workflow;
-      return dispatchPolicy.enabled && tools?.length ? [...new Set([...tools, "plugin_work", "plugin_dispatch", "plugin_dispatch_decisions", "plugin_dispatch_plan_history", "plugin_dispatch_progress", "plugin_dispatch_recovery", "plugin_worker_tasks"])] : tools;
+      return dispatchPolicy.enabled && tools?.length ? [...new Set([...tools, "plugin_work", "plugin_dispatch", "plugin_dispatch_decisions", "plugin_dispatch_plan_history", "plugin_dispatch_progress", "plugin_dispatch_recovery", "plugin_worker_tasks", "plugin_dialog_inspect"])] : tools;
     })(),
     recallStep: key => skipMemory(key) ? Promise.resolve('') : workingMemory.recallWorking(key, harness.sessions.get(key)?.current?.text ?? ""),
     captureStep: async (key, step) => {
@@ -1177,6 +1186,11 @@ async function main(argv: string[]): Promise<void> {
       }
       return views;
     },
+    dispatchInteraction:async(key,id,ref,text,mode)=>{
+      if(!dispatcher)throw Error('Dispatcher unavailable');
+      const client=config.typeSafeDecisions && planningAPI(config.typeSafeDecisions);
+      return dispatcher.prepareInteraction(key,id,ref,text,mode,client?(state,signal)=>client.choose(INTERACTION_BANK,state,signal):undefined);
+    },
     pendingDispatchQuestions:key=>dispatcher?.pendingQuestions(key) ?? [],
     answerDispatch:async(key,id,ref,text)=>{
       if(!dispatcher)throw Error('Dispatcher unavailable');
@@ -1233,7 +1247,7 @@ async function main(argv: string[]): Promise<void> {
     admit: (id: string, request: import("./context-maintenance.js").MaintenanceRequest, version: number) => maintenance.admit(values["--maintenance-session"]!, id, request, version),
     cancel: (id: string, version: number) => maintenance.cancelAdmission(values["--maintenance-session"]!, id, version),
     maintain: () => harness.maintainIdle(values["--maintenance-session"]!),
-  }), path.resolve(values["--maintenance-directory"]))] : []), ...(values["--observe-directory"] ? [sessionObserverPlugin(Object.freeze({ observeSession: (key: string) => harness.observeSession(key) }), path.resolve(values["--observe-directory"]), values["--observe-session"]!)] : []), validatorPlugin, memoryOrchestrationPlugin(plugins.memoryOrchestration, settings, harness, config.memory.enabled), completionStrategyPlugin(completion, settings, harness), contextStrategyPlugin(strategies, settings, harness, maintenance), compactionStrategyPlugin(selectedCompaction, settings, harness, maintenance), nightlyStrategyPlugin(nightly, settings, improvement), reportPlugin, dispatcherPlugin(() => dispatcher), dispatchDecisionsPlugin(() => dispatcher), dispatchPlanHistoryPlugin(() => dispatcher), dispatchProgressPlugin(() => dispatcher), dispatchSwarmPlugin(() => dispatcher), dispatchRecoveryPlugin(() => dispatcher, key => runtime.retainedSessionHistory?.(key) ?? Promise.resolve(undefined)), ...(dispatchPolicy.enabled ? [workControlPlugin(()=>dispatcher,key=>runtime.retainedSessionHistory(key),task=>task.plannedRoute?!!dispatchRuntime?.planAllowed?.(task,task.intent?.route?.model):task.fixedRead?!!dispatchRuntime?.fixedAllowed?.(task):true),executionControlPlugin(() => dispatcher, path.join(config.home, "operator-control"), key => harness.resetSession(key), (key, digest, paused) => harness.freezeLoopForMigration(key, digest, paused), scheduler,
+  }), path.resolve(values["--maintenance-directory"]))] : []), ...(values["--observe-directory"] ? [sessionObserverPlugin(Object.freeze({ observeSession: (key: string) => harness.observeSession(key) }), path.resolve(values["--observe-directory"]), values["--observe-session"]!)] : []), validatorPlugin, memoryOrchestrationPlugin(plugins.memoryOrchestration, settings, harness, config.memory.enabled), completionStrategyPlugin(completion, settings, harness), contextStrategyPlugin(strategies, settings, harness, maintenance), compactionStrategyPlugin(selectedCompaction, settings, harness, maintenance), nightlyStrategyPlugin(nightly, settings, improvement), reportPlugin, dialogInspectPlugin(key=>harness.sessions.get(key)?.current?.dispatchDialog ? mcp.dashboardHost(cwdFor(key)) : undefined), dispatcherPlugin(() => dispatcher), dispatchDecisionsPlugin(() => dispatcher), dispatchPlanHistoryPlugin(() => dispatcher), dispatchProgressPlugin(() => dispatcher), dispatchSwarmPlugin(() => dispatcher), dispatchRecoveryPlugin(() => dispatcher, key => runtime.retainedSessionHistory?.(key) ?? Promise.resolve(undefined)), ...(dispatchPolicy.enabled ? [workControlPlugin(()=>dispatcher,key=>runtime.retainedSessionHistory(key),task=>task.plannedRoute?!!dispatchRuntime?.planAllowed?.(task,task.intent?.route?.model):task.fixedRead?!!dispatchRuntime?.fixedAllowed?.(task):true),executionControlPlugin(() => dispatcher, path.join(config.home, "operator-control"), key => harness.resetSession(key), (key, digest, paused) => harness.freezeLoopForMigration(key, digest, paused), scheduler,
       (key, duplicate, keeper, revision, keeperRevision, requestId) => harness.retireScheduledDuplicate(key, duplicate, keeper, revision, keeperRevision, requestId),
       { completedOccurrence: (key, occurrence, source, ref) => harness.completedLoopOccurrence(key, occurrence, source, ref),
         runtime: order => harness.orderRuntime(order), control: (order, action, request, actor) => harness.operatorOrderControl(order, action, request, actor) })] : []), workerTasksPlugin(config.home, () => dispatcher, async (parent, requestId, input) => {

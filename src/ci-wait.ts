@@ -20,7 +20,10 @@ function observedRuns(result: string): Record<string,unknown>[] {
 
 /** A narrative or a URL alone never schedules a call. Require an actual scoped
  * Forgejo tool observation, and a matching run in the final wait statement. */
-export function ciWait(row: Readonly<Execution>, now = Date.now()): CiWait | undefined {
+export function ciWait(row:Readonly<Execution>,now=Date.now()):CiWait|undefined {
+  const waits=ciWaits(row,now);return waits?.length===1?waits[0]:undefined;
+}
+export function ciWaits(row: Readonly<Execution>, now = Date.now()): CiWait[] | undefined {
   if (row.status !== 'paused' || row.strategy !== 'sequential' || !row.plannedRoute || row.fixedRead || row.graph ||
       row.diagnosticCode !== 'assessment-waiting' || row.assessmentHold?.state !== 'waiting' ||
       row.assessmentHold.cause === 'ownership' || row.parentStopped || row.ownershipHold || row.question ||
@@ -35,31 +38,59 @@ export function ciWait(row: Readonly<Execution>, now = Date.now()): CiWait | und
         a.session !== row.recoverySession || a.decisionRevision !== (row.decisions?.at(-1)?.revision ?? 0)) return;
     const last = a.reply.trim().split('\n').at(-1);
     if (!/^STEP-STATUS:\s*(?:progress|blocked):/i.test(last)) return;
-    const matches = [...last.matchAll(/\b(?:CI(?:[- ](?:run|lauf))?|(?:delivery|workflow|actions|build|deployment)[- ](?:run|lauf))\s*#(\d+)\b/gi)];
-    if (matches.length !== 1) return;
-    const run = Number(matches[0]![1]);
-    if (!Number.isSafeInteger(run) || run < 1) return;
-    let wait: CiWait | undefined;
+    const runs=new Set<number>();
+    const lines=a.reply.trim().split('\n');
+    const source=lines.filter((line:string,index:number)=>index===lines.length-1 || /pending|waiting|queued|running|läuft|wartet|ausstehend|offen|in progress/i.test(line)).join('\n');
+    for (const m of source.matchAll(/(?:\bCI(?:[- ](?:run|lauf))?|(?:delivery|workflow|actions|build|deployment)[- ](?:run|lauf))\s*#(\d+)\b|\/actions\/runs\/(\d+)\b/gi)) {
+      const run=Number(m[1]??m[2]);if(Number.isSafeInteger(run)&&run>0)runs.add(run);
+      if(m[1]) for(const part of source.slice(m.index!+m[0].length).match(/^(?:\s*(?:und|and|,|&)\s*#\d+)+/i)?.[0].matchAll(/#(\d+)/g)??[])runs.add(Number(part[1]));
+    }
+    if(!runs.size || runs.size>8)return;
+    // URL references carry repository and host identity, not just a run number.
+    const urls=new Map<number,Set<string>>();
+    for (const m of source.matchAll(/https?:\/\/[^\s<>"'`)\]}]+/gi)) {
+      const url=m[0];
+      if (!/\/actions\/runs\//i.test(url)) continue;
+      const match=/^https:\/\/[\w.-]+\/[\w.-]+\/[\w.-]+\/actions\/runs\/(\d+)$/.exec(url);
+      if (!match) return;
+      const run=Number(match[1]);
+      if (!Number.isSafeInteger(run) || run<=0) return;
+      const refs=urls.get(run) ?? new Set<string>();
+      refs.add(url);urls.set(run,refs);
+    }
+    const found=new Map<string,CiWait>();
     for (const e of [...a.evidence].reverse()) {
       const tool = /^mcp__forgejo_([a-z0-9]+)__ci_runs$/.exec(e.name);
       if (!tool || e.error) continue;
       const {repo} = JSON.parse(e.call);
       if (typeof repo !== 'string' || !/^[\w-]+\/[\w.-]+$/.test(repo) || repo.includes('..')) return;
       for (const item of observedRuns(e.result)) {
-        if (item?.index_in_repo !== run) continue;
+        const run=item?.index_in_repo;
+        if(typeof run!=='number'|| !runs.has(run)) continue;
         if (!['commit_sha','html_url','index_in_repo','status'].every(k=>Object.hasOwn(item,k))) return;
         const {commit_sha:sha, html_url:url, status} = item;
+        if (urls.has(run) && (typeof url !== 'string' || !urls.get(run)!.has(url))) continue;
         if (typeof sha !== 'string' || !/^[a-f0-9]{40}$/.test(sha) || typeof url !== 'string' ||
             !/^https:\/\/[\w.-]+\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+$/.test(url) ||
             new URL(url).pathname !== `/${repo}/actions/runs/${run}` || typeof status !== 'string' || !pending.has(status)) return;
         const server = 'forgejo-'+tool[1];
         const key = 'ci-monitor:' + createHash('sha256').update(url+'@'+sha).digest('hex');
+        const wait=found.get(url);
         if (row.decisions?.some(d=>d.requestId===key) || (wait && (wait.key!==key || wait.server!==server))) return;
-        wait = {server,repo,run,sha,url,key};
+        if([...found.values()].some(w=>w.run===run && w.url!==url && !(a.reply.includes(w.url)&&a.reply.includes(url))))return;
+        found.set(url,{server,repo,run,sha,url,key});
       }
     }
-    return wait;
+    if(found.size<=8 && [...runs].every(run=>[...found.values()].some(w=>w.run===run)) &&
+       [...urls.values()].every(refs=>[...refs].every(url=>found.has(url)))){
+      const waits=[...found.values()];
+      return row.decisions?.some(d=>d.requestId===ciKey(waits)) ? undefined : waits;
+    }
   } catch { /* malformed or incomplete evidence is not a subscription */ }
+}
+
+export function ciKey(waits:CiWait[]){
+  return waits.length===1 ? waits[0]!.key : 'ci-monitor:'+createHash('sha256').update(waits.map(w=>w.key).sort().join(':')).digest('hex');
 }
 
 // Forgejo MCP lists newest first. Jump to the likely page instead of

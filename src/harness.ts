@@ -3545,7 +3545,7 @@ export class Harness {
     // of waiting minutes behind it. Explicit modes (idle/followUp), API runs, literal or
     // attachment-only inputs and host-result turns keep their separate-turn semantics.
     const operatorSteer = this.implicitOperatorSteer(input, s);
-    const separateApiTurn = !!input.assignment || !!s.current?.assignment || input.source === "api" || s.current?.source === "api" || (!mcpSteering && (!!input.literal || !!s.current?.literal)) ||
+    const separateApiTurn = !!input.dispatchDialog || !!s.current?.dispatchDialog || !!input.assignment || !!s.current?.assignment || input.source === "api" || s.current?.source === "api" || (!mcpSteering && (!!input.literal || !!s.current?.literal)) ||
       !!input.explicitBackgroundJob || (!!s.current?.explicitBackgroundJob && !operatorSteer) ||
       (this.plainConversationInput(input) && !!s.current?.taskRef && !operatorSteer) ||
       (!!input.attachments?.length && input.deliveryMode !== "followUp" && input.deliveryMode !== "steer") || (!!s.current?.attachments?.length && input.deliveryMode === undefined);
@@ -6430,7 +6430,7 @@ export class Harness {
           // Synchronously adjacent to the prompt (no await in between): operator input accepted
           // or ledgered during any preparation await still stops a stale continuation.
           checkExpiry();
-          const fresh = !continuation && !attachments && !this.forcedSteer.has(input) && !input.replyOptional && input.id && !input.taskId;
+          const fresh = !input.dispatchDialog && !continuation && !attachments && !this.forcedSteer.has(input) && !input.replyOptional && input.id && !input.taskId;
           const routed = !fresh ? undefined : this.parallelWorkHint(input)
             ? await this.opts.routeInspection?.(input, abort.signal)
             : this.opts.routeWork && this.plainConversationInput(input) && input.source === 'channel' && input.operatorSurface && !input.literal && !input.replays

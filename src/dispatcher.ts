@@ -1,12 +1,13 @@
 import { trace as routeTrace } from './benchmark/route-trace.js';
 import type { AdmissionReason } from './execution.js';
 import {createHash} from 'node:crypto';
+import {interactionPlan,type InteractionJudge} from './dispatch-dialog.js';
 import {heldStepNotice} from './worker-continuity.js';
 import {swarmRevisionRef} from './dispatcher-swarm.js';
 import { canReassessStall,settledReviewStep } from './dispatcher-sequential.js';
 import { recoveryBlock, type ExecutionRecoveryPolicy } from "./execution-recovery.js";
 import { validateWorkerPin } from "./model-roles.js";
-import { ciWait, ciResult, ciPage } from './ci-wait.js';
+import { ciKey, ciWaits, ciResult, ciPage } from './ci-wait.js';
 import { PlanRevisionFailure, PlanningFailure, executionRecoveryHash, executionDecisionRevision, ExecutionClaimConflict, ExecutionDecisionConflict, ExecutionDeadlineExpired, ExecutionWorkerFailure, ExecutionAssessmentHold, ExecutionAssessmentStalled, type Execution, type ExecutionEvent, type ExecutionStore } from "./execution.js";
 import { toolGuardDenialReason } from "./tool-guard-error.js";
 import { PriorityScheduler, type TaskPriority } from "./task-priority.js";
@@ -129,14 +130,16 @@ export class Dispatcher {
       const visited = new Set<string>();
       for (;;) {
         if (!this.ready || this.admissionFenced() || !enabled()) break;
-        const task = this.store.findExecution(row => !visited.has(row.id) && !!ciWait(row));
+        const task = this.store.findExecution(row => !visited.has(row.id) && !!ciWaits(row));
         if (!task) break;
         visited.add(task.id);
-        const wait = ciWait(task), strategy = this.strategyFor(task);
+        const waits = ciWaits(task), strategy = this.strategyFor(task);
         const allowed = () => this.ready && enabled() && !this.admissionFenced() && this.parentEnabled(task.parent) &&
           !this.active.has(task.id) && this.store.executionTaskAllowed(task) && !!strategy?.decisionBoundary?.(task);
-        if (!wait || !allowed()) continue;
+        if (!waits || !allowed()) continue;
         try {
+          const reports:string[]=[];
+          for (const wait of waits) {
           const signal = AbortSignal.timeout(15000);
           const seen = new Set<number>();
           let page: number | undefined = 1, text: string | undefined;
@@ -148,8 +151,12 @@ export class Dispatcher {
             if (text) break;
             page = ciPage(wait,result,page);
           }
-          if (!text || !allowed() || !ciWait(task)) continue;
-          await this.store.recordDecision(task.parent,task.id,wait.key,text,row=>strategy!.decisionBoundary!(row),
+          if(text)reports.push(text);
+          if(text && /: (failure|error|cancelled|canceled)\./.test(text))break;
+          }
+          if(!reports.length || !allowed() || !ciWaits(task) || reports.length<waits.length && !reports.some(r=>/: (failure|error|cancelled|canceled)\./.test(r)))continue;
+          const key=ciKey(waits);
+          await this.store.recordDecision(task.parent,task.id,key,reports.join('\n'),row=>strategy!.decisionBoundary!(row),
             executionDecisionRevision(task.decisions),executionRecoveryHash(task));
           await this.kick();
         } catch { this.report(Error('CI check unavailable or execution changed: '+task.id)); }
@@ -548,11 +555,14 @@ export class Dispatcher {
     if (!parent.startsWith('plugin:workspaces:') || !this.ready || this.admissionFenced() || !this.parentEnabled(parent)) return [];
     return this.store.list(parent).flatMap(task=>{
       const q=task.question;
-      if (!q && task.status==='paused' && task.assessmentHold?.cause==='prerequisite' && !ciWait(task)) {
+      // A retained assessment is addressed to Main, never to the operator.
+      if(q?.retainedAssessment)return [];
+      if (!q && task.status==='paused' && task.assessmentHold?.cause==='prerequisite' && !ciWaits(task)) {
         const ref=this.decisionRef(task), notice=heldStepNotice(task);
-        if(ref && notice) return [{id:task.id,ref,title:task.input.replace(/\s+/g,' ').slice(0,160),revision:'Schritt '+notice.number,
-          text:notice.access ? 'Der Worker meldet fehlenden Schreibzugriff. Welchen bereits freigegebenen Zugangsweg soll er prüfen, oder wurde der Zugriff inzwischen eingerichtet? Bitte keine Zugangsdaten in den Chat schreiben.'
-            : 'Eine Voraussetzung ist noch offen. Welche neue Information oder welcher nächste Schritt soll im bestehenden Auftrag geprüft werden?'}];
+        if(ref && notice && !notice.access)return [{id:task.id,ref,title:task.input.replace(/\s+/g,' ').slice(0,160),revision:'Schritt '+notice.number,
+          text:'Externe Voraussetzung offen. Welche neuen Informationen soll der Agent bei der Prüfung berücksichtigen?'}];
+        if(ref && notice?.access) return [{id:task.id,ref,title:task.input.replace(/\s+/g,' ').slice(0,160),revision:'Schritt '+notice.number,
+          text:'Der Worker meldet fehlenden Schreibzugriff'+(notice.repository?' auf '+notice.repository:'')+'. Welchen bereits freigegebenen Zugangsweg soll er prüfen, oder wurde der Zugriff inzwischen eingerichtet? Bitte keine Zugangsdaten in den Chat schreiben.'}];
       }
       if (!q || q.answer!==undefined || task.status!=='paused' || task.token || task.parentStopped || task.ownershipHold ||
           task.diagnosticCode==='manual-pause' || task.recoveryEnrollment!=='current' || this.active.has(task.id) ||
@@ -564,10 +574,26 @@ export class Dispatcher {
       return [{id:task.id,ref,title:task.input.replace(/\s+/g,' ').slice(0,160),text:q.text,revision}];
     }).slice(0,32);
   }
+  async prepareInteraction(parent:string,id:string,ref:string,text:string,mode:string,judge?:InteractionJudge){
+    const resolve=()=>{
+      const task=this.store.findExecution(row=>row.id===id,parent);
+      if(!task || !parent.startsWith('plugin:workspaces:'))throw Error('Unknown assignment');
+      const pending=this.pendingQuestions(parent).find(q=>q.id===id && q.ref===ref);
+      if(!pending && this.decisionRef(task)!==ref)throw Error('Question changed');
+      return {task,question:pending?.text ?? 'Who owns the next step?'};
+    };
+    const {task,question}=resolve();
+    const plan=await interactionPlan(task,question,text,mode,this.store,judge);
+    resolve();
+    return plan;
+  }
   async answerDecision(parent:string,id:string,ref:string,text:string) {
     if(!/^[a-f0-9]{64}$/.test(ref)||!text.trim()||Buffer.byteLength(text)>4000)throw Error('Invalid decision');
     const task=this.store.findExecution(row=>row.id===id,parent);
     if(!task)throw Error('Unknown assignment');
+    if(task.question?.answer!==undefined && task.question.answer===text && !task.question.swarm &&
+       createHash('sha256').update(JSON.stringify(['question',parent,task.id,task.question.id,undefined])).digest('hex')===ref)
+      return {state:'applied' as const};
     if(task.question && task.question.answer===undefined){
       const pending=this.pendingQuestions(parent).find(q=>q.id===id && q.ref===ref);
       if(!pending)throw Error('Question no longer current');
