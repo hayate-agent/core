@@ -24,7 +24,7 @@ test("host notices follow the operator's language unless the conversation has an
     assert.equal(h.conversationLocale(key), "en", "nothing observed yet: agent default");
     await h.submit(msg("Bitte merge den PR, sobald die CI grün ist, und sag mir dann Bescheid.")); await h.drained();
     assert.equal(h.conversationLocale(key), "de");
-    assert.ok(channel.sent.some(item => item.text.startsWith("⏳ Läuft weiter, wartet gerade: CI-Lauf 722")), `the waiting notice is German: ${JSON.stringify(channel.sent.map(item => item.text))} ${JSON.stringify(h.state(key).tasks?.map(t => [t.state, t.wait, t.anchor?.language]))}`);
+    assert.ok(channel.sent.some(item => item.text.startsWith("⏳ Wiedervorlage: CI-Lauf 722")), `the waiting notice is German: ${JSON.stringify(channel.sent.map(item => item.text))} ${JSON.stringify(h.state(key).tasks?.map(t => [t.state, t.wait, t.anchor?.language]))}`);
     h.state(key).tasks = []; await h.submit(msg("ok")); await h.drained();
     assert.equal(h.conversationLocale(key), "de", "an unrecognizable short message keeps the observed language");
     const persisted = JSON.parse(JSON.stringify(h.snapshotSessions()));

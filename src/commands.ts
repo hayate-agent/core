@@ -11,6 +11,7 @@ import { isTaskPriority } from "./task-priority.js";
 import type { PluginCommand, PluginUI } from "./plugins.js";
 import { developmentGuide } from "./development.js";
 import { createHash, randomUUID } from "node:crypto";
+import { commandReporter } from "./workflow-progress.js";
 import { formatInterval, parseInterval } from "./interval.js";
 import type { Harness } from "./harness.js";
 import type { Scheduler } from "./scheduler.js";
@@ -1074,21 +1075,14 @@ export function installCommands(ctx: CommandContext): void {
     const parsed = parseCommand(input.text);
     if (!parsed) return false;
     const { builtin: cmd, plugin } = registeredCommand(ctx, parsed.name);
+    const reportProgress = commandReporter(cmd?.name ?? plugin?.name ?? parsed.name, event => {
+      if (input.replyTo && input.source === "channel")
+        ctx.harness.channels.get(input.replyTo.channel)?.commandStatus?.(input.replyTo, event);
+    });
     if (!cmd) {
       if (plugin) {
         if (plugin.admin && !isAdmin(ctx, input)) reply(ctx, input, message(resolveLanguage(ctx.language?.get(), { kind: "system" }), "command.adminOnly"));
         else {
-          const runId = randomUUID();
-          let seq = 0, finished = false;
-          const reportProgress = (phase: string, state: import("./types.js").CommandStatus["state"] = "running") => {
-            if (finished || !input.replyTo || input.source !== "channel") return;
-            finished = ["completed", "failed", "blocked", "cancelled", "unknown"].includes(state);
-            try {
-              ctx.harness.channels.get(input.replyTo.channel)?.commandStatus?.(input.replyTo, {
-                command: plugin.name, runId, seq: ++seq, state, phase: phase.slice(0, 120)
-              });
-            } catch { /* display only; never retry the command */ }
-          };
           try {
             reportProgress("Plugin");
             const text = await plugin.run(parsed.args, { reportProgress, sessionKey: input.sessionKey, sender: input.sender, inputId: input.id, operatorSeq: input.operatorSeq, source: input.source,
@@ -1114,8 +1108,12 @@ export function installCommands(ctx: CommandContext): void {
     else if (cmd.superadmin && !await holdsSuperadmin(ctx, input)) out = message(resolveLanguage(ctx.language?.get(), { kind: "system" }), "sudo.required", { command: cmd.name });
     else {
       try {
+        reportProgress("Command");
         out = await cmd.run(parsed.args, input, ctx);
+        // Only the handler has settled; any queued work has its own lifecycle.
+        reportProgress("Handler returned", "completed");
       } catch (err) {
+        reportProgress("Command error", "failed");
         out = cmd.name === "cron" ? message(resolveLanguage(ctx.language?.get(), { kind: "system" }), "command.failure", { name: cmd.name })
           : `⚠️ /${cmd.name}: ${err instanceof Error ? err.message : String(err)}`;
       }

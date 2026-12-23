@@ -24,7 +24,7 @@ import { continuationProvenance, continuationRequest, recoveryProposalGuidance }
 import { deliverTaskStatus, routineWait, taskStatusId } from "./notification-routing.js";
 import type { PersistedSession } from "./state.js";
 import { continuityPolicy, decisionContext, operatorContext } from './operational-continuity.js';
-import { executionTarget, ownsWorkerSession } from "./execution.js";
+import { preWorkerHold, executionTarget, ownsWorkerSession } from "./execution.js";
 import type { TurnSettlement } from "./execution.js";
 import type { ActiveOperatorTurn, Address, AgentRuntime, BusyMode, Channel, Inbound, InputStatus, PromptOptions, RuntimeSession, SendMeta, TurnEvent, TurnOutcome } from "./types.js";
 import { readOperatorEffectIntent } from "./operator-effect-intent.js";
@@ -3535,6 +3535,14 @@ export class Harness {
       !!input.explicitBackgroundJob || (!!s.current?.explicitBackgroundJob && !operatorSteer) ||
       (this.plainConversationInput(input) && !!s.current?.taskRef && !operatorSteer) ||
       (!!input.attachments?.length && input.deliveryMode !== "followUp" && input.deliveryMode !== "steer") || (!!s.current?.attachments?.length && input.deliveryMode === undefined);
+    // A normal operator reply may arrive while the previous answer is still
+    // being checked or delivered. There is no prompt left to steer. Queue it
+    // through ordinary admission before attempting any native delivery.
+    if (s.running && !s.prompting && s.current?.source === 'channel' && !separateApiTurn &&
+        input.deliveryMode === 'steer' && input.source === 'channel' && input.operatorSurface === true &&
+        !input.nativeFollowUpAttempted && !input.taskId && !input.taskRef && !input.recurringSource &&
+        !input.replays && !this.forcedSteer.has(input) && !mcpSteering && !s.stopPending && !s.cancelling && !this.stopping)
+      input.deliveryMode = 'idle';
     if (s.running && !input.recurringSource && !separateApiTurn && !this.maintenanceForeground.has(input) && (yieldToOperator || (input.source !== "host" && s.current?.source !== "host"))) {
       const mode = input.deliveryMode ?? (operatorSteer ? "steer" : this.busyMode);
       if ((this.forcedSteer.has(input) || (input.deliveryMode === undefined && yieldToOperator) || mode === "steer" || mode === "followUp") && s.session && s.current) {
@@ -4882,6 +4890,23 @@ export class Harness {
   /** A task that silently (NO_REPLY) parks on a wait is still running, but the operator saw
    * nothing. Post a short status with the wait reason and next check, at most once per
    * 30 minutes per task while it keeps waiting silently; a visible answer resets it. */
+  /** A timer is not a worker. Bind only by host task identity, never an ID
+   * extracted from model prose. A live sibling or scheduler owns its own work. */
+  private planningDependency(s: SessionState, task: DurableTask) {
+    const all = this.opts.executionStore?.list(s.key) ?? [];
+    const rows = all.filter(e=>e.dependency?.taskId === task.id &&
+      (!task.taskRef || task.taskRef.id === e.dependency.taskRef?.id && task.taskRef.generation === e.dependency.taskRef.generation) &&
+      !['cancelled','completed'].includes(e.status));
+    if (rows.length !== 1 || !preWorkerHold(rows[0]!)) return;
+    // Another execution reference is a veto, never an authority selector.
+    // A follow-up can have its own task ID but monitor the original owner.
+    if (this.otherWaitOwner(all, rows[0]!.id, (task.next ?? '')+' '+(task.wait?.reason ?? ''))) return;
+    return rows[0];
+  }
+  private otherWaitOwner(rows: readonly import('./execution.js').Execution[], failed: string, text: string) {
+    const refs = new Set(text.toLowerCase().match(/\b[a-f0-9]{8}(?:-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})?\b/g));
+    return rows.some(e=>e.id!==failed && (refs.has(e.id) || refs.has(e.id.slice(0,8))));
+  }
   private noticeWaiting(s: SessionState, task: DurableTask, answered: boolean): void {
     if (!task.wait) { task.waitNoticeAt = undefined; return; }
     const now = this.now();
@@ -4890,6 +4915,15 @@ export class Harness {
     const to = task.anchor?.replyTo ?? s.replyTo;
     if (!to || this.conversationRetired(s.key)) return;
     task.waitNoticeAt = now;
+    const child = this.planningDependency(s,task);
+    if (child) {
+      if (!child.workerRetry) return; // the terminal diagnostic is emitted once at settlement
+      const retry = child.workerRetry.nextAt;
+      const text = message(this.taskNoticeLocale(s,task),'task.planningRetry',
+        {id:child.id.slice(0,8),time:new Date(retry).toISOString().slice(11,16)+'Z'});
+      s.outbox.push({...this.outbox.create(s.key,to,text),notice:true});
+      return;
+    }
     const reason = task.wait.reason.replace(/\s+/g, " ").trim().slice(0, 300), time = new Date(task.wait.nextAt).toISOString().slice(11, 16) + "Z";
     s.outbox.push({ ...this.outbox.create(s.key, to, message(this.taskNoticeLocale(s, task), "task.waitingNotice", { reason, time })), notice: true });
   }
@@ -6976,6 +7010,40 @@ export class Harness {
       this.recoverCounterStop(s, task);
       if (repetitions(task) >= 20 && task.recoveryAdmission && !task.recoveryAdmission.repetitionReviewed) {
         this.withdrawForRecheck(s, task); s.unsaved = true;
+      }
+      // Repair only the precise pre-worker notice from the previous release,
+      // with its original unexpired clock and operator watermark. No child
+      // command, authority transfer, new deadline or productive admission.
+      if (task.state === 'blocked' && !task.wait && task.lastWait && task.lastWait.deadline > at &&
+          this.onStateChange && !this.invalidWait(task) && !task.explicitBlocked && !task.termination &&
+          !task.recoveryAdmission && !task.recoveryRetry && !this.opts.externallyRecoveredSession?.(s.key) &&
+          (task.expiresAt === undefined || task.expiresAt > at) && !this.markStale(s.key,task,task.lastWait.operatorMark)) {
+        const rows = this.opts.executionStore?.list(s.key) ?? [];
+        const failed = rows.find(e=>e.dependency?.taskId === task.id && preWorkerHold(e) &&
+          task.next === 'Inspect the existing dispatcher planning failure: '+e.id+'. No worker started. Do not resubmit.');
+        if (failed && this.otherWaitOwner(rows,failed.id,task.lastWait.reason)) {
+          task.wait=task.lastWait; task.lastWait=undefined; task.state='waiting';
+          task.next='Check current dispatcher status only. Do not resubmit or replay any execution.';
+          s.unsaved=true; await this.onStateChange(); s.unsaved=false;
+          continue;
+        }
+      }
+      if (task.state === 'waiting' && task.wait && this.onStateChange && !this.invalidWait(task) &&
+          this.taskAllowed(task) && !task.termination && !task.explicitBlocked && !this.opts.externallyRecoveredSession?.(s.key) &&
+          (task.expiresAt === undefined || at < task.expiresAt)) {
+        const child = this.planningDependency(s,task);
+        if (child?.workerRetry && !child.recoveryReason) continue;
+        if (child && !child.workerRetry) {
+          // Replace the stale result expectation with a single durable failure
+          // report. Do not let a monitoring turn delegate a replacement writer.
+          task.lastWait = task.wait; task.wait = undefined; task.state = 'blocked';
+          task.next = 'Inspect the existing dispatcher planning failure: '+child.id+'. No worker started. Do not resubmit.';
+          const to = task.anchor?.replyTo ?? s.replyTo;
+          if (to && !this.conversationRetired(s.key)) s.outbox.push({...this.outbox.create(s.key,to,
+            message(this.taskNoticeLocale(s,task),'task.planningStopped',{id:child.id.slice(0,8)})),notice:true});
+          s.unsaved=true; await this.onStateChange(); s.unsaved=false;
+          continue;
+        }
       }
       if (!task.recoveryAdmission || this.hasPendingDependency(s.key, task.id)) await this.reconcileBlockedDependency(s, task);
       this.recoverOwnerlessWait(s, task);

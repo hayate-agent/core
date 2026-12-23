@@ -91,6 +91,9 @@ test("/orders through real ingress: the WebUI chat lists its own orders, a messe
   };
   const states: string[] = [];
   Object.assign(webui, { commandStatus: (_to: unknown, row: {state: string}) => states.push(row.state) });
+  await send(webui, "webui:local", "/version");
+  assert.deepEqual(states, ["running", "completed"]);
+  states.length = 0;
   const own = await send(webui, "webui:local", "/orders");
   assert.deepEqual(states, ["running", "completed"]);
   assert.match(own, new RegExp(mine.id)); assert.doesNotMatch(own, new RegExp(other.id), "another chat's order is not listed");

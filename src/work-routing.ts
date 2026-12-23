@@ -317,7 +317,7 @@ export class CoordinationGuard {
         owner?: Pick<import('./execution.js').Execution, 'id' | 'plannedRoute' | 'dependency' | 'diagnosticCode' | 'parentContinuation'> &
           Partial<Pick<import('./execution.js').Execution, 'status'>>) {
     const request = args as { action?: unknown; execution?: unknown; id?: unknown;
-      taskId?: unknown; state?: unknown; evidence?: unknown } | null;
+      taskId?: unknown; state?: unknown; evidence?: unknown; wait?: unknown; next?: unknown } | null;
     const action = request?.action;
     if (tool === 'plugin_work' && input.source==='channel' && input.operatorSurface && !input.literal && !input.hostEvent && !input.continuationDepth && !input.waitCheck && !input.waitRecheck) return;
     if (tool === 'plugin_dispatch' && action === 'status') return;
@@ -357,6 +357,14 @@ export class CoordinationGuard {
       if (action === 'close' && sameOrder && input.taskRef && input.source !== 'channel' && input.source !== 'api' &&
           typeof request?.evidence === 'string' && request.evidence.trim()) return;
     }
+    // A bounded monitor proposal is not shell work. The harness resolves the
+    // exact session task, checks ownership/deadlines and validates the wait.
+    if (tool === 'plugin_task_continuation' && request?.state === 'waiting' &&
+        request.wait && typeof request.wait === 'object' && typeof request.next === 'string' && request.next.trim() &&
+        (input.taskId && (request.taskId === undefined || request.taskId === input.taskId) ||
+         input.source === 'channel' && input.operatorSurface && !input.literal && !input.hostEvent &&
+         !input.waitCheck && !input.waitRecheck && !input.continuationDepth && typeof request.taskId === 'string' && request.taskId.trim()) &&
+        (!owner || owner.dependency?.taskId === (request.taskId ?? input.taskId))) return;
     if (tool === 'plugin_task_continuation' && input.taskId &&
         (request?.taskId === undefined || request.taskId === input.taskId) &&
         (request?.state === 'completed' || request?.state === 'blocked')) return;

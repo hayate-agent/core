@@ -19,7 +19,8 @@ export interface PluginTool {
   description: string;
   parameters: { type: "object"; properties?: Record<string, unknown>; required?: string[]; [key: string]: unknown };
   /** A plain string stays the normal text result; `PluginToolResult` adds native image parts. */
-  execute(input: Record<string, unknown>, context: { sessionKey: string; signal?: AbortSignal; cwd?: string; operatorTurn?: ActiveOperatorTurn }): Promise<string | PluginToolResult>;
+  execute(input: Record<string, unknown>, context: { sessionKey: string; signal?: AbortSignal; cwd?: string; operatorTurn?: ActiveOperatorTurn;
+    reportProgress?: (phase: string, state?: import("./types.js").CommandStatus["state"]) => void }): Promise<string | PluginToolResult>;
 }
 
 /** Plain text only: no terminal escape sequences or focus/input ownership. */
@@ -220,6 +221,7 @@ export interface HostOrders { list(sessionKey: string): OrderView[]; backgroundJ
   reviewRequirement?(sessionKey:string): {requirement:NonNullable<import('./task-lifecycle.js').AssignmentBinding['requirement']>; report(value:import('./assignment-state.js').Capability):Promise<void>} | undefined;
   assignmentState?(sessionKey:string, messageId:string, version?:1|2): ReturnType<typeof import('./assignment-state.js').assignmentState>;
   dispatchViews?(sessionKey: string, ids: readonly string[]): Record<string, import('./dispatch-view.js').DispatchView>;
+  answerDispatch?(key:string,id:string,ref:string,text:string):Promise<{state:'pending'|'applied'}>;
   /** Includes delegated chat turns intentionally absent from the job list. */
   workerQuestions?(sessionKey: string): Array<{ jobId: string; questionId: string }>;
 }

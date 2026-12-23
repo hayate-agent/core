@@ -132,7 +132,9 @@
   "sudo.invalid": "⛔ Código no válido o ya usado.",
   "sudo.locked": "⛔ Demasiados códigos erróneos; /sudo bloqueado hasta las {until}.",
   "sudo.required": "⛔ /{command} es una función central: requiere modo superadmin (/sudo <código>).",
-  "task.waitingNotice": "⏳ Sigo trabajando, ahora esperando: {reason}. Próxima comprobación hacia las {time}.",
+  "task.planningRetry": "Falló la planificación {id}. No se inició ningún agente. Nuevo intento desde {time}.",
+  "task.planningStopped": "Planificación {id} detenida. No se inició ningún agente. No se espera un resultado ni hay reintento automático.",
+  "task.waitingNotice": "⏳ Revisión programada: {reason}. Próxima comprobación hacia las {time}.",
   "conversation.stopped": "⏹️ Detenido{dropped}. Las fuentes recurrentes no cambian: bucles activos, heartbeats, objetivos permanentes y tareas cron pueden crear trabajo nuevo. Los efectos externos ya realizados no se revierten.",
   "conversation.stoppedDropped": ", {count} en cola descartados",
   "context.compressed": "🗜️ Contexto comprimido."

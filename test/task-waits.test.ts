@@ -3,6 +3,33 @@ import { test } from "node:test";
 import { Harness } from "../src/harness.js";
 import { FakeRuntime, MemoryChannel, msg } from "./fakes.js";
 
+import {ExecutionStore} from '../src/execution.js';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+
+for (const mode of ['failed','other','restore']) test('pre-worker wait reconciles exact ownership: '+mode,async t=>{
+  const dir=await mkdtemp(path.join(tmpdir(),'wait-plan-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const store=new ExecutionStore(path.join(dir,'ledger.json'));await store.load();
+  const key='mem:room1', original='Inspect the deployment';
+  const row=await store.submit(key,'first',original,'sequential',1,{taskId:'task',original,depth:0});
+  const claim=await store.claim(row.id);
+  await store.fail(row.id,claim.token!,'runtime-failure',{strategy:{strategy:'sequential',version:1,replaySafe:false},assessmentHold:{step:0,state:'blocked'}});
+  const runtime=new FakeRuntime(), channel=new MemoryChannel();
+  const h=new Harness({runtime,tickMs:60000,now:()=>65000,executionStore:store});h.addChannel(channel);h.onStateChange=async()=>{};
+  const other=await store.submit(key,'other','independent','sequential',1,{taskId:'other',original:'independent',depth:0});
+  const wait={reason:mode==='failed'?'awaiting worker':other.id.slice(0,8)+' running; '+row.id.slice(0,8)+' superseded',nextAt:mode==='failed'?61000:99000,deadline:301000};
+  h.restoreSessions([{key,replyTo:{channel:'mem',target:'room1'},task:{id:'task',original,depth:1,...(mode==='restore'?
+    {state:'blocked' as const,lastWait:wait,next:'Inspect the existing dispatcher planning failure: '+row.id+'. No worker started. Do not resubmit.'}:
+    {state:'waiting' as const,wait,next:'check the worker result'})}}]);
+  try {await h.tick();await h.drained();await h.tick();await h.drained();
+    const task=h.snapshotSessions()[0].task!;
+    if(mode!=='failed'){assert.equal(task.state,'waiting');assert.deepEqual(task.wait,wait);assert.equal(runtime.sessions.size,0);return;}
+    assert.equal(task.state,'blocked');assert.equal(task.wait,undefined);
+    assert.equal(runtime.sessions.size,0);assert.equal(channel.sent.filter(m=>m.text.includes('No worker started')).length,1);
+  } finally {await h.stop(0);}
+});
+
 function fixture() {
   let now = 1000;
   const runtime = new FakeRuntime(() => { h.planContinuation("mem:room1", { state: "completed" }); return "verified"; });

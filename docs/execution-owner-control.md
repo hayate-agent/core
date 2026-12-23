@@ -27,6 +27,8 @@ explicitly pin its **destination** model and thinking level in that execution's
 `retainedWorkerRoles` before the rollout. This neither migrates the intent again
 nor changes the saved plan. Classifier, planner and validation checks still apply.
 
+For a paused sequential assessment with a settled report, use `op: "inspect-review-route"` with id and parent. Compare the entire previous and proposed profiles (including all future roles). Only the live profile can be selected. Approve with `op: "migrate-review-route"`, id, parent, fingerprint and stable requestId. The original report, checkpoint, planner provenance, accepted outcomes and counters remain unchanged. The owner operation records the prior profile. A previously pending decision can now wake the settled assessment via normal admission; without pending input it remains held. No effect replay or completion waiver is granted.
+
 One UTF-8 JSON frame terminated by newline is accepted per connection (maximum
 8000 wire bytes). A status request names both exact scope components:
 

@@ -132,7 +132,9 @@
   "sudo.invalid": "⛔ Code invalid or already used.",
   "sudo.locked": "⛔ Too many wrong codes; /sudo is locked until {until}.",
   "sudo.required": "⛔ /{command} is a core function: superadmin mode required (/sudo <code>).",
-  "task.waitingNotice": "⏳ Still working, currently waiting: {reason}. Next check around {time}.",
+  "task.planningRetry": "Planning {id} failed. No worker started. Next planning attempt from {time}.",
+  "task.planningStopped": "Planning {id} stopped. No worker started; no result expected. No automatic retry scheduled.",
+  "task.waitingNotice": "⏳ Recheck scheduled: {reason}. Next check around {time}.",
   "conversation.stopped": "⏹️ Stopped{dropped}. Recurring sources are unchanged: enabled loops, heartbeats, standing goals and cron schedules can create new work. External effects already performed are not rolled back.",
   "conversation.stoppedDropped": ", {count} queued dropped",
   "context.compressed": "🗜️ Context compressed."

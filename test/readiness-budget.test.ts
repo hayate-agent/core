@@ -1,9 +1,33 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { assessCompletion } from "./completion-selected.js";
-import { readyStepPrompt } from "../src/dispatcher-step-prompt.js";
-import { COMPLETION_PROMPT_LIMIT, fitsCompletionPrompt } from "../src/completion-budget.js";
+import { readyStepPrompt, stepCompletionPrompt } from "../src/dispatcher-step-prompt.js";
+import { COMPLETION_PROMPT_LIMIT, fitsCompletionPrompt, renderCompletionPrompt } from "../src/completion-budget.js";
 import type { Inbound } from "../src/types.js";
+
+test("oversized step keeps recent tool receipts alongside the previous report and correction", () => {
+  const task = "Correct the failed gate, then deliver. " + "scope ".repeat(1200);
+  const tools = Array.from({length: 36}, (_, i) => ({
+    name: "bash", error: false, call: "command " + i, result: "旧".repeat(570)
+  }));
+  tools[28]!.result = "pushed previous..corrected";
+  const retained = { original: task, technical: {}, savedNext: "check gate", priorReply: "previous head" };
+  const input: Inbound = { id: "step", source: "host", sessionKey: "dispatch:test", text: task,
+    completionContext: { recent: [], tasks: [], tools, retained } };
+  const reply = "corrected build; verification pending";
+  const before = JSON.stringify(input);
+  const prompt = renderCompletionPrompt(stepCompletionPrompt, input, reply, { task }, Date.now)!;
+  assert.ok(fitsCompletionPrompt(prompt));
+  const data = JSON.parse(prompt.slice(prompt.lastIndexOf("DATA: ") + 6).split("\n")[0]!);
+  assert.equal(data.task, task);
+  assert.equal(data.reply, reply);
+  assert.equal(data.context.retained.priorReply, retained.priorReply);
+  assert.equal(data.context.retained.savedNext, retained.savedNext);
+  assert.ok(data.context.tools?.length >= 8 && data.context.tools.length < tools.length);
+  assert.deepEqual(data.context.tools, tools.slice(-data.context.tools.length));
+  assert.ok(data.context.retained.truncated.includes("tools"));
+  assert.equal(JSON.stringify(input), before);
+});
 
 test("large readiness evidence is projectable so the independent reviewer is actually called", async () => {
   const task = "Original operator mandate: repair and publish source only; preserve all required CI, no live operations. "+"scope ".repeat(500);

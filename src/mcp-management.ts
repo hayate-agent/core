@@ -523,6 +523,26 @@ export class McpManagement {
     }
     return found.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "read" ? -1 : 1));
   }
+  /** Fixed observation protocol, not a generic dashboard tool grant. Forgejo
+   * ci_runs is a listing endpoint; older servers omit readOnlyHint. Resolve
+   * only the operator's global HTTP server, never a project override or URL. */
+  async forgejoRuns(server: string, repo: string, signal: AbortSignal): Promise<unknown> {
+    if (!this.opts.enabled() || this.stopping || !/^forgejo-[a-z0-9]+$/.test(server) ||
+        !/^[\w-]+\/[\w.-]+$/.test(repo) || repo.includes('..')) throw Error('Invalid CI source');
+    const epoch = this.epoch, sdk = await this.sdk(), cwd = this.opts.agentDir;
+    const config = sdk.load(this.opts.agentDir, cwd, false);
+    const entry = config.servers.find(s => s.name === server);
+    if (config.errors.length || !entry || !('url' in entry.config) || !entry.config.url || entry.config.enabled === false ||
+        entry.config.exposure === 'hidden' || entry.config.toolExposure?.ci_runs === 'hidden') throw Error('CI source unavailable');
+    return this.withPooled(entry, cwd, async connection => {
+      await connection.getClient();
+      if (epoch !== this.epoch || !this.opts.enabled() || this.stopping || !connection.callTool ||
+          !connection.tools.some(t => t.name === 'ci_runs' && t.annotations?.readOnlyHint !== false)) throw Error('CI unavailable');
+      const result = await connection.callTool('ci_runs', {repo}, {signal,timeoutMs:15000});
+      if (epoch !== this.epoch || result.isError || signal.aborted) throw Error('CI observation failed');
+      return result.structuredContent ?? JSON.parse(result.content?.find(c => c.type === 'text')?.text ?? 'null');
+    });
+  }
   /** Runs one currently exposed tool, independent of dashboard catalog pagination. */
   async dashboardCall(cwd: string, name: string, args: Record<string, unknown>, options: { readOnly?: boolean; signal?: AbortSignal } = {}): Promise<unknown> {
     if (typeof name !== "string" || !args || typeof args !== "object" || Array.isArray(args)) throw Error("Invalid dashboard tool call");

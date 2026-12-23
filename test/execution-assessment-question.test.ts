@@ -45,6 +45,46 @@ test("a stalled sequential assessment without a question reaches its parent once
   assert.equal(legacy.assessmentStalledAllowed(input), false);
 });
 
+for (const legacy of [false, true]) test("steering supersedes the handoff only on a changed report, legacy=" + legacy, async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "stalled-steering-"));
+  t.after(() => rm(home, {recursive:true, force:true}));
+  const file = path.join(home, "executions.json");
+  let store = new ExecutionStore(file); await store.load();
+  const task = await store.submit("parent","req","fix","sequential",1,{taskId:"t",depth:0,original:"fix"});
+  const stall = async (reply: string, attempts: number) => {
+    const claim = await store.claim(task.id, {strategy: "sequential", version: 1, replaySafe: false, reconcile: true});
+    await store.applyDecisions(task.id, claim.token!);
+    if (!claim.intent) await store.intent(task.id, claim.token!, "effect", "unsafe");
+    await store.checkpoint(task.id, claim.token!, JSON.stringify({ outcomes: [], assessment: {index:0,reply,attempts} }),
+      undefined, undefined, "report");
+    await store.fail(task.id, claim.token!, "assessment-stalled");
+    return store.list()[0]!.assessmentStalledEventId!;
+  };
+  const first = await stall("previous", 1);
+  await store.ack(first);
+  if (legacy) {
+    const storage = new PartitionedJson(file, { executions: 1, events: 1, turns: 1, waitAuthorityDenials: 1 });
+    const data = (await storage.load())!;
+    delete (data.executions as any[])[0].assessmentStalledReportHash;
+    await storage.save(data, true);
+  }
+  store = new ExecutionStore(file); await store.load(); await store.recover(new Map());
+  await store.recordDecision("parent", task.id, "inspect", "inspect previous", () => true);
+  assert.equal(await stall("previous", 2), first);
+  assert.equal(store.events().filter(e => e.type === "assessment-stalled").length, 0);
+  await store.recordDecision("parent", task.id, "correct", "correct defect", () => true);
+  const second = await stall("corrected", 1);
+  assert.notEqual(second, first);
+  assert.deepEqual(store.events().filter(e => e.type === "assessment-stalled").map(e => e.id), [second]);
+  const input = (eventId: string) => ({ id: "dispatch-event:" + eventId, source: "host" as const, sessionKey: "parent",
+    text: store.assessmentStalledText(store.list()[0]!), hostEvent: { executionId: task.id, assessmentStalled: {eventId} } });
+  assert.equal(store.assessmentStalledAllowed(input(first)), false);
+  assert.equal(store.assessmentStalledAllowed(input(second)), true);
+  await store.ack(second);
+  const reload = new ExecutionStore(file); await reload.load(); await reload.recover(new Map());
+  assert.equal(reload.events().some(e => e.type === "assessment-stalled"), false);
+});
+
 for (const freshReport of [false, true]) test("reconciled hold: only a newer report reaches Main once across restart, fresh=" + freshReport, async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "reconciled-report-"));
   t.after(() => rm(home, {recursive:true, force:true}));

@@ -242,6 +242,21 @@ export function renderCompletionPrompt(strategy: CompletionPrompt, input: Inboun
       if (kept.priorReply!.length < prior.length) mark("priorReply");
     }
   }
+  // Step assessments carry their evidence in tools, not resolved.observations.
+  // Keep the newest complete call/result pairs in order. Never splice a result
+  // or truncate the authority to make a receipt fit.
+  const tools = input.completionContext?.tools;
+  if (tools?.length) {
+    const context = projected.completionContext!;
+    const truncated = context.retained?.truncated;
+    truncated?.push("tools");
+    if (!fit(tools.length, count => {
+      context.tools = tools.slice(tools.length - count);
+    })) {
+      delete context.tools;
+      truncated?.pop();
+    } else if (context.tools?.length === tools.length) truncated?.pop();
+  }
   // Add current-branch and archive evidence after the settled report.
   const target = projected.completionContext?.resolved;
   const addObservations = (source: "current" | "archive") => {

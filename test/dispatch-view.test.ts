@@ -7,6 +7,16 @@ import os from 'node:os';
 import { ExecutionStore, type Execution } from '../src/execution.js';
 import { dispatchView } from '../src/dispatch-view.js';
 
+test('held assessment uses committed slot and stable ID despite a stale preflight diagnostic',()=>{
+ const row={input:'Monitoring ausrollen',strategy:'sequential',status:'paused',diagnosticCode:'assessment-blocked',assessmentHold:{step:0,state:'blocked'},checkpoint:JSON.stringify({v:1,stepIds:[0,2,1],plan:[{},{},{task:'Nach dem Deployment durch Kitsoft prüfen'}],outcomes:[{},{}],assessment:{index:2}})} as Execution;
+ assert.deepEqual(dispatchView(row,[row],()=>true,0),{phase:'blocked',automaticResume:false,assessmentStep:3,assessmentStepId:1,acceptedSteps:[0,2],holdCause:'ownership'});
+});
+test('a planner claim is not a running worker and a preflight failure has no assessed step',()=>{
+  const row={strategy:'sequential',status:'running',token:'claim'} as Execution;
+  assert.equal(dispatchView(row,[row],()=>true,0)?.phase,'checking');
+  delete row.token;row.status='paused';row.diagnosticCode='assessment-blocked';row.assessmentHold={state:'blocked',step:0};
+  assert.deepEqual(dispatchView(row,[row],()=>true,0),{phase:'blocked',automaticResume:false});
+});
 test('a parent status check cannot mask a persistent hold or turn a paused execution into a queue', () => {
   const row = {status:'paused',assessmentHold:{state:'blocked',step:0},diagnosticCode:'assessment-blocked'} as Execution;
   const show=()=>dispatchView(row,[row],()=>true,0,'parent_active');
