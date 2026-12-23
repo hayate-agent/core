@@ -37,7 +37,7 @@ function progress(t: Execution) {
     return {
       completed,
       omitted: done - completed.length,
-      total: s.plan.length,
+      total: s.plan.length + (s.planHistory?.completed ?? 0),
       earlier: s.planHistory?.completed ?? 0,
       remaining: s.plan
         .slice(done)
@@ -189,10 +189,12 @@ export function workControl(
           question: "Auftrag und genannte Auswahl stimmen nicht überein.",
         });
       if (ctx.operatorTurn) turns.set(ctx.operatorTurn, t.id);
-      if (action === "status" || terminal(t)) return reply(view);
+      const history = d.store.historySummary?.(t);
+      const details = history ? {...view,executionId:t.id,history} : view;
+      if (action === "status" || terminal(t)) return reply(details);
       if (action === "result")
         return reply({
-          ...view,
+          ...details,
           summary:
             "Noch kein Endergebnis. Abgenommene Schritte sind Teilergebnisse.",
         });

@@ -1882,7 +1882,7 @@ export class Harness {
       return task;
     };
     if (input.taskId && this.hasPendingDependency(key, input.taskId) &&
-        !["read", "grep", "find", "ls", "plugin_task_continuation"].includes(tool) &&
+        !["read", "grep", "find", "ls", "plugin_task_continuation", "plugin_dispatch_plan_history"].includes(tool) &&
         !(tool === "plugin_dispatch" && (args as { action?: unknown } | null)?.action === "status"))
       throw new ToolGuardError("worker_orchestration_denied", "A child owns this work; the parent monitor may only inspect evidence and status, never duplicate or control its effects.");
     const authority = assertAuthorized();
@@ -1890,7 +1890,7 @@ export class Harness {
     const task = authority instanceof Promise ? await authority : authority!;
     // Only host-owned side-effect-free operations are exempt. Arbitrary shell,
     // web and plugin calls are not trusted probes, regardless of their names.
-    if (tool === "plugin_task_continuation" ||
+    if (tool === "plugin_task_continuation" || tool === "plugin_dispatch_plan_history" ||
         (tool === "plugin_dispatch" && (args as { action?: unknown } | null)?.action === "status")) return;
     const charging = this.waitCharges.get(input);
     if (charging) { await charging; await assertAuthorized(); return; }

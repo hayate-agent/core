@@ -445,6 +445,9 @@ test('coordinator permits checklist and scoped settlement, not another owner or 
   guard.guard(auto, 'plugin_tasks', { action: 'propose-plan', id: 'order' }, true);
   guard.guard(auto, 'plugin_tasks', { action: 'close', id: 'order', evidence: 'verified' }, true);
   guard.guard(auto, 'plugin_task_continuation', { state: 'completed' }, true);
+  guard.guard(auto,'plugin_dispatch_plan_history',{id:'prior',head:'f'.repeat(64)},true,{id:'current'});
+  guard.guard(auto,'plugin_dispatch_recovery',{id:'prior',action:'evidence'},true,{id:'current'});
+  assert.throws(()=>guard.guard(auto,'plugin_dispatch_recovery',{id:'prior',action:'continue'},true,{id:'current'}));
   const wait = {state:'waiting',taskId:'turn:1',next:'check the existing CI run',wait:{reason:'CI',retryAfterMs:120000,deadline:Date.now()+3600000}};
   guard.guard(auto, 'plugin_task_continuation', wait, true);
   guard.guard(input, 'plugin_task_continuation', wait, true);

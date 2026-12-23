@@ -1,5 +1,5 @@
 {
-  "contentDigest": "4e815d7abebc6f791ef75658e76684796be286882d397564882a62e073a7fb58",
+  "contentDigest": "0bf31bab55cd9b6a0ec38c7e13d64bd28d776c2b4517892918977dfe83e62c4e",
   "files": [
     {
       "mode": "100644",
@@ -574,7 +574,7 @@
     {
       "mode": "100644",
       "path": "plugins.lock.json",
-      "sha256": "0e92169a2a3e10052b63a3adb38d0d4f8497eb18eb4fca79044aec6e3b1741b0"
+      "sha256": "805eda76d2fc153348e84c805b12a34e2de2119649723555cfd21a07f9a4ce48"
     },
     {
       "mode": "100644",
@@ -764,7 +764,7 @@
     {
       "mode": "100644",
       "path": "src/capability-context.ts",
-      "sha256": "299a1af02eae99c576625d48cd8b65770cc28e8adf485a683b6c26dab28871be"
+      "sha256": "91d97f30efce392fab83223dbe868dd9316c7b06a14bd520fee81fea40505832"
     },
     {
       "mode": "100644",
@@ -979,7 +979,7 @@
     {
       "mode": "100644",
       "path": "src/dispatch-view.ts",
-      "sha256": "83fddf293001bc3324fa95f7048e9bd5a7016803dd25dddeee24d0428e377238"
+      "sha256": "67d5487e157afed17b0ee8c54da3a60399b7db0bf5930166bf06e69d88012357"
     },
     {
       "mode": "100644",
@@ -994,12 +994,12 @@
     {
       "mode": "100644",
       "path": "src/dispatcher-sequential.ts",
-      "sha256": "ad766ba940e1b37a4b675ba95bda7839f199f4899429cb416ac7d3ea7c1baec5"
+      "sha256": "64f782387a47605cb685154cd99b07c12cfe902f69c1cdccdc019c00a3e7d610"
     },
     {
       "mode": "100644",
       "path": "src/dispatcher-step-prompt.ts",
-      "sha256": "53872947b24f4315b0901a26971da56657b3036aad43310397691777de728ef0"
+      "sha256": "c1f3f83c71f96d57b9742c28e68ac17fc5989184bb7d5d4d870239226d7aa323"
     },
     {
       "mode": "100644",
@@ -1044,7 +1044,7 @@
     {
       "mode": "100644",
       "path": "src/execution.ts",
-      "sha256": "b0ee0836ac1631fc489c4e8913af6c63f2f0ff4a66c9565f88d828f3cd793210"
+      "sha256": "9f52ed08cfa6d141197fc29b2b459be833db8a0a6cb2ca698e985819d6c09038"
     },
     {
       "mode": "100644",
@@ -1084,7 +1084,7 @@
     {
       "mode": "100644",
       "path": "src/harness.ts",
-      "sha256": "91467e5197836b537313ce3563078b6d0a4637673c11a5a301fa82489008e372"
+      "sha256": "0a42179b86079ae0b70dd7e873f83f343f447b0d219f046fe0eb192189abda2b"
     },
     {
       "mode": "100644",
@@ -1864,7 +1864,7 @@
     {
       "mode": "100644",
       "path": "src/work-control.ts",
-      "sha256": "e73b2aca2a25adb7da55313aa55bf65544f92b8fbe6a7697926c8a44bc8b47a1"
+      "sha256": "45960a0036a3c10e7056fad7daff2c549adbde316e0087c67cf2881f5b7620ab"
     },
     {
       "mode": "100644",
@@ -1874,7 +1874,7 @@
     {
       "mode": "100644",
       "path": "src/work-routing.ts",
-      "sha256": "a374b502628b88f399ad0b9e2f8b5266eff179299d3af38ecaaf28046d2688ce"
+      "sha256": "90a451cd6d7d020bee8111162081cc222dbb2433bc8e5a6d3262beaaab2fc3ad"
     },
     {
       "mode": "100644",
@@ -2834,7 +2834,7 @@
     {
       "mode": "100644",
       "path": "test/dispatcher-sequential.test.ts",
-      "sha256": "5e8bd28dd0841adfe99b1b5abe120eade65e3c693e19e8204088c2674f3cbe3c"
+      "sha256": "013e05e2a7bc79fb7883fd343a9992bec7beb498527e40eee0a3c3be0f153478"
     },
     {
       "mode": "100644",
@@ -4684,7 +4684,7 @@
     {
       "mode": "100644",
       "path": "test/rolling-plan.test.ts",
-      "sha256": "6ae055e0d5c2ac8054ae440a934c676fe3a8d5fd3fca466fea765007f2b471f3"
+      "sha256": "5d2a359b25af5a5e690532aa1849e72636b26b28d892d55c19803caf45335b95"
     },
     {
       "mode": "100644",
@@ -5479,7 +5479,7 @@
     {
       "mode": "100644",
       "path": "test/work-routing.test.ts",
-      "sha256": "789c2fce1a5b713d629541b3861224e835ed4e814001a7ee98138e7be20fb6c6"
+      "sha256": "8cb16f33f4c521b5279c41036b164008ff347968505b5ed6b0cffaa0bab28a6d"
     },
     {
       "mode": "100644",
@@ -5978,7 +5978,7 @@
     }
   ],
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
-  "pluginSHA": "257de1adbd576069b6189245235819bad4d967f3",
+  "pluginSHA": "c26040194aae1659e978310dc2d5cc65647b0534",
   "schema": 1,
-  "sourceSHA": "657c5b2963baa1f6386f99debf8de865b7612fb3"
+  "sourceSHA": "e2898f8b67a887feaa9657c66d3b189214c471e1"
 }
