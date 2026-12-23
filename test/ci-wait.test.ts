@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ciWait,ciResult} from '../src/ci-wait.js';
+import {ciWait,ciWaits,ciResult} from '../src/ci-wait.js';
 import type {Execution} from '../src/execution.js';
 import {Dispatcher} from '../src/dispatcher.js';
 import {McpManagement} from '../src/mcp-management.js';
@@ -66,6 +66,23 @@ test('only settled waits with matching observed repository, run and SHA can prod
     assert.equal(ciResult(wait,{items:[{...item,status:'success',...changed}]}),undefined);
   assert.match(ciResult(wait,{items:[{...item,status:'failure'}]})!,/failure/);
 });
+test('URL references bind to the exact observed repository and host, not just the run number',()=>{
+  const row=fixture(), state=JSON.parse(row.checkpoint!), a=state.assessment;
+  const other={...item,html_url:'https://forge.example/team/other/actions/runs/123'};
+  row.settledEffect!.result=a.reply=`STEP-STATUS: progress: waiting for ${item.html_url}`;
+  a.evidence=[{name:'mcp__forgejo_example__ci_runs',call:'{"repo":"team/other"}',result:JSON.stringify({items:[other]})}];
+  row.checkpoint=JSON.stringify(state);
+  assert.equal(ciWaits(row),undefined);
+  a.evidence.push({name:'mcp__forgejo_example__ci_runs',call:'{"repo":"team/project"}',result:JSON.stringify({items:[item]})});
+  row.checkpoint=JSON.stringify(state);
+  assert.deepEqual(ciWaits(row)?.map(w=>w.url),[item.html_url]);
+  row.settledEffect!.result=a.reply=`STEP-STATUS: progress: waiting for ${item.html_url} and ${other.html_url}`;
+  row.checkpoint=JSON.stringify(state);
+  assert.deepEqual(new Set(ciWaits(row)?.map(w=>w.url)),new Set([item.html_url,other.html_url]));
+  a.evidence.pop();row.checkpoint=JSON.stringify(state);
+  assert.equal(ciWaits(row),undefined);
+});
+
 test('clipped delivery observation binds the second record, not a title or a neighbouring run',()=>{
   const row=fixture(), state=JSON.parse(row.checkpoint!), a=state.assessment;
   row.settledEffect!.result=a.reply='STEP-STATUS: progress: Delivery-Lauf #123 läuft; Aktivierung steht aus.';
@@ -86,6 +103,38 @@ test('clipped delivery observation binds the second record, not a title or a nei
   assert.equal(ciWait(row),undefined);
   row.settledEffect!.result=a.reply='STEP-STATUS: progress: CI #124 und Delivery-Lauf #123';
   assert.equal(evidence([newer,item]),undefined);
+  assert.deepEqual(ciWaits(row)?.map(w=>w.run),[124,123]);
+});
+
+for(const second of ['running','success','failure']) test('two observed CI runs: '+second,async()=>{
+ const task=fixture(),cp=JSON.parse(task.checkpoint!),a=cp.assessment;
+ const other={...item,html_url:'https://forge.example/team/other/actions/runs/97',index_in_repo:97};
+ a.evidence.push({name:'mcp__forgejo_example__ci_runs',call:'{"repo":"team/other"}',result:JSON.stringify({items:[other]})});
+ task.settledEffect!.result=a.reply='CI #80 failed earlier\nSTEP-STATUS: progress: CI #123 and #97 waiting';task.checkpoint=JSON.stringify(cp);
+ const writes:string[]=[];
+ const d=new Dispatcher({findExecution:(predicate:Function)=>predicate(task)?task:undefined,executionTaskAllowed:()=>true,
+   recordDecision:async(_p:string,_i:string,_k:string,text:string)=>{writes.push(text)}} as any,{name:'sequential',version:1,decisionBoundary:()=>true} as any,1,async()=>{},e=>{throw e});
+ Object.assign(d,{recovered:true,kick:async()=>{}});
+ await d.checkCi(async(_,repo)=>({items:[repo==='team/other'?{...other,status:second}:{...item,status:'success'}]}),()=>true);
+ assert.equal(writes.length,second==='running'?0:1);
+ if(second==='success')assert.ok(writes[0].includes('#123')&&writes[0].includes('#97'));
+ if(second==='failure')assert.match(writes[0],/failure/);
+});
+test('pending runs split between the report and final status are all monitored',async()=>{
+  const task=fixture(),cp=JSON.parse(task.checkpoint!),a=cp.assessment;
+  const other={...item,html_url:'https://forge.example/team/other/actions/runs/97',index_in_repo:97};
+  task.settledEffect!.result=a.reply='CI #123 pending\nSTEP-STATUS: progress: CI #97 waiting';
+  a.evidence.push({name:'mcp__forgejo_example__ci_runs',call:'{\"repo\":\"team/other\"}',result:JSON.stringify({items:[other]})});
+  task.checkpoint=JSON.stringify(cp);
+  assert.deepEqual(new Set(ciWaits(task)?.map(w=>w.run)),new Set([123,97]));
+  const missing=JSON.parse(task.checkpoint!);missing.assessment.evidence.pop();
+  assert.equal(ciWaits({...task,checkpoint:JSON.stringify(missing)}),undefined);
+  const writes:string[]=[];
+  const d=new Dispatcher({findExecution:(predicate:Function)=>predicate(task)?task:undefined,executionTaskAllowed:()=>true,
+    recordDecision:async(_p:string,_i:string,_k:string,text:string)=>{writes.push(text)}} as any,{name:'sequential',version:1,decisionBoundary:()=>true} as any,1,async()=>{},e=>{throw e});
+  Object.assign(d,{recovered:true,kick:async()=>{}});
+  await d.checkCi(async(_,repo)=>({items:[repo==='team/other'?{...other,status:'success'}:item]}),()=>true);
+  assert.equal(writes.length,0);
 });
 
 test('same dispatcher checks once and only forwards exact terminal evidence to its guarded store',async()=>{

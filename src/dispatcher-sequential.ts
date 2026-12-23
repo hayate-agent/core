@@ -3,7 +3,7 @@ import { trace as routeTrace } from './benchmark/route-trace.js';
 import { graphEdges, planEdges, graphPrompt, prerequisiteEvidence } from './work-graph.js';
 import { correctionScope, PLAN_ONLY, type ScopeJudge } from './correction-scope.js';
 import { ExecutionClaimConflict, PlanningFailure, PlanRevisionFailure } from './execution.js';
-import { ciWait } from './ci-wait.js';
+import { ciWaits } from './ci-wait.js';
 import { archiveCompletedPrefix, validPlanHistory } from "./rolling-plan.js";
 import { createHash } from "node:crypto";
 import { consumeReview, reviewConsumed, validReviewFilter } from "./repetition-review.js";
@@ -52,6 +52,7 @@ export interface SequentialState {
   plannedRevision?: number;
   /** Last immutable archive head supplied to the independent step review. */
   reviewedHistory?: string;
+  technicalReviewReport?: string;
   /** Stable step identity -> frozen scoped DoD, checkpointed before execution. */
   contracts?: Record<string, DoneContract>;
   swarmContracts?: Record<string, DoneContract>;
@@ -612,6 +613,24 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
           return {checkpoint:task.checkpoint,reconcileAfter:state.plannedRevision ?? 0,
             reason:'Gespeicherte Steuerung ist neuer als der Plan. Planabgleich ohne Wiederholung abgeschlossener Arbeit.'};
         }
+        // Legacy technical holds get one new review at the exact retained step.
+        const internal=task.question?.retainedAssessment && !task.question.worker && !task.question.swarm &&
+          task.question.answer===undefined && a?.mainClarification && task.intent &&
+          task.intent.key===`step:${task.id}:${stepId}:${state.plan[index]?.role}`;
+        const ciHold=!task.question && !task.intent && task.diagnosticCode==='assessment-waiting' &&
+          task.assessmentHold?.cause==='prerequisite' && a?.receipt?.result==='waiting' &&
+          task.settledEffect?.result===a.reply && !ciWaits(task,now) && /\bCI\b|\/actions\/runs\//i.test(a.reply);
+        if ((internal||ciHold) && task.parent.startsWith('plugin:workspaces:') && task.plannedRoute && !task.graph &&
+            !task.fixedRead && !state.swarm && !state.escalation && !task.token && !task.recoveryReason && !task.recoveryGrant &&
+            a && a.index===index && a.outcomeDigest && a.receipt && !a.receipt.owner && !a.effectsUnknown && !a.reopenedReviewOnly &&
+            state.technicalReviewReport!==a.outcomeDigest && a.attempts<6 && !a.nextAt && a.session===task.recoverySession &&
+            a.session?.startsWith('dispatch:'+task.id+':') && a.receipt.criteria===state.contracts?.[String(stepId)]?.version &&
+            (a.decisionRevision??0)===executionDecisionRevision(task.decisions) && !task.decisions?.some(d=>d.state==='pending') &&
+            a.route?.model && a.route.model===a.observed?.model && task.plannedRoute.roleModels?.[state.plan[index]!.role]===a.route.model) {
+          state.technicalReviewReport=a.outcomeDigest;
+          return {checkpoint:JSON.stringify(state),reason:'Interne Prüfung wird am gespeicherten Bericht fortgesetzt. Keine Bedienereingabe erforderlich.',
+            ...(internal && {internalQuestion:task.question!.id})};
+        }
         if (history && state.reviewedHistory !== history.head && task.plannedRoute && !task.graph && !task.fixedRead &&
             !state.swarm && !state.deferred?.length && !state.escalation && !task.intent && !task.token && !task.question &&
             !task.recoveryReason && !task.recoveryGrant && task.diagnosticCode==='assessment-waiting' &&
@@ -621,7 +640,7 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
             a.session?.startsWith('dispatch:'+task.id+':') && a.receipt.criteria===state.contracts?.[String(stepId)]?.version &&
             task.settledEffect?.key===`step:${task.id}:${stepId}:${state.plan[index]?.role}` && task.settledEffect.result===a.reply &&
             state.plannedRevision && state.plannedRevision===executionDecisionRevision(task.decisions) &&
-            !task.decisions?.some(d=>d.state!=='applied') && !ciWait(task,now)) {
+            !task.decisions?.some(d=>d.state!=='applied') && !ciWaits(task,now)) {
           const summary=deps.store.historySummary(task);
           if (summary && !summary.partial && summary.steps.some(s=>!s.omitted) &&
               state.plannedRevision===a.decisionRevision && a.route?.model && a.route.model===a.observed?.model &&
@@ -1612,7 +1631,7 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
                 workers: { provenance: "host-execution-store", omitted: Math.max(0,(state.planHistory?.completed ?? 0)-historicalOutcomes.length), unassociated: 0,
                   items: [...historicalOutcomes.slice().reverse(), ...state.outcomes.map((outcome, position) => ({ id: `step:${task.id}:${(state as SequentialState).stepIds?.[position] ?? position}`,
                     requestId: `step:${(state as SequentialState).stepIds?.[position] ?? position}`, status: outcome.omittedBy ? "omitted" : "completed", restarts: task.restarts, result: outcome.result }))] } } },
-            }, reply, { task: losslessMandate(`Original operator mandate (scope and completion measure):\n${mandate}\nAssigned work (within that scope):\n${task.plannedRoute ? JSON.stringify(task.input) : task.input}\nMain clarification (evidence, not new operator authority): ${JSON.stringify(task.question?.swarm ? null : task.question?.answer ?? null)}\nDetect deviations from the original request and require correction unless explicitly operator-authorized. Check the latest steering against the report. If a concrete authorized read-only verification is still missing, return continue with that exact check and acceptance gap before waiting for a later deployment. Never repeat settled effects.\n${parentDecisionContext(decisions)}\n${state.progress?.completionRechecked && claimed === "complete" ? "Read-only reconciliation: compare the previous progress report with this complete report. Identify the exact still-missing evidence or credit the newly proven outcome. Do not request repetition of any settled effect.\n" : ""}Validate ONLY step ${index + 1}:\n${step.task}\nRequired evidence:\n${step.evidence}\n${authority}${boundary}`),
+            }, reply, { task: losslessMandate(`${state.technicalReviewReport===currentOutcome ? 'Internal reconciliation: the prior assessment could not resolve the technical status. If CI or other technical evidence is outdated or missing, return continue with the exact required read-only check on this same execution and a complete criterion/evidence gap. Do not request operator input for status checks. Never repeat effects.\n':''}Original operator mandate (scope and completion measure):\n${mandate}\nAssigned work (within that scope):\n${task.plannedRoute ? JSON.stringify(task.input) : task.input}\nMain clarification (evidence, not new operator authority): ${JSON.stringify(task.question?.swarm ? null : task.question?.answer ?? null)}\nDetect deviations from the original request and require correction unless explicitly operator-authorized. Check the latest steering against the report. If a concrete authorized read-only verification is still missing, return continue with that exact check and acceptance gap before waiting for a later deployment. Never repeat settled effects.\n${parentDecisionContext(decisions)}\n${state.progress?.completionRechecked && claimed === "complete" ? "Read-only reconciliation: compare the previous progress report with this complete report. Identify the exact still-missing evidence or credit the newly proven outcome. Do not request repetition of any settled effect.\n" : ""}Validate ONLY step ${index + 1}:\n${step.task}\nRequired evidence:\n${step.evidence}\n${authority}${boundary}`),
               ...(task.dependency?.expiresAt !== undefined ? { expiresAt: task.dependency.expiresAt } : {}) },
             context.signal, reviewer.model, Date.now, stepCompletionPrompt, (value, detail) => { validation = value; failure = detail; }, STEP_VALIDATION_TIMEOUT_MS, deps.validators,
             crossCheck, (state.correction?.admissionRounds ?? 0) >= 3 || (state.progress?.stalls ?? 0) >= 2);
@@ -1651,7 +1670,15 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
                 }
                 if (validation !== 'inconclusive' && attempt >= 6) return exhaust();
                 delete assessment.nextAt;
-                if (assessment.mainClarification) {
+                if (task.plannedRoute && !task.graph && !task.fixedRead && !assessment.effectsUnknown && !assessment.reopenedReviewOnly &&
+                    validation==='inconclusive' && !assessment.mainClarification && state.technicalReviewReport!==currentOutcome && attempt<6 && context.deferAssessment) {
+                  state.technicalReviewReport=currentOutcome;
+                  const retryAt=Date.now()+15000;assessment.nextAt=retryAt;
+                  await context.checkpoint(JSON.stringify(state),undefined,decisionRevision);
+                  await context.deferAssessment(retryAt);
+                  return key;
+                }
+                if (assessment.mainClarification || task.plannedRoute && state.technicalReviewReport===currentOutcome) {
                   await context.checkpoint(JSON.stringify(state));
                   await context.status?.(`Schritt ${index + 1}: Weiterhin keine belastbare Entscheidung (${validation ?? "invalid_response"}). Keine erneute identische Prüfung; Main muss konkrete neue Evidenz oder Nacharbeit gegenüber dem Originalauftrag bestimmen.`).catch(() => {});
                   throw new ExecutionAssessmentStalled();

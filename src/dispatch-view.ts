@@ -1,4 +1,4 @@
-import { ciWait } from './ci-wait.js';
+import { ciWaits } from './ci-wait.js';
 import { rolloutConflict } from './worker-continuity.js';
 import { createHash } from 'node:crypto';
 import type { Execution } from './execution.js';
@@ -162,6 +162,8 @@ export function dispatchView(
   if (row.diagnosticCode === 'worker-stalled' && row.status === 'blocked')
     return { ...view('blocked'), stalledTool: row.stalledTool, previousReportHistorical: true };
   if (row.diagnosticCode === 'manual-pause') return view('paused');
+  if(row.question?.retainedAssessment && row.question.answer===undefined && row.status==='paused')
+    return {...view('held'),reason:'retained_assessment'};
   // A scoped decision can wake a retained assessment without erasing its
   // diagnostic history. Only a still-blocked execution is held by that stall.
   if (row.status === 'blocked' && row.diagnosticCode === 'assessment-stalled') return view('held');
@@ -169,7 +171,7 @@ export function dispatchView(
       row.diagnosticCode === 'assessment-blocked' && !row.question) return {...view('blocked'),automaticResume:false};
   if (row.assessmentHold && (row.status === 'paused' || row.status === 'blocked') && !row.workerRetry && !row.assessmentRetryAt)
   {
-    if (ciWait(row,now)) return view('waiting');
+    if (ciWaits(row,now)) return view('waiting');
     const result:DispatchView={...view(row.assessmentHold.state),automaticResume:false,assessmentStep:row.assessmentHold.step+1,...(row.assessmentHold.cause && {holdCause:row.assessmentHold.cause})};
     // Routing preflight can fail before the strategy visits the retained step.
     // Its placeholder index must not displace a committed assessment.
