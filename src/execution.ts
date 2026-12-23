@@ -129,6 +129,7 @@ export type ExecutionDiagnosticCode = "worker-stalled" | "runtime-failure" | "wo
 export class ExecutionDeadlineExpired extends Error {
   constructor() { super("deadline-expired: saved execution deadline has elapsed"); }
 }
+import { ciWait } from './ci-wait.js';
 import {holdMessages,holdCause,retainedCutoff,type HoldCause} from './worker-continuity.js';
 export class ExecutionAssessmentHold extends Error {
   constructor(readonly state: "blocked" | "waiting", readonly step: number, reason: string, readonly hold?:HoldCause) { super(reason); }
@@ -137,6 +138,41 @@ export class ExecutionAssessmentHold extends Error {
 /** Retained work made no observed progress; automatic transport retries cannot release it. */
 export class ExecutionAssessmentStalled extends Error {
   constructor(reason = "Assessment stopped without new evidence. New information or an explicit continuation is required; prior results are retained.") { super(reason); }
+}
+
+export class PlanningFailure extends Error {
+  constructor(readonly route: {role:'dispatcher'|'medium';model:string;thinking?:string}) {
+    super('Planer technisch fehlgeschlagen; kein Modellwechsel.');
+  }
+}
+
+/** No plan, no intent, no worker. Older hosts mislabeled failures before
+ * admission as failed assessment of step one. Do not retry unknown legacy causes. */
+export function preWorkerHold(row: Readonly<Execution>): boolean {
+  return row.strategy === 'sequential' && !row.checkpoint && !row.intent && !row.settledEffect &&
+    !row.lastWorkerReportAt && !row.question && !row.parentStopped && !row.ownershipHold &&
+    (row.status === 'paused' || row.status === 'blocked') &&
+    (row.diagnosticCode === 'assessment-blocked' || row.diagnosticCode === 'runtime-failure' || row.diagnosticCode === 'retry-exhausted');
+}
+
+/** Match a cross-turn re-delegation only by exact assignment or an explicit
+ * owner reference plus a shared concrete work target, never chat proximity. */
+export function existingAssignment(rows: readonly Execution[], parent:string, input:string, original:string) {
+  const open = rows.filter(r=>r.parent===parent && r.plannedRoute && (!r.graph || r.graph.group===r.id) && !r.fixedRead &&
+    r.status!=='completed' && r.status!=='cancelled' && !r.parentStopped);
+  const normalize=(s:string)=>s.trim().replace(/\s+/g,' ');
+  const same = open.find(r=>normalize(r.input)===normalize(input));
+  if (same) return same;
+  const references = (s:string,id:string)=>new RegExp('(?:^|[^a-f0-9-])'+id+'(?![a-f0-9-])','i').test(s);
+  const targets = (s:string)=>new Set(s.toLowerCase().match(/\b[a-z0-9]+(?:[-_/.][a-z0-9]+)+\b|#\d{2,}\b/g) ?? []);
+  const wanted = targets(input);
+  for(const row of open){
+    const short=row.id.slice(0,8);
+    if (!/^[a-f0-9-]{36}$/i.test(row.id) || !references(input,row.id) && !references(original,row.id) &&
+        !((references(original,short) || references(input,short)) && open.filter(r=>r.id.startsWith(short)).length===1)) continue;
+    const names=targets([row.input,...(row.decisions??[]).map(d=>d.text)].join(' '));
+    if ([...wanted].some(x=>x.length>=4 && !row.id.includes(x) && names.has(x))) return row;
+  }
 }
 
 export class ExecutionWorkerFailure extends Error {
@@ -148,6 +184,7 @@ export interface Execution {
   /** Host-only, immutable one-file routing receipt. */
   fixedRead?: FixedRead;
   plannedRoute?: import('./work-routing.js').PlannedRoute;
+  reviewMigrations?: {requestId:string; fingerprint:string; previous:import('./work-routing.js').PlannedRoute; at:number}[];
   graph?: import('./work-graph.js').WorkNode;
   /** Old paused failures require explicit resolution, not automatic retry on upgrade. */
   recoveryEnrollment?: "current" | "held-legacy";
@@ -184,6 +221,7 @@ export interface Execution {
   assessmentRetryAt?: number;
   /** Internal worker/strategy pauses have a durable dispatcher wake-up, not a parent nudge. */
   workerRetry?: { attempts: number; nextAt: number };
+  planningRetry?: PlanningFailure['route'];
   /** Independent semantic hold: retain actionable attention while rechecking. */
   assessmentHold?: { state: "blocked" | "waiting"; step: number; cause?:HoldCause };
   retiredAssessment?: { request: AssessmentRetirement; at: number; intent?: Execution["intent"] };
@@ -217,6 +255,8 @@ export interface Execution {
     worker?: { intentKey: string; session: string } };
   /** Durable receipt for the current stalled-assessment notification. */
   assessmentStalledEventId?: string;
+  /** Bind a questionless handoff to the report, not the execution lifetime. */
+  assessmentStalledReportHash?: string;
   /** Question episode represented by the stalled notification. */
   assessmentStalledQuestionId?: string;
   /** Parent stop permanently revokes result delivery as well as execution. */
@@ -489,6 +529,8 @@ export class ExecutionStore {
               typeof item.question.worker.session !== "string" || !item.question.worker.session.startsWith(`dispatch:${item.id}:`))) ||
             (item.question.eventId !== undefined && (typeof item.question.eventId !== "string" || !item.question.eventId)))) throw Error("Invalid execution question");
         if (item.assessmentStalledEventId !== undefined && (typeof item.assessmentStalledEventId !== "string" || !item.assessmentStalledEventId)) throw Error("Invalid assessment notification receipt");
+        if (item.assessmentStalledReportHash !== undefined && (typeof item.assessmentStalledReportHash !== "string" ||
+            !/^[a-f0-9]{64}$/.test(item.assessmentStalledReportHash))) throw Error("Invalid assessment report receipt");
         for (const at of [item.lastWorkerReportAt, item.lastMilestoneAt])
           if (at !== undefined && (!Number.isSafeInteger(at) || at < 0)) throw Error("Invalid worker observation time");
         if (item.stalledTool !== undefined && (typeof item.stalledTool !== "string" || !/^[a-zA-Z0-9_.-]{1,128}$/.test(item.stalledTool))) throw Error("Invalid stalled tool");
@@ -498,6 +540,9 @@ export class ExecutionStore {
         if (item.origin !== undefined && !validAddress(item.origin)) throw Error("Invalid execution origin");
         if (item.checkpointNotices !== undefined && (!Array.isArray(item.checkpointNotices) || item.checkpointNotices.length > 32 ||
             item.checkpointNotices.some(k => typeof k !== "string" || !k || k.length > 100))) throw Error("Invalid checkpoint notice receipts");
+        if (item.planningRetry !== undefined && (!item.planningRetry || item.strategy !== 'sequential' ||
+            !['medium','dispatcher'].includes(item.planningRetry.role) || typeof item.planningRetry.model !== 'string' ||
+            !item.planningRetry.model || item.intent || item.checkpoint)) throw Error('Invalid planner retry');
         if (item.workerRetry !== undefined && (!item.workerRetry || !Number.isSafeInteger(item.workerRetry.attempts) ||
             item.workerRetry.attempts < 1 || !Number.isSafeInteger(item.workerRetry.nextAt) || item.workerRetry.nextAt < 0))
           throw Error("Invalid worker retry");
@@ -835,6 +880,7 @@ export class ExecutionStore {
     if (type === "assessment-stalled") {
       task.assessmentStalledEventId = id;
       task.assessmentStalledQuestionId = task.question?.id;
+      task.assessmentStalledReportHash = this.stallReportHash(task);
     }
     draft.events.push({ id, executionId: task.id, parent: task.parent, type, text, status: task.status,
       ...(attention ? { requiresAttention: true } : {}),
@@ -878,6 +924,18 @@ export class ExecutionStore {
            assessment.receipt?.result !== "blocked")) return;
       return assessment.reply;
     } catch { return; }
+  }
+  private stallReportHash(task: Execution): string | undefined {
+    if (task.question || task.diagnosticCode === "worker-stalled") return;
+    const report = this.heldReport(task);
+    if (!report) return;
+    const step = task.intent?.key ?? task.settledEffect?.key;
+    return createHash("sha256").update(JSON.stringify([step, report])).digest("hex");
+  }
+  private newStallReport(task: Execution): boolean {
+    if (!task.assessmentStalledEventId) return true;
+    const hash = this.stallReportHash(task);
+    return !!hash && hash !== task.assessmentStalledReportHash;
   }
   private retainedStall(task: Execution): boolean {
     if (task.diagnosticCode === "assessment-blocked") return !task.question && !!this.heldReport(task);
@@ -1714,6 +1772,11 @@ export class ExecutionStore {
             b.sessionKey === parent && b.taskId === dependency.taskId && b.ref.id === ref.id && b.ref.generation === ref.generation))
           throw Error('Planned route requires the original operator mandate');
       }
+      if (plannedRoute && dependency) {
+        const owner = existingAssignment(draft.executions.filter(r=>r.parent === parent && !this.authority(r.dependency?.taskRef,draft) &&
+          (r.dependency?.expiresAt ?? Infinity)>this.now()),parent,input,dependency.original);
+        if (owner) throw Error('existing-assignment: '+owner.id+' already owns this work. Inspect its current status; reconcile changed information on that execution. No new worker was submitted.');
+      }
       if (fixedRead) {
         validateFixedRead(fixedRead,input);
         if (!dependency?.taskRef || !/^turn:[a-f0-9]{64}$/.test(dependency.taskId) || strategy !== 'sequential' || pinned ||
@@ -1809,6 +1872,7 @@ export class ExecutionStore {
       }
       root.graph = { group: id, index: size, size, after: ids };
       root.checkpoint = JSON.stringify({ ...plan, plan: [{ task: 'Reconcile the prerequisite reports against the original request. Report gaps, never repeat their effects.', role: 'medium', reason: 'Join independently validated worker results', evidence: 'Combined results with evidence and any gaps' }] });
+      if (root.planningRetry) { delete root.planningRetry; delete root.workerRetry; delete root.diagnosticCode; }
       root.status = 'ready'; delete root.token;
       this.event(draft, root, 'status', `Parallelplan: ${size} reguläre Worker, ${edges.filter(e => !e.length).length} sofort bereit, danach Abgleich.`);
     });
@@ -1840,6 +1904,10 @@ export class ExecutionStore {
       }
       const claimedRecoveryAction = task.recoveryGrant?.restarts === task.restarts ? task.recoveryGrant.action : undefined;
       delete task.recoveryGrant;
+      // A legacy receipt has no report digest. Bind it before the authorized
+      // claim changes the checkpoint; upgrading alone must not resend a hold.
+      if (task.assessmentStalledEventId && !task.assessmentStalledReportHash)
+        task.assessmentStalledReportHash = this.stallReportHash(task);
       if (task.diagnosticCode === "worker-stalled") {
         delete task.diagnosticCode;
         delete task.assessmentStalledEventId;
@@ -1938,6 +2006,7 @@ export class ExecutionStore {
       }
       if (observation === "report") task.lastWorkerReportAt = this.now();
       if (observation === "milestone") task.lastMilestoneAt = this.now();
+      if (task.planningRetry) { delete task.planningRetry; delete task.workerRetry; delete task.diagnosticCode; }
       task.checkpoint = checkpoint;
       task.restarts = 0;
     });
@@ -2062,6 +2131,7 @@ export class ExecutionStore {
       // stalled receipt belongs to the old question and must not suppress a
       // later notification for this one. This does not release the intent.
       delete task.assessmentStalledEventId;
+      delete task.assessmentStalledReportHash;
       delete task.assessmentStalledQuestionId;
       task.question = { id: randomUUID(), text, ...(retainedAssessment ? { retainedAssessment: true } : {}), ...(swarm ? { swarm: true as const } : {}),
         ...(worker ? { worker: { intentKey: worker.intentKey, session: `dispatch:${id}:${token}` } } : {}) };
@@ -2098,13 +2168,14 @@ export class ExecutionStore {
     if (task.workerRetry) task.workerRetry.nextAt = this.now();
   }
   recordDecision(parent: string, id: string, requestId: string, text: string,
-      wake?: (task: Readonly<Execution>) => boolean, expectedRevision?: number): Promise<ExecutionDecision> {
+      wake?: (task: Readonly<Execution>) => boolean, expectedRevision?: number, expectedHash?:string): Promise<ExecutionDecision> {
     return this.mutate(async draft => {
       if (/^(dispatch|subagent):/.test(parent)) throw Error("Nested worker decisions are disabled");
       if (!validDecisionInput(requestId, text)) throw Error("Invalid decision requestId or text");
       const task = this.find(draft, id);
       if (task.parent !== parent || task.parentStopped || ["completed", "cancelled"].includes(task.status))
         throw Error("Execution cannot accept a decision in this conversation");
+      if(expectedHash && (executionRecoveryHash(task)!==expectedHash || this.authority(task.dependency?.taskRef,draft) || task.status!=='paused' || task.intent || task.token))throw Error('Stale decision');
       const receipts = task.decisions ??= [];
       const prior = receipts.find(d => d.requestId === requestId) ?? await this.archivedDecision(task, requestId);
       if (prior) {
@@ -2398,19 +2469,20 @@ export class ExecutionStore {
   }
   /** Token fencing prevents a late failure from pausing a replacement claim. */
   fail(id: string, token: string, code: ExecutionDiagnosticCode,
-    recovery?: { strategy: RecoveryStrategy; policy?: ExecutionRecoveryPolicy; stalledTool?: string; assessmentHold?: Execution["assessmentHold"] }): Promise<void> {
+    recovery?: { strategy: RecoveryStrategy; policy?: ExecutionRecoveryPolicy; stalledTool?: string; planningRetry?: PlanningFailure['route']; assessmentHold?: Execution["assessmentHold"] }): Promise<void> {
     return this.mutate(draft => {
       const task = this.find(draft, id);
       if (task.status !== "running" || task.token !== token) return;
       task.status = task.intent ? "blocked" : "paused";
       const priorHold = task.assessmentHold;
       task.assessmentHold = recovery?.assessmentHold;
+      if (recovery?.planningRetry && !task.intent && !task.checkpoint) task.planningRetry = recovery.planningRetry;
       task.diagnosticCode = code;
       if (!["runtime-failure", "worker-failed"].includes(code)) delete task.workerRetry;
       if (code === "worker-failed" || code === "worker-cancelled") task.recoverySession = `dispatch:${task.id}:${token}`;
       else task.recoverySession ??= `dispatch:${task.id}:${token}`;
       delete task.token;
-      if (task.assessmentHold) {
+      if (task.assessmentHold && !this.technicalBlocker(task)) {
         task.diagnosticCode = task.assessmentHold.state === "waiting" ? "assessment-waiting" : "assessment-blocked";
         delete task.workerRetry;
       }
@@ -2424,20 +2496,24 @@ export class ExecutionStore {
       if (task.assessmentHold || code === "assessment-stalled") delete task.assessmentRetryAt;
       const scheduled = recovery && !task.assessmentHold && this.scheduleWorkerRetry(task, recovery.strategy, recovery.policy);
       if ((code === "assessment-stalled" && task.status === "blocked" || task.diagnosticCode === "assessment-blocked" && task.status === "paused") &&
-          this.retainedStall(task) && !task.assessmentStalledEventId) {
+          this.retainedStall(task) && this.newStallReport(task)) {
         this.event(draft, task, "assessment-stalled", "Retained assessment needs parent attention");
         if (!task.question) return; // Main owns the response, not a generic request for operator input.
       }
-      this.event(draft, task, "status", scheduled
+      const ci = ciWait(task,this.now());
+      const planning = recovery?.planningRetry && preWorkerHold(task);
+      this.event(draft, task, "status", planning ? 'Planer technisch fehlgeschlagen; kein Modellwechsel. Kein Worker gestartet. ' +
+        (scheduled ? 'Automatische Neuplanung im selben Auftrag.' : 'Kein automatischer Versuch mehr geplant; technische Prüfung erforderlich.') : ci ? 'Forgejo CI #'+ci.run+' ('+ci.sha.slice(0,8)+') ausstehend. Ergebnis wird automatisch geprüft.' : scheduled
         ? "Interne Ausführungsunterbrechung; automatischer Wiederanlauf nach Backoff, keine Nutzeraktion erforderlich."
+        : this.technicalBlocker(task) ? 'Technische Prüfung erschöpft; Runtime-Operator muss den erhaltenen Bericht prüfen.'
+        : preWorkerHold(task) && task.diagnosticCode==='assessment-blocked' ? 'Planung oder Routing unterbrochen. Kein Worker gestartet; keine Schrittprüfung erfolgt.'
         : task.assessmentHold?.cause ? `Schritt ${task.assessmentHold.step+1}: ${holdMessages[task.assessmentHold.cause]} Bisherige Ergebnisse bleiben erhalten.`
         : task.assessmentHold ? `Schritt ${task.assessmentHold.step + 1}: ${task.assessmentHold.state === "waiting" ? "Entscheidung oder Voraussetzung ausstehend" : "Prüfung hat den Schritt nicht freigegeben"}. Keine unabhängige Fortsetzung freigegeben. Bisherige Ergebnisse bleiben erhalten; neue Informationen oder explizite Fortsetzung erforderlich.`
-        : this.technicalBlocker(task) ? 'Technische Prüfung erschöpft; Runtime-Operator muss den erhaltenen Bericht prüfen.'
         : code === "assessment-stalled" ? message(resolveLanguage({}, { kind: "conversation", language: task.dependency?.anchor?.language }), "dispatcher.assessmentStalled")
         : code === "deadline-expired" ? `${task.status}: deadline-expired`
         : task.diagnosticCode === "retry-exhausted" ? `${task.status}: retry-exhausted; automatische Wiederanläufe beendet nach ${this.workerRecoveryLimit()} Versuchen. Manuelle Intervention erforderlich: Aufgabe explizit fortsetzen oder abbrechen.`
         : task.status,
-        !!task.assessmentHold && (priorHold?.state !== task.assessmentHold.state || priorHold?.step !== task.assessmentHold.step));
+        !!planning && (!scheduled || task.workerRetry?.attempts === 1) || !!task.assessmentHold && (priorHold?.state !== task.assessmentHold.state || priorHold?.step !== task.assessmentHold.step));
     });
   }
   /** Host-only recovery of a failed worker. Preserve intent and transcript;
@@ -2607,6 +2683,28 @@ export class ExecutionStore {
           delete task.workerRetry;
           delete task.assessmentRetryAt;
         }
+        if (enabled(task) && task.status === 'paused' && task.strategy === 'sequential' && !task.intent && !task.token &&
+            task.diagnosticCode === 'assessment-blocked' && !task.parentStopped && !task.ownershipHold && !task.question &&
+            task.recoveryEnrollment === 'current' && this.executionTaskAllowed(task) && !task.workerRetry && !task.assessmentRetryAt &&
+            (task.dependency?.expiresAt === undefined || task.dependency.expiresAt > this.now())) {
+          const strategy = strategies.get(task.strategy);
+          const repair = strategy?.refreshAssessment?.(structuredClone(task), this.now());
+          if (repair && repair.checkpoint.length <= 64000 && !recoveryBlock(task,strategy,policy)) {
+            task.checkpoint = repair.checkpoint; task.status = 'ready';
+            this.event(draft,task,'status',repair.reason);
+          }
+        }
+        if (enabled(task) && task.status === 'blocked' && task.strategy === 'sequential' && task.intent &&
+            ['assessment-stalled','assessment-waiting','assessment-blocked'].includes(task.diagnosticCode ?? '') && !task.token &&
+            !task.question && !task.parentStopped && !task.ownershipHold && task.recoveryEnrollment === 'current' &&
+            this.executionTaskAllowed(task) && (task.dependency?.expiresAt === undefined || task.dependency.expiresAt > this.now())) {
+          const review = strategies.get(task.strategy)?.refreshAssessment?.(structuredClone(task), this.now());
+          if (review && review.checkpoint.length <= 64000) {
+            task.checkpoint = review.checkpoint;
+            task.status = 'ready'; task.diagnosticCode = 'assessment-waiting'; task.assessmentRetryAt = this.now();
+            this.event(draft, task, 'status', 'Primärprüfung abgelaufen: einmalige unabhängige Prüfung der neuen Steuerung am erhaltenen Bericht.');
+          }
+        }
         if (!enabled(task) || !["ready", "running"].includes(task.status)) continue;
         const strategy = strategies.get(task.strategy);
         const interrupted = task.status === "running";
@@ -2681,6 +2779,21 @@ export class ExecutionStore {
         draft.executions.some(task => task.token && task.intent && ownsWorkerSession(task, turn.sessionKey)));
     });
   }
+  migrateReview(parent:string,id:string,requestId:string,fingerprint:string,expected:string,resolve:(task:Readonly<Execution>)=>{binding:NonNullable<Execution['plannedRoute']>;index:number;conflict:boolean}) {
+    return this.mutate(draft=>{
+      const task=this.find(draft,id);
+      if(task.parent!==parent||!task.plannedRoute||executionRecoveryHash(task)!==expected||task.status!=='paused'||task.intent||task.token||!task.assessmentHold||task.parentStopped||task.ownershipHold||this.technicalBlocker(task)||this.authority(task.dependency?.taskRef,draft)||task.dependency?.expiresAt!==undefined&&task.dependency.expiresAt<=this.now())throw Error('Stale or unavailable review');
+      const change=resolve(structuredClone(task));
+      (task.reviewMigrations??=[]).push({requestId,fingerprint,previous:task.plannedRoute,at:this.now()});
+      task.plannedRoute=structuredClone(change.binding);
+      task.assessmentHold.step=change.index;
+      if(change.conflict)task.assessmentHold.cause='ownership';
+      // A pending directive was fenced before the old route could consume it.
+      // Wake only the already-settled assessment through ordinary admission.
+      if(task.decisions?.some(d=>d.state==='pending'))this.wakeDecision(draft,task,()=>true);
+      this.event(draft,task,'status',`Schritt ${change.index+1}: Modellbindung aktualisiert. ${change.conflict?holdMessages.ownership:'Prüfung bleibt offen.'}`,true);
+    });
+  }
   /** Explicit acknowledgement retains ambiguous intent and audit history. No budget reset. */
   continueReconciled(parent: string, id: string, requestId: string, executionHash: string, evidence: string, fingerprint: string,
     eligible: (task: Readonly<Execution>) => void, resumePaused = false, change?:import('./worker-rebind.js').Rebind): Promise<void> {
@@ -2710,6 +2823,7 @@ export class ExecutionStore {
       // In particular do NOT use resolve()'s policy-bypassing recoveryGrant.
       task.parentContinuation = { requestId, executionHash, evidence, fingerprint, ...(resumePaused ? { resumedManualPause: true } : {}), at: this.now() };
       delete task.assessmentStalledEventId;
+      delete task.assessmentStalledReportHash;
       if (resumePaused) delete task.diagnosticCode;
       (task.resolutions ??= []).push({ actor: parent, action: "continue", evidence, at: this.now() });
       task.status = "ready";

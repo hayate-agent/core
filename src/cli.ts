@@ -80,6 +80,7 @@ import { dispatcherPlugin } from "./builtin-plugins/dispatcher-plugin.js";
 import { workerTasksPlugin } from "./worker-tasks-plugin.js";
 import { subagentPlugin } from "./builtin-plugins/subagent-plugin.js";
 import { wasmToolsPlugin } from "./builtin-plugins/wasm-tools-plugin.js";
+import { withWorkflowProgress, workflowTarget } from "./workflow-progress.js";
 import { ReloadableTools, composeToolCatalog } from "./reloadable-tools.js";
 import { builtinCommandNames, installCommands, turnSuperadmin, VERSION } from "./commands.js";
 import { defaultConfig, loadConfig } from "./config.js";
@@ -146,7 +147,7 @@ import { messagePlugin } from "./message-plugin.js";
 import { conversationPolicyPlugin } from "./conversation-policy-plugin.js";
 import { roleAwareReviewer, resolveModelRole } from "./model-roles.js";
 import { runtimeReviewer } from "./runtime/reviewer.js";
-import { validatorRole, crossCheckRole } from "./dispatcher-sequential.js";
+import { validatorRole, crossCheckRole, dispatchPlanView } from "./dispatcher-sequential.js";
 import { repetitions } from "./repetition-budget.js";
 import { classifyPlanning } from './planning-choice.js';
 import { TYPESAFE_API_SERVICE, type TypeSafeAPI } from './builtin-plugins/typesafe-api-plugin.js';
@@ -606,7 +607,10 @@ async function main(argv: string[]): Promise<void> {
       await workingMemory.captureWorking({ sessionKey: key, id: `step:${step.id}`, text: input.text, reply: step.reply,
         tools: step.tools, outcome: step.failed ? "failed" : "completed" });
     },
-    pluginTools: () => composeToolCatalog(plugins.tools, initialReloadableTools, reloadableTools?.tools ?? new Map()),
+    pluginTools: () => composeToolCatalog(plugins.tools, initialReloadableTools, reloadableTools?.tools ?? new Map())
+      .map(tool => withWorkflowProgress(tool, key => workflowTarget(harness.sessions.get(key)?.current,
+        () => dispatchRuntime?.isWorker(key) ? dispatchRuntime.approvalTarget(key) : subagents.isChild(key) ? subagents.approvalTarget(key) : undefined),
+        () => harness.channels)),
     sessionProvider: () => sessionProvider,
     legacySessionProvider: new FilesystemSessionProvider(path.join(config.home, "session-store")),
     compaction: () => compactionAdapter,
@@ -941,6 +945,8 @@ async function main(argv: string[]): Promise<void> {
     }
     void gatewayManager.tick().catch(() => log("[gateway] activation failed"));
     void dispatcher?.kick().catch(() => log("[dispatcher] scheduling failed"));
+    if (ledgerRecoveryReady) void dispatcher?.checkCi((server,repo,signal)=>mcp.forgejoRuns(server,repo,signal),
+      ()=>!stopping && !harness.paused && !!settings.effective().mcp?.enabled).catch(()=>log('[dispatcher] CI monitor unavailable'));
   }, 2000);
   gatewayTimer.unref();
   // Hermes-compatible HTTP API; enabled by explicit key or private loopback key file.
@@ -1147,7 +1153,32 @@ async function main(argv: string[]): Promise<void> {
       if (ref && !executions.taskIsOpen(ref)) throw Error('Assignment no longer active');
       return {requirement:structuredClone(a.requirement),report:state=>executions.recordCapability(a.input,state)};
     },
-    dispatchViews: (key, ids) => executions.dispatchViews(key, ids, row=>dispatcher ? dispatcher.admission(row) : executions.admission(row) ?? 'unavailable'),
+    dispatchViews: (key, ids) => {
+      const views=executions.dispatchViews(key, ids, row=>dispatcher ? dispatcher.admission(row) : executions.admission(row) ?? 'unavailable');
+      for(const [id,view] of Object.entries(views)) {
+        const task=executions.findExecution(row=>row.id===id,key);
+        if (task?.strategy === 'sequential' && !task.graph && !task.fixedRead) {
+          const plan = dispatchPlanView(task);
+          if (plan?.mode === 'sequential') {
+            for (const step of plan.steps) if (step.state === 'running' && view.phase !== 'executing')
+              step.state = view.automaticResume === false ? 'gap' : 'pending';
+            view.currentPlan = plan;
+          }
+        }
+        if (view.automaticResume !== false || !dispatchRuntime?.planAllowed) continue;
+        if(task?.plannedRoute && !dispatchRuntime.planAllowed(task))view.routingChanged=true;
+        else if(task && dispatcher && (view.holdCause==='ownership'||view.holdCause==='prerequisite')){
+          view.decisionRef=dispatcher.decisionRef(task);
+          const last=task.decisions?.at(-1);
+          if(last?.requestId.startsWith('chat-answer:'))view.decisionState=last.state;
+        }
+      }
+      return views;
+    },
+    answerDispatch:async(key,id,ref,text)=>{
+      if(!dispatcher)throw Error('Dispatcher unavailable');
+      return dispatcher.answerDecision(key,id,ref,text);
+    },
     workerQuestions: key => executions.list(key).flatMap(e => {
       const ref = e.dependency?.taskRef;
       return ref && e.question?.worker && e.status === 'paused' && e.question.answer === undefined && !e.parentStopped && !e.ownershipHold && executions.taskIsOpen(ref)
@@ -1373,6 +1404,11 @@ async function main(argv: string[]): Promise<void> {
     task => harness.taskPriority(task.parent, task.dependency?.taskId),
     // Main may delegate larger work out of a plain conversation turn; the host binds the turn.
     parent => harness.admitDelegation(parent));
+    dispatcher.reviewRoute = task => {
+      const previous=task.plannedRoute;
+      if(!previous||!profileReady(previous.main))return;
+      return withRouting(planFor(previous.main),previous.overrides);
+    };
     dispatcher.plannedRoute = key => {
       const profile = chatProfile(harness.sessions.get(key)?.current);
       if (!profile) return;

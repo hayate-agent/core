@@ -150,7 +150,7 @@ export const holdMessages = {
   ownership:
     "Zuständigkeit für den Rollout klären: Der Auftrag verlangt die Bereitstellung, der Plan oder eine spätere Steuerung setzt eine externe Bereitstellung voraus. Wer rollt aus? Bis zur Klärung kein Deployment.",
   prerequisite:
-    "Externe Voraussetzung fehlt. Die Prüfung bleibt offen, bis der zuständige Betreiber die Bereitstellung bestätigt.",
+    "Eine externe Voraussetzung ist noch offen. Der konkrete Nachweis steht im letzten Schrittbericht.",
   cutoff:
     "Ausgabe ohne Abschlussbericht abgebrochen. Die Werkzeugbelege sind gesichert; das ist kein Nachweis einer externen Sperre.",
   evidence:

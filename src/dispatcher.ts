@@ -1,9 +1,11 @@
 import { trace as routeTrace } from './benchmark/route-trace.js';
 import type { AdmissionReason } from './execution.js';
-import { canReassessStall } from './dispatcher-sequential.js';
+import {createHash} from 'node:crypto';
+import { canReassessStall,settledReviewStep } from './dispatcher-sequential.js';
 import { recoveryBlock, type ExecutionRecoveryPolicy } from "./execution-recovery.js";
 import { validateWorkerPin } from "./model-roles.js";
-import { executionRecoveryHash, executionDecisionRevision, ExecutionClaimConflict, ExecutionDecisionConflict, ExecutionDeadlineExpired, ExecutionWorkerFailure, ExecutionAssessmentHold, ExecutionAssessmentStalled, type Execution, type ExecutionEvent, type ExecutionStore } from "./execution.js";
+import { ciWait, ciResult } from './ci-wait.js';
+import { PlanningFailure, executionRecoveryHash, executionDecisionRevision, ExecutionClaimConflict, ExecutionDecisionConflict, ExecutionDeadlineExpired, ExecutionWorkerFailure, ExecutionAssessmentHold, ExecutionAssessmentStalled, type Execution, type ExecutionEvent, type ExecutionStore } from "./execution.js";
 import { toolGuardDenialReason } from "./tool-guard-error.js";
 import { PriorityScheduler, type TaskPriority } from "./task-priority.js";
 
@@ -112,6 +114,35 @@ export class Dispatcher {
       return (reason === 'effects_unknown' || reason === 'parent_active') && canReassessStall(row)
         ? 'retained_assessment' : reason;
     });
+  }
+  private checkingCi = false;
+  private nextCiCheck = 0;
+  /** The retained report is the durable subscription. Read-only until an
+   * exact run terminates; a compare-and-swap prevents racing manual control. */
+  async checkCi(read: (server:string,repo:string,signal:AbortSignal)=>Promise<unknown>, enabled:()=>boolean) {
+    if (this.checkingCi || !this.ready || this.admissionFenced() || !enabled() || Date.now() < this.nextCiCheck) return;
+    this.nextCiCheck = Date.now()+60000;
+    this.checkingCi = true;
+    try {
+      const visited = new Set<string>();
+      for (;;) {
+        if (!this.ready || this.admissionFenced() || !enabled()) break;
+        const task = this.store.findExecution(row => !visited.has(row.id) && !!ciWait(row));
+        if (!task) break;
+        visited.add(task.id);
+        const wait = ciWait(task), strategy = this.strategyFor(task);
+        const allowed = () => this.ready && enabled() && !this.admissionFenced() && this.parentEnabled(task.parent) &&
+          !this.active.has(task.id) && this.store.executionTaskAllowed(task) && !!strategy?.decisionBoundary?.(task);
+        if (!wait || !allowed()) continue;
+        try {
+          const text = ciResult(wait, await read(wait.server,wait.repo,AbortSignal.timeout(15000)));
+          if (!text || !allowed() || !ciWait(task)) continue;
+          await this.store.recordDecision(task.parent,task.id,wait.key,text,row=>strategy!.decisionBoundary!(row),
+            executionDecisionRevision(task.decisions),executionRecoveryHash(task));
+          await this.kick();
+        } catch { this.report(Error('CI check unavailable or execution changed: '+task.id)); }
+      }
+    } finally { this.checkingCi=false; }
   }
   get ready(): boolean { return this.recovered && !this.stopped; }
   /** Instance-wide worker occupancy; scheduler/submission and Main have no worker slot. */
@@ -415,6 +446,7 @@ export class Dispatcher {
           ? "deadline-expired" : error instanceof ExecutionAssessmentStalled ? "assessment-stalled"
           : error instanceof ExecutionWorkerFailure ? error.diagnosticCode : "runtime-failure",
           { strategy, policy: this.recoveryPolicy,
+            ...(error instanceof PlanningFailure ? { planningRetry:error.route } : {}),
             ...(error instanceof ExecutionWorkerFailure ? { stalledTool: error.tool } : {}),
             ...(error instanceof ExecutionAssessmentHold ? { assessmentHold: { state: error.state, step: error.step, ...(error.hold && {cause:error.hold}) } } : {}) }).catch(this.report);
       }
@@ -426,6 +458,26 @@ export class Dispatcher {
       if (pending) void pending.then(() => this.kick()).catch(this.report);
       else void this.kick().catch(this.report);
     }
+  }
+  reviewRoute?: (task:Readonly<Execution>)=>Execution['plannedRoute'];
+  async migrateReview(task:Execution,request?:{requestId:string;fingerprint:string}) {
+    const prior=request && task.reviewMigrations?.find(m=>m.requestId===request.requestId);
+    if(prior){if(prior.fingerprint!==request!.fingerprint)throw Error('Migration identity conflict');return {recorded:true,replayed:true};}
+    const expected=executionRecoveryHash(task);
+    const resolve=(row:Readonly<Execution>)=>{
+      const step=settledReviewStep(row), old=row.plannedRoute, live=this.reviewRoute?.(row);
+      if(!step||!old||!live||!this.ready||this.active.has(row.id)||this.admissionFenced()||!this.parentEnabled(row.parent)||!this.store.executionTaskAllowed(row)||this.store.parentTakeoverActive(row)||
+         !this.strategyFor(row as Execution)?.decisionBoundary?.(row)||old.main!==live.main||old.decisions!==live.decisions||old.classifierBinding!==live.classifierBinding||old.classifier!==live.classifier||
+         live.roleModels?.[step.role]!==step.model||!live.workers.includes(step.model)||live.validator===step.model&&!live.matrix?.alternateReviewer||JSON.stringify(old)===JSON.stringify(live))throw Error('Review migration unavailable');
+      const fingerprint=createHash('sha256').update(expected).update(JSON.stringify(live)).digest('hex');
+      if(request && request.fingerprint!==fingerprint)throw Error('Stale migration');
+      return {...step,binding:live,fingerprint};
+    };
+    const change=resolve(task);
+    if(!request)return {fingerprint:change.fingerprint,step:change.index+1,worker:change.model,previous:task.plannedRoute,proposed:change.binding};
+    await this.store.migrateReview(task.parent,task.id,request.requestId,request.fingerprint,expected,resolve);
+    await this.kick();
+    return {recorded:true,step:change.index+1,status:this.store.findExecution(row=>row.id===task.id,task.parent)?.status};
   }
   async rebindWorker(task:Execution, request?:{requestId:string;fingerprint:string;evidence:string}) {
     if(request && task.rebind?.requestId===request.requestId){
@@ -469,6 +521,24 @@ export class Dispatcher {
     if (!strategy?.decisionBoundary) throw Error("Strategy has no retained assessment decision boundary");
     const receipt = await this.store.consolidateDecisions(parent, id, requestId, text, replaces, current => strategy.decisionBoundary!(current), followUp, expectedRevision);
     await this.kick(); return receipt;
+  }
+  decisionRef(task:Execution):string|undefined {
+    if(!this.ready || this.stopped || this.admissionFenced() || !this.parentEnabled(task.parent) || this.active.has(task.id) ||
+       !this.store.executionTaskAllowed(task) || task.dependency?.expiresAt!==undefined && task.dependency.expiresAt<=Date.now() ||
+       !settledReviewStep(task,true) || !this.strategyFor(task)?.decisionBoundary?.(task))return;
+    const view=this.dispatchViews(task.parent,[task.id])[task.id];
+    return (view?.holdCause==='ownership'||view?.holdCause==='prerequisite') && view.automaticResume===false ? executionRecoveryHash(task) : undefined;
+  }
+  async answerDecision(parent:string,id:string,ref:string,text:string) {
+    if(!/^[a-f0-9]{64}$/.test(ref)||!text.trim()||Buffer.byteLength(text)>4000)throw Error('Invalid decision');
+    const task=this.store.findExecution(row=>row.id===id,parent);
+    if(!task)throw Error('Unknown assignment');
+    const requestId='chat-answer:'+ref;
+    const prior=task.decisions?.find(d=>d.requestId===requestId);
+    if(prior){if(prior.text!==text)throw Error('Answer already recorded');return {state:prior.state};}
+    if(this.decisionRef(task)!==ref)throw Error('Decision no longer current');
+    const receipt=await this.store.recordDecision(parent,id,requestId,text,current=>this.strategyFor(task)!.decisionBoundary!(current),executionDecisionRevision(task.decisions),ref);
+    await this.kick();return {state:receipt.state};
   }
   async decide(parent: string, id: string, requestId: string, text: string, expectedRevision?: number): Promise<import("./execution.js").ExecutionDecision> {
     if (/^(dispatch|subagent):/.test(parent)) throw Error("Nested worker decisions are disabled");

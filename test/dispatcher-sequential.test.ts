@@ -11,7 +11,7 @@ import { ValidatorRegistry } from "../src/validator.js";
 import { Dispatcher } from "../src/dispatcher.js";
 import { ExecutionStore, executionRecoveryHash, type ExecutionEvent } from "../src/execution.js";
 import { Harness } from "../src/harness.js";
-import { parsePlan, parsePlanned, planPrompt, stepStatus, validatorRole, crossCheckRole, type SequentialState } from "../src/dispatcher-sequential.js";
+import { evidencePlan, freezeOpenContracts, reviseOpenPlan, dispatchPlanView, parsePlan, parsePlanned, planPrompt, stepStatus, validatorRole, crossCheckRole, type SequentialState } from "../src/dispatcher-sequential.js";
 import { FakeRuntime } from "./fakes.js";
 import { parseSwarm, swarmDeliverable, swarmWritesDisjoint, classifySwarmAnswer, swarmToolDenial } from "../src/dispatcher-swarm.js";
 import { mkdtempSync, mkdirSync, symlinkSync, realpathSync, rmSync, writeFileSync, linkSync } from "node:fs";
@@ -984,6 +984,32 @@ for (const gate of ["current", "manual-pause", "held-legacy", "expired", "opaque
   }
 });
 
+test('a change during work reconciles the executable plan before validation without repeating effects', async t => {
+  const original='Build locally and verify after release'; let planning=0;
+  const f=await setup(t,{plan:()=>++planning===1 ? steps(['Record baseline','simple'],['Wait for another owner','medium']) :
+      JSON.stringify({updates:[{id:1,task:'Build locally first, then verify after release'}]}),
+    worker:async p=>{
+      if(p.includes('STEP 1/2'))return 'baseline saved\nSTEP-STATUS: complete';
+      if(p.includes('CONTINUE STEP'))return 'local build verified\nSTEP-STATUS: complete';
+      await f.dispatcher.decide('parent',f.store.list()[0]!.id,'ownership','We own the build. Do not wait on someone else.');
+      return 'owner unknown\nSTEP-STATUS: blocked: external';
+    },verdict:p=>JSON.parse(p.slice(p.lastIndexOf('DATA: ')+6)).reply.includes('owner unknown') ?
+      '{"state":"continue","next":"Verify local build without repeating baseline"}' : '{"state":"completed"}'},{backgroundJobs:true});
+  const taskId='turn:'+'e'.repeat(64),taskRef=await f.store.enrollTask('parent',taskId,original,taskId,'operator',1,true);
+  f.bridge.planAllowed=()=>true;
+  const route={version:1 as const,main:'p/main',planner:'p/disp',validator:'p/review',workers:['p/cheap','p/mid','p/top'],roleModels:{simple:'p/cheap',medium:'p/mid',high:'p/top'}};
+  const task=await f.store.submit('parent','first',original,'sequential',1,{taskId,taskRef,original,depth:0},undefined,undefined,undefined,route);
+  await f.dispatcher.start();await f.dispatcher.waitForExecution(task.id);
+  const row=f.store.list()[0]!, saved=state(row.checkpoint);
+  assert.equal(row.status,'completed',JSON.stringify([f.errors,row.diagnosticCode,f.events.slice(-2)]));
+  assert.equal(saved.plannedRevision,1);assert.equal(planning,2);
+  assert.equal(f.calls.worker.length,3);assert.match(f.calls.worker[2]!.prompt,/Build locally first/);
+  assert.match(dispatchPlanView(row)!.steps[1]!.title,/Build locally first/);
+  assert.equal(saved.contracts!['1']!.criteria[0]!.outcome,'Wait for another owner');
+  assert.equal(reviseOpenPlan(saved,'{"updates":[{"id":0,"task":"Repeat baseline"}]}',2),undefined);
+  assert.equal(reviseOpenPlan(saved,'{"updates":[]}',1),undefined);
+});
+
 test("parent follow-up is appended after the held step and never overtakes it", async t => {
   let repairs = 0;
   const env = await setup(t, { plan: steps(["source publication", "medium"], ["live verification", "simple"]),
@@ -1679,6 +1705,31 @@ test("unconfigured roles and malformed plans are visible blocks without executio
   assert.ok(env.events.some(e => /keinen gültigen begrenzten Plan/.test(e.text)));
 });
 
+test('routed planner retries in the same execution with no reclassification or worker until a plan exists',async t=>{
+  let calls=0, classified=0;
+  const original='Inspect project-x deployment';
+  const f=await setup(t,{plan:()=>{if(!calls++) throw Error('provider timeout');return steps(['inspect','simple']);}},{backgroundJobs:true});
+  const taskId='turn:'+'e'.repeat(64),taskRef=await f.store.enrollTask('parent',taskId,original,taskId,'operator',1,true);
+  f.bridge.planAllowed=()=>true;
+  f.bridge.classifyPlanning=async()=> ++classified===1?'medium':'high';
+  const route={version:1 as const,main:'p/main',planner:'p/disp',validator:'p/review',workers:['p/disp','p/cheap','p/mid','p/top'],roleModels:{simple:'p/cheap',medium:'p/mid',high:'p/top'},planning:{simple:'none',medium:'medium'} as const};
+  const task=await f.store.submit('parent','first',original,'sequential',1,{taskId,taskRef,original,depth:0},undefined,undefined,undefined,route);
+  await f.dispatcher.start();await f.dispatcher.waitForExecution(task.id);await f.dispatcher.flushEvents();
+  const held=f.store.list()[0]!;
+  assert.equal(held.diagnosticCode,'runtime-failure');assert.equal(held.assessmentHold,undefined);
+  assert.equal(held.workerRetry?.attempts,1);assert.equal(f.calls.worker.length,0);
+  assert.ok(f.events.some(e=>e.automaticRetryAt && /Kein Worker gestartet/.test(e.text)));
+  const secondId='turn:'+'a'.repeat(64), second='Status for '+task.id.slice(0,8);
+  const secondRef=await f.store.enrollTask('parent',secondId,second,secondId,'operator',1,true);
+  await assert.rejects(f.store.submit('parent','copy','Check project-x again for '+task.id,'sequential',1,{taskId:secondId,taskRef:secondRef,original:second,depth:0},undefined,undefined,undefined,route),/existing-assignment/);
+  assert.equal(f.store.list().length,1);
+  const reopened=new ExecutionStore(f.file);await reopened.load();assert.deepEqual(reopened.list()[0]!.planningRetry,held.planningRetry);
+  await f.tickAt(held.workerRetry!.nextAt);await f.dispatcher.waitForExecution(task.id);
+  assert.deepEqual(f.calls.plan.map(p=>p.model),['p/mid','p/mid']);assert.equal(classified,1);
+  assert.equal(f.calls.worker.length,1);assert.equal(f.store.list()[0]!.status,'completed');
+  assert.equal(f.store.list()[0]!.planningRetry,undefined);
+});
+
 test("technical planner failure does not upgrade the model", async t => {
   const env = await setup(t, { plan: () => { throw Error("provider 500"); } });
   const task = await env.run("read");
@@ -2132,6 +2183,21 @@ test("novel read results remain bounded; explicit parent evidence admits more wo
   assert.equal(env.calls.plan.length, 1);
 });
 
+test('judge a tool-backed progress report immediately, but do not grant the same gap another worker', async t => {
+  let turns = 0;
+  const env = await setup(t, {
+    toolEvents: () => [{name:'bash',detail:'run scoped tests',result: ++turns === 1 ? 'failed' : 'seven tests passed'}],
+    worker: () => 'CI repair round '+turns+'\nSTEP-STATUS: progress: integration pending',
+    verdict: () => JSON.stringify({state:'continue',next:'Repair the scoped tests'}),
+  }, {manualProgress:true});
+  const task = await env.run('repair and verify the integration');
+  assert.equal(env.calls.review.length,2);
+  assert.equal(env.calls.worker.length,2);
+  assert.equal(task.assessmentRetryAt,undefined);
+  assert.equal(state(task.checkpoint).progress?.stalls,1);
+  assert.equal(task.diagnosticCode,'assessment-stalled');
+});
+
 test("novel successful reads never reset semantic pacing without assessed progress", async t => {
   let turns = 0, checks = 0;
   const env = await setup(t, {
@@ -2171,6 +2237,35 @@ test("no-progress pacing survives restart; due continuation executes once and ma
   await second.tickAt(Date.now() + 86400000);
   assert.equal(second.store.list()[0]!.status, "cancelled");
   assert.equal(second.calls.worker.length, 0); assert.equal(second.calls.review.length, 1);
+});
+
+for (const exhausted of [false,true]) test('matrix timeout rechecks retained evidence independently without worker replay: '+exhausted, async t => {
+  const original='Inspect the configured source', nano={model:'p/nano',thinking:'low'};
+  const matrix={alternateReviewer:{model:'p/coder',thinking:'high'},escalation:{model:'p/sol',thinking:'high'},highest:{model:'p/astra',thinking:'medium'}} as const;
+  const selected={enabled:true,roles:{...roles.roles,dispatcher:nano,reviewer:nano,validator:nano,medium:{model:'p/coder',thinking:'low'},high:nano,...matrix}};
+  let planned=false;
+  const f=await setup(t,{plan:()=>{if(planned)return '{"updates":[]}';planned=true;return steps([original,'simple']);},verdict:()=> 'invalid'},{backgroundJobs:true,roles:selected});
+  const taskId='turn:'+'e'.repeat(64),taskRef=await f.store.enrollTask('parent',taskId,original,taskId,'operator',1,true);
+  const workers=['p/cheap','p/coder','p/nano','p/sol','p/astra'];f.bridge.planAllowed=(_,model)=>!model||workers.includes(model);
+  f.bridge.classifyPlanning=async()=> 'medium';
+  const route={version:1 as const,main:'p/main',planner:'p/nano',validator:'p/nano',workers,matrix,roleModels:{simple:'p/cheap',medium:'p/coder',high:'p/nano'},planning:{simple:'none',medium:'dispatcher'} as const};
+  const task=await f.store.submit('parent','first',original,'sequential',1,{taskId,taskRef,original,depth:0},undefined,undefined,undefined,route);
+  await f.dispatcher.start();await f.dispatcher.waitForExecution(task.id);
+  await f.tickAt(Date.now()+1);
+  await f.dispatcher.decide('parent',task.id,'verify','Verify repo path');
+  await f.dispatcher.waitForExecution(task.id);
+  if(exhausted) while(f.store.list()[0]?.status==='ready' && f.calls.review.length<7) await f.retry(task.id);
+  await f.dispatcher.stop();await f.harness.stop(1000);
+  const saved=await readExecutionLedgerFixture(f.file), row=saved.executions[0], cp=JSON.parse(row.checkpoint), a=cp.assessment;
+  if(exhausted){assert.equal(row.status,'blocked'); assert.equal(a.receipt.owner,'runtime-operator');assert.equal(row.assessmentHold,undefined);}
+  // Reproduce a legacy primary timeout (same failure budget, not a shape error).
+  a.failure={cause:'timeout'};a.receipt.invalid=0;
+  row.checkpoint=JSON.stringify(cp);await writeFile(f.file,JSON.stringify(saved));
+  const g=await setup(t,{plan:'{"updates":[]}',verdict:()=>'{"state":"completed"}'},{backgroundJobs:true,roles:selected,home:f.home,file:f.file,retainedTranscript:a.reply});
+  g.bridge.planAllowed=(_,model)=>!model||workers.includes(model);
+  await g.dispatcher.start();await g.dispatcher.waitForExecution(task.id);
+  assert.deepEqual(g.calls.reviewModels,['p/coder'],JSON.stringify([g.errors,g.store.list()[0]?.diagnosticCode]));
+  assert.equal(g.calls.worker.length,0); assert.match(g.calls.review[0]!,/Verify repo path/);
 });
 
 test('two format errors keep the configured judge, contract and budget without implicit reviewer promotion',async t=>{
@@ -3489,6 +3584,47 @@ test("swarm: the final guard re-checks authority and deadline, not only write sc
   assert.notEqual(final(`dispatch:${task.id}:stale:swarm:m1`), "allowed");
 });
 
+
+test('an applied follow-up can recover a parked verification without changing evidence, roles or scope',()=>{
+  const followUp={task:'Build in our repo',role:'medium' as const,reason:'owner clarified',evidence:'build results'};
+  const d={requestId:'new',revision:3,state:'applied' as const,recordedAt:100,text:'build first',followUp};
+  const source:SequentialState={v:1,planner:{requested:{}},stepIds:[2,4],nextStepId:5,outcomes:[],appliedFollowUps:['new'],
+    plan:[{task:'Wait for external release',role:'simple',reason:'check',evidence:'verify availability'},followUp],
+    deferred:[{stepId:2,assessment:{index:0,reply:'old wait',tools:1,evidence:[],attempts:1,decisionRevision:2,
+      receipt:{result:'waiting',criteria:'scope',report:'old',invalid:0,attempts:1}}}]};
+  const frozen=freezeOpenContracts(source,'Build and verify','test');
+  const revised=evidencePlan(frozen,[d])!;
+  assert.match(revised.plan[0]!.task,/verify availability/);assert.doesNotMatch(revised.plan[0]!.task,/external release/);
+  assert.deepEqual(revised.plan[1],followUp);assert.deepEqual(revised.contracts,frozen.contracts);
+  assert.equal(evidencePlan(revised,[d]),undefined);assert.equal(evidencePlan(frozen,[{...d,state:'pending'}]),undefined);
+  frozen.deferred![0]!.assessment.effectsUnknown=true;
+  assert.equal(evidencePlan(frozen,[d]),undefined);
+});
+
+test("plan revision preserves original acceptance for unstarted stable IDs across revisions", () => {
+  const original: SequentialState = { v: 1, planner: { requested: {} }, outcomes: [], stepIds: [4, 2], nextStepId: 5,
+    plan: [{ task: 'Repair and test', role: 'medium', reason: 'r', evidence: 'passing tests' },
+      { task: 'Publish and verify', role: 'simple', reason: 'r', evidence: 'release receipt' }] };
+  const frozen = freezeOpenContracts(original, 'Original mandate', 'job');
+  const revised = reviseOpenPlan(frozen, JSON.stringify({ updates: [{ id: 2, task: 'Publish' }] }), 1)!;
+  assert.equal(original.contracts, undefined);
+  assert.equal(revised.plan[1]!.task, 'Publish');
+  assert.equal(revised.contracts!['2']!.scope, 'dispatch:job:step:2');
+  assert.equal(revised.contracts!['2']!.criteria[0]!.outcome, 'Publish and verify');
+  assert.equal(revised.contracts!['2']!.criteria[0]!.evidence, 'release receipt');
+  const restarted = JSON.parse(JSON.stringify(revised)) as SequentialState;
+  const again = reviseOpenPlan(freezeOpenContracts(restarted, 'Original mandate', 'job'),
+    JSON.stringify({ updates: [{ id: 2, task: 'Verify release' }] }), 2)!;
+  assert.deepEqual(again.contracts, revised.contracts);
+  const selected: SequentialState = {...original,readyAdmission:{stepId:original.stepIds![0]!,decisionRevision:1,from:1}};
+  const edit = JSON.stringify({updates:[{id:2,task:'Verify independently'}]});
+  assert.equal(reviseOpenPlan(selected,edit,2),undefined,'unstarted selection needs a new admission');
+  selected.assessment={index:0,reply:'reported',tools:1,evidence:[],attempts:1};
+  const settled=reviseOpenPlan(selected,edit,2)!;
+  assert.equal(settled.plan[1]!.task,'Verify independently');
+  assert.deepEqual(settled.assessment,selected.assessment);
+  assert.deepEqual(settled.readyAdmission,selected.readyAdmission);
+});
 
 test("DoD: generic unfinished verdict never replays the settled worker", async t => {
   const env = await setup(t, { rawAcceptance: true, verdict: '{"state":"continue","next":"Keep working"}' });

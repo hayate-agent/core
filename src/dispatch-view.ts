@@ -1,3 +1,5 @@
+import { ciWait } from './ci-wait.js';
+import { rolloutConflict } from './worker-continuity.js';
 import { createHash } from 'node:crypto';
 import type { Execution } from './execution.js';
 
@@ -32,6 +34,7 @@ function planAssignment(row: Execution): DispatchView['planAssignment'] {
 
 // Host state only. No exception/worker text, paths, prompts, checkpoint contents or inferred activity times.
 export interface DispatchView {
+  currentPlan?: import('./activity.js').DispatchPlanView;
   phase:
     | 'executing'
     | 'checking'
@@ -48,6 +51,11 @@ export interface DispatchView {
   reason?: import('./execution.js').AdmissionReason;
   automaticResume?: false;
   assessmentStep?: number;
+  assessmentStepId?: number;
+  acceptedSteps?: number[];
+  routingChanged?: boolean;
+  decisionRef?: string;
+  decisionState?: 'pending'|'applied';
   holdCause?: import('./worker-continuity.js').HoldCause;
   causeStep?: number;
   lastWorkerReportAt?: number;
@@ -144,12 +152,31 @@ export function dispatchView(
   // A scoped decision can wake a retained assessment without erasing its
   // diagnostic history. Only a still-blocked execution is held by that stall.
   if (row.status === 'blocked' && row.diagnosticCode === 'assessment-stalled') return view('held');
+  if (row.strategy === 'sequential' && !row.checkpoint && !row.intent && row.status === 'paused' &&
+      row.diagnosticCode === 'assessment-blocked' && !row.question) return {...view('blocked'),automaticResume:false};
   if (row.assessmentHold && (row.status === 'paused' || row.status === 'blocked') && !row.workerRetry && !row.assessmentRetryAt)
-    return {...view(row.assessmentHold.state), automaticResume:false, assessmentStep:row.assessmentHold.step+1,...(row.assessmentHold.cause && {holdCause:row.assessmentHold.cause})};
+  {
+    if (ciWait(row,now)) return view('waiting');
+    const result:DispatchView={...view(row.assessmentHold.state),automaticResume:false,assessmentStep:row.assessmentHold.step+1,...(row.assessmentHold.cause && {holdCause:row.assessmentHold.cause})};
+    // Routing preflight can fail before the strategy visits the retained step.
+    // Its placeholder index must not displace a committed assessment.
+    if(row===task && row.strategy==='sequential' && !row.graph && row.checkpoint)try {
+      const s=JSON.parse(row.checkpoint), i=s.outcomes?.length;
+      if(s.v===1 && !s.swarm && Array.isArray(s.plan) && Array.isArray(s.outcomes) && s.assessment?.index===i && s.plan[i] &&
+         s.outcomes.every((o:unknown)=>o && typeof o==='object') && (!s.stepIds || Array.isArray(s.stepIds)&&s.stepIds.length===s.plan.length&&s.stepIds.every(Number.isSafeInteger))) {
+        result.assessmentStep=i+1+(s.planHistory?.completed??0);
+        result.assessmentStepId=s.stepIds?.[i]??i;
+        result.acceptedSteps=s.outcomes.flatMap((o:{omittedBy?:string},j:number)=>o.omittedBy?[]:[s.stepIds?.[j]??j]);
+        if(!result.holdCause && row.diagnosticCode==='assessment-blocked' && rolloutConflict(row.input,s.plan[i].task,(row.decisions??[]).map(d=>d.text)))result.holdCause='ownership';
+      }
+    } catch { /* No inferred completion on malformed history. */ }
+    return result;
+  }
   if (row.assessmentHold && row.status !== 'running' && row.status !== 'ready') return view(row.assessmentHold.state, row.workerRetry?.nextAt);
   if (row.workerRetry || row.assessmentRetryAt) return view('retry', row.workerRetry?.nextAt ?? row.assessmentRetryAt);
   if (row.status === 'blocked' || row.status === 'paused') return view(row.status);
   if (row.status !== 'running') return;
+  if (row.strategy === 'sequential' && !row.intent && !row.checkpoint && !row.lastWorkerReportAt) return view('checking');
   const active = view('executing');
   if (row.strategy === 'sequential' && row.checkpoint) {
     try {

@@ -91,6 +91,20 @@ test("queue busy mode: a non-operator sender still waits for its own turn", asyn
   assert.deepEqual(session.prompts, ["running", "someone else"]);
 });
 
+test('operator reply during settlement runs exactly once after the old turn, not as incomplete steering', async t=>{
+  const {harness,channel,session}=await setup(t,true,true);
+  const entered=Promise.withResolvers<void>(), finish=Promise.withResolvers<void>();
+  harness.opts.afterTurn=async(input,reply)=>{if(input.text==='first'){entered.resolve();await finish.promise;}return reply};
+  const late=()=>from('Use GitOps via ArgoCD','webui:local',{id:'clarification',deliveryMode:'steer'});
+  try {
+    await channel.deliver!(from('first','webui:local',{id:'question'}));await entered.promise;
+    await channel.deliver!(late());await channel.deliver!(late());
+    const s=harness.state(key);assert.equal(s.queue.length,1);assert.equal(s.queue[0]?.deliveryMode,'idle');
+    assert.equal(s.heldRecoveryInputs?.length??0,0);assert.deepEqual(session.steered,[]);
+  } finally {finish.resolve();await harness.drained();await harness.stop(1000);}
+  assert.deepEqual(session.prompts,['first','Use GitOps via ArgoCD']);
+});
+
 test("explicit idle delivery from the operator still queues", async t => {
   const { harness, channel, session } = await setup(t);
   const release = session.hold();

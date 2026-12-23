@@ -140,6 +140,9 @@ export async function executionControlRequest(dispatcher: Dispatcher | undefined
     checkpointHash: task.checkpoint ? createHash("sha256").update(task.checkpoint).digest("hex") : undefined,
     expiresAt: task.dependency?.expiresAt, parentStopped: !!task.parentStopped, ownershipHold: !!task.ownershipHold,
   };
+  if(frame.op==='inspect-review-route' && Object.keys(frame).length===3)return dispatcher.migrateReview(task);
+  if(frame.op==='migrate-review-route' && Object.keys(frame).length===5 && typeof frame.fingerprint==='string' && /^[a-f0-9]{64}$/.test(frame.fingerprint) && typeof frame.requestId==='string' && /^[a-zA-Z0-9_.:-]{1,160}$/.test(frame.requestId))
+    return dispatcher.migrateReview(task,{fingerprint:frame.fingerprint,requestId:frame.requestId});
   if(frame.op==='inspect-rebind' && Object.keys(frame).length===3)return dispatcher.rebindWorker(task);
   if(frame.op==='rebind-worker' && Object.keys(frame).length===6 && typeof frame.fingerprint==='string' && /^[a-f0-9]{64}$/.test(frame.fingerprint) && typeof frame.requestId==='string' && /^[a-zA-Z0-9_.:-]{1,160}$/.test(frame.requestId) && typeof frame.evidence==='string' && frame.evidence.trim() && frame.evidence.length<=4000)
     return dispatcher.rebindWorker(task,{fingerprint:frame.fingerprint,requestId:frame.requestId,evidence:frame.evidence});

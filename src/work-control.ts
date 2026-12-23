@@ -6,6 +6,8 @@ import {
   type Execution,
 } from "./execution.js";
 import { recoveryFingerprint } from "./dispatch-recovery-plugin.js";
+import { preWorkerHold } from './execution.js';
+import { ciWait } from './ci-wait.js';
 import { holdMessages, rolloutConflict } from "./worker-continuity.js";
 import type { PluginModule, PluginTool } from "./plugins.js";
 import type { AgentRuntime } from "./types.js";
@@ -58,12 +60,13 @@ export function workSummary(t: Execution) {
   const ownership =
     held &&
     t.diagnosticCode === "assessment-blocked" &&
-    (t.assessmentHold?.cause === "ownership" || p?.conflict);
+    (t.assessmentHold?.cause === "ownership" || (!t.assessmentHold?.cause && p?.conflict));
   const question =
     t.question && t.question.answer === undefined
       ? t.question.text.slice(0, 450)
       : undefined;
   const nextAt = t.workerRetry?.nextAt ?? t.assessmentRetryAt;
+  const ci = ciWait(t);
   return {
     task: label(t),
     status: ownership || question ? "needs_decision" : t.status,
@@ -74,12 +77,14 @@ export function workSummary(t: Execution) {
       earlier: p.earlier,
       remaining: p.remaining,
     }),
-    ...(held && { automaticResume: !!nextAt }),
+    ...(held && { automaticResume: !!nextAt || !!ci }),
     ...(nextAt && { nextAt }),
     ...(question
       ? { question }
       : ownership
         ? { question: holdMessages.ownership }
+        : preWorkerHold(t) ? { reason: 'Planung unterbrochen; kein Worker gestartet.' }
+        : ci ? { reason: 'Forgejo CI #'+ci.run+' ausstehend' }
         : t.assessmentHold?.cause
           ? { reason: holdMessages[t.assessmentHold.cause] }
           : {}),

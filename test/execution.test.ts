@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { ExecutionStore } from "../src/execution.js";
+import { ExecutionStore, existingAssignment, type Execution } from "../src/execution.js";
 
 async function fixture(t: { after(fn: () => Promise<void>): void }) {
   const home = await mkdtemp(path.join(os.tmpdir(), "execution-"));
@@ -28,6 +28,15 @@ test("load rejects malformed effect markers before recovery", async t => {
     await writeFile(file, JSON.stringify({ version: 1, executions: [{ ...record, ...invalid }], events: [] }));
     await assert.rejects(new ExecutionStore(file).load(), /Invalid/);
   }
+});
+
+test('cross-turn duplicate guard scopes references and leaves independent work alone',()=>{
+  const row={parent:'chat',id:'ab123456-abcd-4567-8123-abc123456789',status:'paused',plannedRoute:{},input:'Verify api-east delivery'} as Execution;
+  assert.equal(existingAssignment([row],'chat','Inspect api-east','Execution ab123456'),row);
+  assert.equal(existingAssignment([row],'chat','Inspect api-west','Execution ab123456'),undefined);
+  assert.equal(existingAssignment([row],'chat','Inspect api-east','Separate task'),undefined);
+  assert.equal(existingAssignment([row],'other',row.input,row.id),undefined);
+  assert.equal(existingAssignment([{...row,status:'completed'}],'chat',row.input,row.id),undefined);
 });
 
 test("submission is durable and deduplicates only identical requests", async t => {
