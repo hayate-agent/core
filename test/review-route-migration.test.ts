@@ -9,6 +9,29 @@ import {executionControlRequest} from '../src/execution-control.js';
 import {createDoneContract} from '../src/done-contract.js';
 import {sequentialStrategy} from '../src/dispatcher-sequential.js';
 
+test('corrected waiting report stays answerable in its own workspace, not a model migration',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'held-access-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const store=new ExecutionStore(path.join(dir,'ledger.json'));await store.load();
+ const parent='plugin:workspaces:room',original='Publish project',taskId='turn:'+'a'.repeat(64),taskRef=await store.enrollTask(parent,taskId,original,taskId,'operator',1,true);
+ const route={version:1 as const,main:'p/main',planner:'p/plan',validator:'p/judge',workers:['p/plan','p/simple'],roleModels:{simple:'p/simple'}};
+ const {id}=await store.submit(parent,'one',original,'sequential',1,{taskId,taskRef,original,depth:0},undefined,undefined,undefined,route);
+ const {token}=await store.claim(id),model={model:'p/simple'},key=`step:${id}:2:simple`,contract=createDoneContract(original,`dispatch:${id}:step:2`),report='a'.repeat(64);
+ await store.intent(id,token!,key,'unsafe',model);
+ const reply='Push failed: permission denied. PRIVATE REPORT';
+ const cp={v:1,planner:{requested:{model:route.planner}},stepIds:[2],nextStepId:5,planHistory:{head:'b'.repeat(64),completed:4,segments:2,maxStepId:4},
+ plan:[{role:'simple',task:'verify',reason:'verify',evidence:'status'}],outcomes:[],contracts:{2:contract},correction:{index:0,rounds:2,note:'check',decisionRevision:0},
+ assessment:{index:0,reply,decisionRevision:0,session:`dispatch:${id}:${token}`,route:model,observed:model,tools:1,evidence:[{name:'bash',result:'401 PRIVATE',error:false}],attempts:1,outcomeDigest:report,receipt:{criteria:contract.version,report,attempts:1,invalid:0,result:'waiting'}}};
+ await store.settleIntent(id,token!,key,reply,JSON.stringify(cp));
+ await store.fail(id,token!,'assessment-waiting',{strategy:{version:1,replaySafe:false},assessmentHold:{step:0,state:'waiting',cause:'prerequisite'}});
+ assert.match(store.events().at(-1)!.text,/Schritt 5:.*Schreibzugriff/);
+ const d=new Dispatcher(store,sequentialStrategy({store} as never),1,async()=>{},()=>{});await d.start({schedule:false});d.kick=async()=>{};
+ const [q]=d.pendingQuestions(parent);assert.match(q!.text,/Schreibzugriff/);assert.doesNotMatch(JSON.stringify(q),/PRIVATE/);
+ assert.equal(q!.revision,'Schritt 5');assert.deepEqual(d.pendingQuestions('plugin:workspaces:other'),[]);
+ assert.equal(d.decisionRef({...store.list()[0]!,checkpoint:JSON.stringify({...cp,assessment:{...cp.assessment,effectsUnknown:true}})}),undefined);
+ await d.answerDecision(parent,id,q!.ref,'Use the configured access path');assert.equal(store.list()[0]!.status,'ready');
+ assert.equal(store.list()[0]!.decisions?.length,1);assert.deepEqual(d.pendingQuestions(parent),[]);await d.stop();
+});
+
 test('owner updates a settled route only once, without replay or clearing the real hold',async t=>{
  const dir=await mkdtemp(path.join(tmpdir(),'review-binding-')); t.after(()=>rm(dir,{recursive:true,force:true}));
  const file=path.join(dir,'ledger.json'),store=new ExecutionStore(file);await store.load();

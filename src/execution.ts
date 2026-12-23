@@ -130,7 +130,7 @@ export class ExecutionDeadlineExpired extends Error {
   constructor() { super("deadline-expired: saved execution deadline has elapsed"); }
 }
 import { ciWait } from './ci-wait.js';
-import {holdMessages,holdCause,retainedCutoff,type HoldCause} from './worker-continuity.js';
+import {heldStepNotice,holdMessages,holdCause,retainedCutoff,type HoldCause} from './worker-continuity.js';
 export class ExecutionAssessmentHold extends Error {
   constructor(readonly state: "blocked" | "waiting", readonly step: number, reason: string, readonly hold?:HoldCause) { super(reason); }
 }
@@ -2585,6 +2585,7 @@ export class ExecutionStore {
         if (!task.question) return; // Main owns the response, not a generic request for operator input.
       }
       const ci = ciWait(task,this.now());
+      const notice = heldStepNotice(task);
       const planning = recovery?.planningRetry && preWorkerHold(task);
       this.event(draft, task, "status", recovery?.planRetryRevision ?
         'Planabgleich für Revision '+recovery.planRetryRevision+' ausstehend. '+(scheduled?'Automatischer neuer Versuch im selben Auftrag.':'Kein weiterer automatischer Versuch. Bestehende Nachweise erhalten.') : planning ? 'Planer technisch fehlgeschlagen; kein Modellwechsel. Kein Worker gestartet. ' +
@@ -2592,8 +2593,9 @@ export class ExecutionStore {
         ? "Interne Ausführungsunterbrechung; automatischer Wiederanlauf nach Backoff, keine Nutzeraktion erforderlich."
         : this.technicalBlocker(task) ? 'Technische Prüfung erschöpft; Runtime-Operator muss den erhaltenen Bericht prüfen.'
         : preWorkerHold(task) && task.diagnosticCode==='assessment-blocked' ? 'Planung oder Routing unterbrochen. Kein Worker gestartet; keine Schrittprüfung erfolgt.'
-        : task.assessmentHold?.cause ? `Schritt ${task.assessmentHold.step+1}: ${holdMessages[task.assessmentHold.cause]} Bisherige Ergebnisse bleiben erhalten.`
-        : task.assessmentHold ? `Schritt ${task.assessmentHold.step + 1}: ${task.assessmentHold.state === "waiting" ? "Entscheidung oder Voraussetzung ausstehend" : "Prüfung hat den Schritt nicht freigegeben"}. Keine unabhängige Fortsetzung freigegeben. Bisherige Ergebnisse bleiben erhalten; neue Informationen oder explizite Fortsetzung erforderlich.`
+        : notice?.access ? `Schritt ${notice.number}: Der Worker meldet fehlenden Schreibzugriff. Welchen freigegebenen Zugangsweg soll er prüfen? Keine Zugangsdaten im Chat angeben.`
+        : task.assessmentHold?.cause ? `Schritt ${notice?.number}: ${holdMessages[task.assessmentHold.cause]} Bisherige Ergebnisse bleiben erhalten.`
+        : task.assessmentHold ? `Schritt ${notice?.number}: ${task.assessmentHold.state === "waiting" ? "Entscheidung oder Voraussetzung ausstehend" : "Prüfung hat den Schritt nicht freigegeben"}. Keine unabhängige Fortsetzung freigegeben. Bisherige Ergebnisse bleiben erhalten; neue Informationen oder explizite Fortsetzung erforderlich.`
         : code === "assessment-stalled" ? message(resolveLanguage({}, { kind: "conversation", language: task.dependency?.anchor?.language }), "dispatcher.assessmentStalled")
         : code === "deadline-expired" ? `${task.status}: deadline-expired`
         : task.diagnosticCode === "retry-exhausted" ? `${task.status}: retry-exhausted; automatische Wiederanläufe beendet nach ${this.workerRecoveryLimit()} Versuchen. Manuelle Intervention erforderlich: Aufgabe explizit fortsetzen oder abbrechen.`

@@ -440,9 +440,13 @@ export function settledReviewStep(task:Readonly<Execution>,allowWaiting=false) {
   if(task.status!=='paused'||task.diagnosticCode!=='assessment-'+expected||task.assessmentHold?.state!==expected||task.strategy!=='sequential'||task.strategyVersion!==1||
     task.graph||task.fixedRead||task.pinned||task.intent||task.token||task.question||task.parentStopped||task.ownershipHold||task.recoveryEnrollment!=='current'||task.recoveryReason||task.recoveryGrant||task.workerRetry||task.assessmentRetryAt)return;
   const state=readState(task);
-  if(!state||state==='invalid'||state.swarm||state.deferred?.length||state.escalation||state.correction||state.planner?.source)return;
+  if(!state||state==='invalid'||state.swarm||state.deferred?.length||state.escalation||(!allowWaiting && (state.correction||state.planner?.source)))return;
+  if (state.correction && (state.correction.index!==state.outcomes.length || state.correction.reportOnly ||
+      state.correction.decisionRevision!==executionDecisionRevision(task.decisions))) return;
   const a=state.assessment;
   if(!a?.receipt||a.receipt.result!==expected||a.receipt.owner||a.receipt.alternate||a.effectsUnknown||a.reopenedReviewOnly||a.nextAt||!a.session||a.session!==task.recoverySession||!a.session.startsWith('dispatch:'+task.id+':')||!a.outcomeDigest||!a.route?.model||a.route.model!==a.observed?.model)return;
+  if (allowWaiting && (a.mainClarification || task.decisions?.some(d=>d.state==='pending') ||
+      (a.decisionRevision ?? 0)!==executionDecisionRevision(task.decisions))) return;
   const i=a.index,id=state.stepIds?.[i]??i,step=state.plan[i],contract=state.contracts?.[String(id)];
   if(!step||!contract||contract.scope!==`dispatch:${task.id}:step:${id}`||contract.version!==a.receipt.criteria||task.settledEffect?.key!==`step:${task.id}:${id}:${step.role}`||task.settledEffect.result!==a.reply||task.plannedRoute?.roleModels?.[step.role]!==a.route.model)return;
   return {index:i,model:a.route.model,role:step.role,conflict:rolloutConflict(task.input,step.task,(task.decisions??[]).map(d=>d.text))};

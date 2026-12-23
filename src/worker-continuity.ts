@@ -146,6 +146,25 @@ export function retainedCutoff(
   }
 }
 
+/** Fixed, content-free status for the owner. Never copy untrusted reports,
+ * command output, repository names or credentials into a notification. */
+export function heldStepNotice(task: Pick<import('./execution.js').Execution,'checkpoint'|'assessmentHold'>) {
+  const hold=task.assessmentHold;
+  if (!hold) return;
+  let number=hold.step+1, access=false;
+  try {
+    const state=JSON.parse(task.checkpoint ?? ''), a=state.assessment;
+    if(state.v===1 && Array.isArray(state.outcomes) && state.outcomes.length===hold.step && a?.index===hold.step) {
+      const earlier=state.planHistory?.completed;
+      if(Number.isSafeInteger(earlier) && earlier>0 && Number.isSafeInteger(number+earlier)) number+=earlier;
+      access=hold.cause==='prerequisite' && typeof a.reply==='string' &&
+        /(?:write access|push|schreibzugriff|schreibrecht)/i.test(a.reply) &&
+        /(?:berechtigung|zugriff|permission|access denied|unauthorized|forbidden|credentials?)/i.test(a.reply) &&
+        Array.isArray(a.evidence) && a.evidence.some((e:{result?:string})=>typeof e?.result==='string' && /\b(?:401|403|denied|forbidden|unauthorized)\b/i.test(e.result));
+    }
+  } catch { /* do not infer a cause */ }
+  return {number,access};
+}
 export const holdMessages = {
   ownership:
     "Zuständigkeit für den Rollout klären: Der Auftrag verlangt die Bereitstellung, der Plan oder eine spätere Steuerung setzt eine externe Bereitstellung voraus. Wer rollt aus? Bis zur Klärung kein Deployment.",
