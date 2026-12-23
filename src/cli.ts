@@ -421,11 +421,31 @@ async function main(argv: string[]): Promise<void> {
     const overlay = settings.snapshot().review;
     return { model: overlay?.model ?? config.reviewOverrides?.model, thinking: overlay?.thinking ?? config.reviewOverrides?.thinking };
   };
+  const reviewSource = (key?: string) => {
+    if (!key) return undefined;
+    const task = executions.findExecution(row => row.token!==undefined && key===`dispatch:${row.id}:${row.token}`);
+    return task?.intent?.route?.model ?? harness.sessions.get(key)?.session?.status().model;
+  };
+  const independentReview = async (key: string | undefined, selected: string | undefined) => {
+    if (!key) return;
+    const task = executions.findExecution(row => row.token!==undefined && key===`dispatch:${row.id}:${row.token}`);
+    const roles=settings.effective().modelRoles;
+    const source=reviewSource(key);
+    if (!roles?.enabled || !roles.roles?.alternateReviewer || !source || source!==selected) return;
+    const pair=roles.roles.alternateReviewer;
+    if (!pair.model || !pair.thinking || pair.model===source || task?.plannedRoute &&
+      (!dispatchRuntime?.planAllowed?.(task,source) || task.plannedRoute.matrix?.alternateReviewer.model!==pair.model || task.plannedRoute.matrix.alternateReviewer.thinking!==pair.thinking)) throw Error('Independent review route changed');
+    const check=await runtime.modelPreflight(pair.model,pair.thinking);
+    if(!check.available||!check.thinkingSupported)throw Error('Independent reviewer unavailable');
+    return {model:pair.model,thinking:pair.thinking};
+  };
   const codeReviewRequest = async (request: import("./builtin-plugins/review-executor.js").ReviewExecutionRequest) => {
     if (request.httpAssessment) return { ...request, ...request.httpAssessment.requested, thinking: request.httpAssessment.requested.thinking ?? request.thinking };
     const pair = await resolveModelRole(runtime, settings.effective().modelRoles, "reviewer", { model: request.model, thinking: request.thinking });
     const explicit = legacyReview();
-    return { ...request, model: explicit.model ?? pair.model, thinking: explicit.thinking ?? pair.thinking ?? request.thinking };
+    const selected = { model: explicit.model ?? pair.model, thinking: explicit.thinking ?? pair.thinking ?? request.thinking };
+    const other=await independentReview(request.sessionKey, selected.model ?? effectiveModels().model);
+    return { ...request, ...selected, ...other };
   };
   const validatorSettings = () => ({ config: settings.effective().modelRoles,
     defaults: { model: effectiveModels().model, thinking: "low" },
@@ -656,13 +676,18 @@ async function main(argv: string[]): Promise<void> {
   const reviewEngine = reviewModule ? await createPolicyEngine(reviewModule, { home: config.home, cwd: config.cwd, cwdFor, config: reviewSettings,
     reviewExecution: {
       dispatcherEnabled: () => dispatchPolicy.enabled,
-      httpSelection: async (model, thinking) => {
+      httpSelection: async (model, thinking, sessionKey?:string) => {
         if (!settings.effective().modelRoles?.enabled) return undefined;
         const pair = await resolveModelRole(runtime, settings.effective().modelRoles, "reviewer", { model, thinking });
         const explicit = legacyReview();
         const defaults = effectiveModels();
-        return { requested: { model: explicit.model ?? pair.model, thinking: explicit.thinking ?? pair.thinking ?? thinking },
-          defaults: { model: defaults.model, thinking: defaults.thinking } };
+        const selected = { model: explicit.model ?? pair.model, thinking: explicit.thinking ?? pair.thinking ?? thinking };
+        const requested = await independentReview(sessionKey, selected.model ?? defaults.model) ?? selected;
+        // A 429 fallback must not silently return an independent review to its author.
+        const source = reviewSource(sessionKey);
+        const independent = settings.effective().modelRoles?.roles?.alternateReviewer;
+        return { requested, defaults: independent && source && defaults.model === source
+          ? requested : { model: defaults.model, thinking: defaults.thinking } };
       },
       dispatcherWorker: async request => reviewWorkers.review(await codeReviewRequest(request)),
       handoverWorktree: async request => handoverWorktreeReview(runtime, await codeReviewRequest(request)),
@@ -1104,7 +1129,7 @@ async function main(argv: string[]): Promise<void> {
       const roles = settings.effective().modelRoles?.roles;
       return {strategy: !dispatchPolicy.enabled ? 'off' : routing?.mode === 'active' && profile?.planning ? 'adaptive' : dispatchPolicy.strategy,
         classifier:profile?.typeSafe?.model, classifiers:profile?.classifiers, followMain:profile?.followMain === true, ...profile?.planning,
-        models: Object.fromEntries((['simple','medium','high','dispatcher','validator'] as const).map(k=>[k,roles?.[k]?.model]))};
+        models: Object.fromEntries((['simple','medium','high','dispatcher','validator','reviewer','alternateReviewer','escalation','highest'] as const).map(k=>[k,roles?.[k]?.model]))};
     },
   }, orders: { ...orderViews(executions, id => harness.orderRuntime(id), id => harness.orderUnresolvedActions(id), config.taskLifecycle?.explicitChatJobs,
     (key, id, generation) => harness.backgroundJobQuestions(key, id, generation).map(e => ({ id: e.question!.id, text: e.question!.text }))),

@@ -38,14 +38,14 @@
     "protected-content-plugin.ts": "1340a07212f5b30001478d1b761ef4e8c3c8e367fbfc36c02ccb80894b4fe9d0",
     "reloadable-tools-plugin.ts": "ae2680f7dd5f2bc1e95896599c349ec4fe61b5dc4f871f1896e6606f11b8e961",
     "review-engine.ts": "6f6ca5766b1c1c0a2e61f94483fd55db5e4be6241efe68ea9bd60f11f5c68f90",
-    "review-executor.ts": "17ed437772939a2d9df266180017e29eb1df243f91fbf763440eec418c5d12f4",
+    "review-executor.ts": "bf1b58184b8bf9c6ed797023d50abbe38e5a469dd3d23b62a820eb4641257230",
     "review-guard.ts": "f2d135b0fea32b1a092d3d377555eec0aa3165fe8304fa08c50c5aef5cca1e4d",
     "review-lifecycle.ts": "bbef028ee44efb5b1c3efc5bcaa30210a3866f399b410586539400f95532f119",
     "review-plugin.ts": "4dbee706c6092d250abfd37354c10e014e564b273abbc979b14440fbae14d232",
     "review-policy.ts": "f98ece923d85bd55758bc201a00b1151d99962b800541900c16594365e65d2b7",
     "review-scope.ts": "b3339cbf59042ebbcfc6d131469086eefd008279718712cd67362d1993493ce5",
     "review-summary.ts": "097d9138cfb09ff69c49e282854a8c4e13462f40e8502e5d1bb68083db8649dd",
-    "review.ts": "43f8f31a3cabeee3ea85a6599093e924124f8e5eadea8ab4c95a84a2c7ec4124",
+    "review.ts": "f635bb840eeb1c2369d46590166d5006dfb771872ae44fad2811bba64a7f62e5",
     "session-observer-plugin.ts": "53de3d2a70d69f6a37ed8abfedd44ec234486a31ddfd36ee63757bb69d2d8a38",
     "session-query-plugin.ts": "715b03af8740524cb75279fc9e38f67c87bf2ac183c8caa413446b20f6dec659",
     "session-query-worker.py": "8ef96900c6d7f31d468b2cdd96e936d07e8a6f99fd6044b688ad6f89ea625115",
@@ -58,6 +58,6 @@
     "wasm-tools-plugin.ts": "438c6ac8899e283e4268f51ef451275bf16a37b584db84ee8302a26200cc70de"
   },
   "repository": "https://git.vanillacore.net/harness/plugins",
-  "revision": "ef0c53317b2cdc11f5a75ef7eacfdc12c3c67621",
+  "revision": "d8c0d6328e29feb373f96085d0aba17f35c45942",
   "schema": 1
 }

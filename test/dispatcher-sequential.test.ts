@@ -339,6 +339,24 @@ for(const offline of [true,false]) test('small worker cutoff: isolated report an
   assert.ok(f.events.some(e=>e.text.includes('Wer rollt aus?')));
 });
 
+for (const tier of ['high','escalation','highest'] as const) test('local matrix: Nano planning, independent review, effect-free promotion to '+tier,async t=>{
+  const original='Repair bounded fixture';
+  const nano={model:'p/nano',thinking:'low'},coding={model:'p/coder',thinking:'low'};
+  const matrix={alternateReviewer:{model:'p/coder',thinking:'high'},escalation:{model:'p/sol',thinking:'high'},highest:{model:'p/astra',thinking:'medium'}} as const;
+  const selected={enabled:true,roles:{...roles.roles,dispatcher:nano,reviewer:nano,validator:nano,medium:coding,high:nano,...matrix}};
+  const target=tier==='high'?nano:matrix[tier];
+  const f=await setup(t,{plan:steps([original,'high']),worker:(_p,model)=>model===target.model?'verified\nSTEP-STATUS: complete':'too hard\nSTEP-STATUS: inadequate'},{backgroundJobs:true,roles:selected});
+  const taskId='turn:'+'e'.repeat(64),taskRef=await f.store.enrollTask('parent',taskId,original,taskId,'operator',1,true);
+  const workers=['p/cheap','p/coder','p/nano','p/sol','p/astra'];f.bridge.planAllowed=(_,model)=>!model||workers.includes(model);
+  f.bridge.classifyPlanning=async()=> 'medium';
+  const route={version:1 as const,main:'p/main',planner:'p/nano',validator:'p/nano',workers,matrix,roleModels:{simple:'p/cheap',medium:'p/coder',high:'p/nano'},planning:{simple:'none',medium:'dispatcher'} as const};
+  const task=await f.store.submit('parent','first',original,'sequential',1,{taskId,taskRef,original,depth:0},undefined,undefined,undefined,route);
+  await f.dispatcher.start();await f.dispatcher.waitForExecution(task.id);await f.dispatcher.flushEvents();
+  assert.equal(f.store.list()[0]?.status,'completed',JSON.stringify(f.errors));
+  assert.deepEqual(f.calls.plan.map(p=>p.model),['p/nano']);
+  assert.deepEqual(f.calls.worker.map(w=>[w.model,w.thinking]),[nano,matrix.escalation,matrix.highest].slice(0,['high','escalation','highest'].indexOf(tier)+1).map(w=>[w.model,w.thinking]));
+  assert.deepEqual(f.calls.reviewModels,[tier==='high'?'p/coder':'p/nano']);
+});
 for (const choice of ['simple','medium','high','unknown'] as const) test(`pre-planning ${choice}: actual planner, worker and independent judge`, async t => {
   const original = 'Check service state';
   const role = choice === 'unknown' ? 'high' : choice;

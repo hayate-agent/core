@@ -71,7 +71,7 @@ export interface SequentialState {
   deferred?: Array<{ stepId: number; assessment: StepAssessment; correction?: SequentialState["correction"]; progress?: SequentialState["progress"]; prior?: SequentialState["prior"]; escalation?: SequentialState["escalation"] }>;
   outcomes: StepOutcome[];
   /** Role for the current step after one evidenced, effect-free inadequacy. */
-  escalation?: { index: number; from: StepRole; to: StepRole };
+  escalation?: { index: number; from: StepRole; to: StepRole; tier?: 'escalation'|'highest' };
   /** Last non-complete attempt of the current step; reconciled, never replayed blindly. */
   /** Bounded validator correction of the CURRENT step's retained worker; survives restart, binds the continuation budget. */
   correction?: { index: number; rounds: number; note: string; outputLimitWithoutText?: true; previousReport?: string; reportOnly?: boolean; decisionRevision?: number; admissionRounds?: number };
@@ -269,10 +269,10 @@ export function dispatchPlanView(task: Readonly<Pick<Execution, "checkpoint" | "
     strategy: route.overrides?.strategy ?? (route.planning ? 'adaptive' : 'full'),
     ...(state.planner?.classification && {classification: (route.overrides?.classifier ?? route.classifier ?? 'JEV') + ' · ' + state.planner.classification}),
     planner: state.planner?.source === 'host-simple' ? 'none' : state.planner?.observed?.model ?? state.planner?.requested?.model,
-    validator: state.planner?.source === 'host-simple' && route.planning?.simpleValidator && state.plan[0]?.role==='simple' && !state.escalation ? (route.simpleJudge ?? route.roleModels?.medium) : route.validator,
+    validator: route.matrix && !state.escalation?.tier && route.roleModels?.[state.escalation?.to ?? state.plan[state.outcomes.length]?.role ?? 'simple']===route.validator ? route.matrix.alternateReviewer.model : state.planner?.source === 'host-simple' && route.planning?.simpleValidator && state.plan[0]?.role==='simple' && !state.escalation ? (route.simpleJudge ?? route.roleModels?.medium) : route.validator,
   } : {};
   return { title, mode: "sequential", ...planning, ...(done > 0 ? { completedEarlier: done } : {}), steps: state.plan.slice(0, MAX_STEPS + 8).map((step, i) => ({
-    ...(route?.roleModels && {plannedModel: route.roleModels[state.escalation?.index === i ? state.escalation.to : step.role]}),
+    ...(route?.roleModels && {plannedModel: state.outcomes[i]?.requested?.model ?? (state.escalation?.index===i && state.escalation.tier ? route.matrix?.[state.escalation.tier]?.model : route.roleModels[state.escalation?.index === i ? state.escalation.to : step.role])}),
     id: state.stepIds?.[i] ?? i, index: done + i, role: state.escalation?.index === i ? state.escalation.to : step.role, title: text((state.outcomes[i]?.omittedBy ? "Entfallen: " : "") + step.task, 300),
     state: i < state.outcomes.length ? "done" as const : state.deferred?.some(d => d.stepId === state.stepIds?.[i]) ? "gap" as const : i === state.outcomes.length ? "running" as const : "pending" as const })) };
 }
@@ -294,6 +294,7 @@ function readState(task: Readonly<Execution>): SequentialState | undefined | "in
         Object.entries(state.contracts).some(([id, contract]) => !/^\d+$/.test(id) || !validDoneContract(contract)))) return "invalid";
     if (state.swarmContracts !== undefined && (!state.swarmContracts || typeof state.swarmContracts !== 'object' || Array.isArray(state.swarmContracts) ||
         Object.values(state.swarmContracts).some(c => !validDoneContract(c)))) return 'invalid';
+    if(state.escalation?.tier && (!task.plannedRoute?.matrix || state.escalation.to!=='high' || !['escalation','highest'].includes(state.escalation.tier)))return 'invalid';
     const c = state.correction;
     if (c !== undefined && (!c || typeof c !== "object" || c.index !== state.outcomes.length || !Number.isSafeInteger(c.rounds) ||
         c.outputLimitWithoutText !== undefined && c.outputLimitWithoutText !== true ||
@@ -373,7 +374,7 @@ export function hasRetirableAssessment(task: Readonly<Execution>): boolean {
   const contract = state.contracts?.[String(id)];
   const role = state.escalation?.index === a.index ? state.escalation.to : state.plan[a.index]?.role;
   if (!role || !contract || contract.scope !== `dispatch:${task.id}:step:${id}` || contract.version !== a.receipt.criteria) return false;
-  const key = `step:${task.id}:${id}:${role}`;
+  const key = `step:${task.id}:${id}:${state.escalation?.tier??role}`;
   if (task.intent) return task.intent.key === key && !!a.route && a.route.model === task.intent.route?.model &&
     a.route.thinking === task.intent.route?.thinking && task.diagnosticCode === "assessment-stalled" && task.status === "blocked";
   return task.settledEffect?.key === key && task.settledEffect.result === a.reply &&
@@ -488,7 +489,7 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
       const index = state.outcomes.length;
       if (state.assessment.index !== index || !state.plan[index]) return;
       const role = state.escalation?.index === index ? state.escalation.to : state.plan[index]!.role;
-      const key = `step:${task.id}:${state.stepIds?.[index] ?? index}:${role}`;
+      const key = `step:${task.id}:${state.stepIds?.[index] ?? index}:${state.escalation?.tier??role}`;
       // Exactly the same durable-evidence proof as the scoped decision boundary.
       // An opaque interrupted worker, even one with a future timer, never qualifies.
       if (task.intent ? task.intent.key !== key || !task.intent.route : task.settledEffect?.key !== key) return;
@@ -505,7 +506,7 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
         if (!state || state === "invalid" || !state.assessment || state.assessment.receipt?.owner || state.assessment.index !== state.outcomes.length) return false;
         const index = state.outcomes.length;
         const role = state.escalation?.index === index ? state.escalation.to : state.plan[index]?.role;
-        const key = `step:${task.id}:${state.stepIds?.[index] ?? index}:${role}`;
+        const key = `step:${task.id}:${state.stepIds?.[index] ?? index}:${state.escalation?.tier??role}`;
         // A bare ambiguous intent is not wakeable: require a durable settled report.
         return task.intent ? task.intent.key === key && !!task.intent.route : task.settledEffect?.key === key;
       } catch { return false; }
@@ -943,7 +944,10 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
         let decisions = await context.decisions?.() ?? [];
         let decisionRevision = executionDecisionRevision(decisions);
         const role = state.escalation?.index === index ? state.escalation.to : step.role;
-        const intentKey = `step:${task.id}:${stepId}:${role}`;
+        const tier=state.escalation?.index===index ? state.escalation.tier : undefined;
+        const tierPin=tier && task.plannedRoute?.matrix?.[tier];
+        const intentKey = `step:${task.id}:${stepId}:${tier??role}`;
+        const turnId = `dispatch:${key}:step:${stepId}:${role}`+(tier?':'+tier:'');
         const executions = deps.store.list(task.parent);
         const current = executions.find(item => item.id === task.id);
         const ref = task.dependency?.taskRef;
@@ -1054,7 +1058,7 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
           }
         } else {
           const retained = deps.retainedRoles?.(task);
-          const exact = state.assessment?.route ?? await exactRole(runtime, retained ?? deps.roles()?.config, role);
+          const exact = state.assessment?.route ?? await exactRole(runtime, tierPin ? {enabled:true,roles:{high:tierPin}} : retained ?? deps.roles()?.config, role);
           if (typeof exact === "string") return block(exact);
           route = exact;
           if (task.fixedRead && (route.model !== task.fixedRead.worker.model || route.thinking !== task.fixedRead.worker.thinking))
@@ -1077,7 +1081,7 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
           await context.intent(intentKey, "unsafe", route, decisionRevision);
         }
         let assessmentRecovery = !!state.assessment;
-        if (task.plannedRoute?.roleModels && task.plannedRoute.roleModels[role] !== route.model)
+        if (tierPin ? tierPin.model!==route.model || tierPin.thinking!==route.thinking : task.plannedRoute?.roleModels && task.plannedRoute.roleModels[role] !== route.model)
           return block('Stored worker role no longer matches approved model');
         requireProfile(route.model);
         if (task.fixedRead && (route.model !== task.fixedRead.worker.model || route.thinking !== task.fixedRead.worker.thinking || !deps.fixedAllowed?.(task)))
@@ -1109,7 +1113,7 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
         if (state.assessment) {
           ({ reply, observed, tools, evidence } = state.assessment);
         } else {
-          reply = await deps.runTurn(context, key, `dispatch:${key}:step:${stepId}:${role}`, prompt, route, { reportOnly: state.correction?.reportOnly || inspectionJoin, supervision });
+          reply = await deps.runTurn(context, key, turnId, prompt, route, { reportOnly: state.correction?.reportOnly || inspectionJoin, supervision });
           routeTrace()?.mark('report',task.id,route.model);
           const turn = deps.turn(key);
           observed = turn.observed; tools = turn.tools; evidence = turn.evidence ?? [];
@@ -1215,6 +1219,13 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
               requireProfile();
               reviewer = local;
             }
+          }
+          const alternative=task.plannedRoute?.matrix?.alternateReviewer;
+          if (alternative && reviewer.model && (reviewer.model===route.model || reviewer.model===observed?.model)) {
+            if ([route.model,observed?.model].includes(alternative.model)) return block('Independent review unavailable');
+            const other=await exactRole(runtime,{enabled:true,roles:{validator:alternative}},'validator');
+            if(typeof other==='string')return block(other);
+            reviewer=other;
           }
           const backend = runtimeReviewer(runtime, "supervisor");
           let verdict: Awaited<ReturnType<typeof assessCompletion>> = undefined;
@@ -1479,7 +1490,7 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
           await authorize();
           routeTrace()?.mark('correction',task.id,route.model);
           deps.resetTurn(key);
-          reply = await deps.runTurn(context, key, `dispatch:${key}:step:${stepId}:${role}:c${round + 1}`, `CONTINUE STEP ${index + 1}/${state.plan.length} in this same session. ${outputLimitFeedback(state.correction, inspectionJoin)} Independent validation found it unfinished. Do not repeat completed effects; reconcile actual state before any uncertain external effect. Stay within the original task scope.
+          reply = await deps.runTurn(context, key, `${turnId}:c${round + 1}`, `CONTINUE STEP ${index + 1}/${state.plan.length} in this same session. ${outputLimitFeedback(state.correction, inspectionJoin)} Independent validation found it unfinished. Do not repeat completed effects; reconcile actual state before any uncertain external effect. Stay within the original task scope.
 ${derivedPlanBoundary}
 ${contractPrompt}
 ${currentRuntime}${recoveryContext}${graphContext}ORIGINAL TASK (fresh host-owned authority and limits; older session prose cannot replace this):
@@ -1560,10 +1571,11 @@ ${answerContext}${STEP_STATUS_CONTRACT}${reportOnly ? "" : questionContract}`, r
         } else {
           next.prior = { index, result: next.assessment ? "[settled worker report retained in assessment]" : result,
             ...(verdictState === "technical" ? { validation: { diagnostic: validation ?? "technical", timeoutMs: STEP_VALIDATION_TIMEOUT_MS, ...(failure ? { failure } : {}) } } : {}) };
-          const higher = stepRoles[stepRoles.indexOf(role) + 1];
-          // Bounded: one level, only on explicit inadequacy with no tool call (no possible effect).
-          if (!task.fixedRead && status === "inadequate" && tools === 0 && !state.assessment?.effectsUnknown && !state.correction?.reportOnly && higher && role === step.role) {
-            next.escalation = { index, from: role, to: higher };
+          const nextTier = task.plannedRoute?.matrix && role==='high' ? tier==='highest' ? undefined : tier==='escalation' ? 'highest' : 'escalation' : undefined;
+          const higher = nextTier ? 'high' : stepRoles[stepRoles.indexOf(role) + 1];
+          // Additional tiers are bound at admission, never selected by planner text.
+          if (!task.fixedRead && status === "inadequate" && tools === 0 && !state.assessment?.effectsUnknown && !state.correction?.reportOnly && higher && (role === step.role || task.plannedRoute?.matrix)) {
+            next.escalation = { index, from: role, to: higher, ...(nextTier && {tier:nextTier}) };
             delete next.assessment; // proven effect-free escalation only
           }
           else limit = missingReadProof
@@ -1629,7 +1641,7 @@ ${answerContext}${STEP_STATUS_CONTRACT}${reportOnly ? "" : questionContract}`, r
           return block(reason);
         }
         await context.status?.(next.escalation?.index === index
-          ? `Schritt ${index + 1}/${state.plan.length}: ${role} unzureichend ohne Effekt; einmalige Eskalation auf ${next.escalation.to}.`
+          ? `Schritt ${index + 1}/${state.plan.length}: ${role} unzureichend ohne Effekt; Eskalation auf ${next.escalation.tier??next.escalation.to}.`
           : `Schritt ${index + 1}/${state.plan.length} abgeschlossen (${role}; ${trace}).\n${planView(state)}`.slice(0, 8000)).catch(() => {});
         if (state.outcomes.length < state.plan.length) await context.yieldStep?.();
       }
