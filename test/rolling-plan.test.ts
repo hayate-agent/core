@@ -39,6 +39,16 @@ test("six-slot legacy plan archives exactly five completed receipts without rese
   assert.deepEqual(next.correction, { ...f.state.correction!, index: 0 });
   assert.deepEqual(next.progress, { ...f.state.progress!, index: 0 });
   const after = f.store.list()[0]!; assert.deepEqual(after.intent, before.intent); assert.equal(after.token, before.token); assert.equal(after.input, before.input);
+  const reopened = new ExecutionStore(f.file); await reopened.load();
+  for(const store of [f.store,reopened]) {
+    const view=store.dispatchViews('parent',[f.task.id],()=> 'claimed')[f.task.id]!;
+    assert.deepEqual(view.acceptedSteps,[0,1,3,4,5]);
+    assert.equal(view.history?.partial,false);
+    assert.equal(view.history?.head,next.planHistory!.head);
+    assert.equal(view.history?.steps[2]?.title,'original step 2');
+    assert.ok(!JSON.stringify(view).includes('already completed effect'));
+    assert.equal(store.dispatchViews('other',[f.task.id])[f.task.id],undefined);
+  }
   const archived = await f.store.readPlanHistory("parent", f.task.id, next.planHistory!.head);
   assert.equal(archived.reference.completed, 5); assert.equal(archived.reference.segments, 1);
   assert.deepEqual(archived.steps.map(s => s.stepId), [0, 1, 3, 4, 5]);

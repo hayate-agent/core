@@ -639,6 +639,15 @@ export class ExecutionStore {
     } catch (error) {
       if (this.journal || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
+    // Only the committed head is visible. Orphan writes never contribute to
+    // acceptance; an unreadable history is unknown, not zero prior work.
+    for (const task of this.data.executions) {
+      if (task.strategy !== 'sequential' || !task.checkpoint || ['completed','cancelled'].includes(task.status)) continue;
+      try {
+        const history = JSON.parse(task.checkpoint).planHistory;
+        if (history) await this.indexHistory(task, history);
+      } catch { /* missing history remains explicitly incomplete */ }
+    }
     this.loaded = true;
     // Outside the missing-ledger handling: the ledger is fully loaded and verified. Only the
     // exclusive home owner removes pages the committed root does not reference (superseded
@@ -1713,7 +1722,16 @@ export class ExecutionStore {
     for (const task of this.data.executions) {
       if (task.parent !== parent || !wanted.has(task.id)) continue;
       const status = dispatchView(task,this.data.executions,row=>this.executionTaskAllowed(row),this.now(),admission(task));
-      if (status) result[task.id] = status;
+      if (status) {
+        const history = this.historySummary(task);
+        if(history && status.phase!=='stopped' && status.phase!=='expired') {
+          status.history=history;
+          const ids=history.steps.filter(step=>!step.omitted).map(step=>step.id);
+          status.acceptedSteps=[...new Set([...ids,...status.acceptedSteps ?? []])];
+          if(history.partial && !status.acceptedSteps.length) delete status.acceptedSteps;
+        }
+        result[task.id] = status;
+      }
     }
     return result;
   }
@@ -2260,6 +2278,43 @@ export class ExecutionStore {
     const scope = createHash("sha256").update(JSON.stringify([task.parent, task.id])).digest("hex");
     return path.join(path.dirname(this.file), "execution-plan-audit", scope, head + ".json");
   }
+  private readonly historyIndex = new Map<string, Array<{id:number;title:string;omitted:boolean}>>();
+  private rememberHistory(task: Pick<Execution,'parent'|'id'>, head:string, steps:CompletedPlanStep[], previous?:PlanHistoryRef) {
+    const prior = previous ? this.historyIndex.get(this.planHistoryFile(task,previous.head)) ?? [] : [];
+    const entries = steps.map(({stepId,step,outcome})=>({id:stepId,title:step.task.replace(/\s+/g,' ').slice(0,150),omitted:!!outcome.omittedBy}));
+    const key=this.planHistoryFile(task,head);
+    this.historyIndex.set(key,[...prior,...entries].slice(-14));
+    // Never evict another execution's live head due to orphan writes.
+    if(this.historyIndex.size>4096) {
+      const live=new Set<string>([key]);
+      for(const row of this.data.executions) {
+        if(!row.checkpoint || row.strategy!=='sequential') continue;
+        try { const ref=JSON.parse(row.checkpoint).planHistory; if(ref) live.add(this.planHistoryFile(row,ref.head)); } catch {}
+      }
+      for(const old of this.historyIndex.keys()) if(!live.has(old)) this.historyIndex.delete(old);
+    }
+  }
+  private async indexHistory(task: Execution, history:PlanHistoryRef) {
+    const chain = [];
+    let ref:PlanHistoryRef|undefined=history;
+    let retained=0;
+    for(let i=0;ref && i<14 && retained<14;i++) {
+      const record = await this.readPlanHistory(task.parent,task.id,ref.head);
+      if (record.reference.completed!==ref.completed || record.reference.segments!==ref.segments || record.reference.maxStepId!==ref.maxStepId) return;
+      chain.push(record);ref=record.previous;retained+=record.steps.length;
+    }
+    for(const record of chain.reverse()) this.rememberHistory(task,record.reference.head,record.steps,record.previous);
+  }
+  historySummary(task: Pick<Execution,'parent'|'id'|'checkpoint'|'strategy'>) {
+    if(task.strategy!=='sequential'||!task.checkpoint) return;
+    try {
+      const h:PlanHistoryRef=JSON.parse(task.checkpoint).planHistory;
+      if(!h || !Number.isSafeInteger(h.completed) || h.completed<1) return;
+      const steps=this.historyIndex.get(this.planHistoryFile(task,h.head)) ?? [];
+      return {head:h.head,archived:h.completed,partial:steps.length!==h.completed,steps:structuredClone(steps),
+        evidence:'plugin_dispatch_plan_history: read with this execution id and head; follow previous.head. No final result does not mean no work ran.'};
+    } catch {return;}
+  }
   /** A reference into this exact execution's immutable evidence, never authority. */
   planHistoryReference(parent: string, id: string, history: PlanHistoryRef): PlanHistoryRef & { file: string } {
     const task = this.list(parent).find(item => item.id === id);
@@ -2314,6 +2369,7 @@ export class ExecutionStore {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         await mkdir(path.dirname(file), { recursive: true }); await writeFileDurable(file, text);
       }
+      this.rememberHistory(task,head,segment.steps,segment.previous);
       return { head, completed, segments, maxStepId };
     });
   }
@@ -2684,7 +2740,7 @@ export class ExecutionStore {
           delete task.assessmentRetryAt;
         }
         if (enabled(task) && task.status === 'paused' && task.strategy === 'sequential' && !task.intent && !task.token &&
-            task.diagnosticCode === 'assessment-blocked' && !task.parentStopped && !task.ownershipHold && !task.question &&
+            (task.diagnosticCode === 'assessment-blocked' || task.diagnosticCode === 'assessment-waiting') && !task.parentStopped && !task.ownershipHold && !task.question &&
             task.recoveryEnrollment === 'current' && this.executionTaskAllowed(task) && !task.workerRetry && !task.assessmentRetryAt &&
             (task.dependency?.expiresAt === undefined || task.dependency.expiresAt > this.now())) {
           const strategy = strategies.get(task.strategy);

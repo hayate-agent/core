@@ -321,6 +321,11 @@ export class CoordinationGuard {
     const action = request?.action;
     if (tool === 'plugin_work' && input.source==='channel' && input.operatorSurface && !input.literal && !input.hostEvent && !input.continuationDepth && !input.waitCheck && !input.waitRecheck) return;
     if (tool === 'plugin_dispatch' && action === 'status') return;
+    // The archive reader independently enforces exact parent/worker binding.
+    if ((tool === 'plugin_dispatch_plan_history' || tool === 'plugin_dispatch_recovery' && action === 'evidence') &&
+        typeof request?.id === 'string' && request.id &&
+        (input.hostEvent ? input.hostEvent.executionId === request.id : input.source === 'host' ? owner?.id === request.id :
+          input.source === 'channel' && input.operatorSurface && !input.literal || input.source === 'cron' && !!input.taskId)) return;
     if (tool === 'plugin_dispatch' && action === 'submit') {
       if (!ready) throw new ToolGuardError('dispatcher_unavailable', 'No approved dispatcher');
       if (owner || input.hostEvent) throw new ToolGuardError('routing_owned', 'This turn already has an owner');

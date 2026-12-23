@@ -2431,7 +2431,7 @@ test("checkpoint pressure archives completed results before admitting the remain
   const claim = await store.claim(task.id);
   await store.checkpoint(task.id, claim.token!, JSON.stringify({ v: 1, planner: { requested: {} },
     plan: Array.from({ length: 6 }, () => ({ task: "x".repeat(3900), role: "simple", reason: "r", evidence: "e" })),
-    outcomes: Array.from({ length: 5 }, () => ({ role: "simple", requested: {}, result: "x".repeat(7300) })) }));
+    outcomes: Array.from({ length: 5 }, (_,i) => ({ role: "simple", requested: {}, result: 'archived-check-'+i+'x'.repeat(7300) })) }));
   const env = await setup(t, {}, { home, file });
   // Shared fixture cleanup stops every owner before removing this home.
   await env.dispatcher.start();
@@ -2440,6 +2440,9 @@ test("checkpoint pressure archives completed results before admitting the remain
   assert.equal(current.status, "completed"); assert.equal(current.intent, undefined);
   assert.equal(env.calls.worker.length, 1, "only remaining work, never the completed prefix");
   assert.equal(state(current.checkpoint).planHistory!.completed, 5);
+  assert.match(env.calls.review[0]!,/archived-check-4/);
+  assert.match(env.calls.worker[0]!.prompt,/plugin_dispatch_plan_history/);
+  assert.equal(state(current.checkpoint).reviewedHistory,state(current.checkpoint).planHistory!.head);
   assert.equal((await env.store.readPlanHistory("parent", task.id, state(current.checkpoint).planHistory!.head)).steps.length, 5);
 });
 

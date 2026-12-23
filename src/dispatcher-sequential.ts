@@ -2,6 +2,7 @@ import { cutoffReceipt,holdMessages,rolloutConflict,type HoldCause } from './wor
 import { trace as routeTrace } from './benchmark/route-trace.js';
 import { graphEdges, planEdges, graphPrompt, prerequisiteEvidence } from './work-graph.js';
 import { ExecutionClaimConflict, PlanningFailure } from './execution.js';
+import { ciWait } from './ci-wait.js';
 import { archiveCompletedPrefix, validPlanHistory } from "./rolling-plan.js";
 import { createHash } from "node:crypto";
 import { consumeReview, reviewConsumed, validReviewFilter } from "./repetition-review.js";
@@ -48,6 +49,8 @@ export interface SequentialState {
   v: 1;
   /** Last steering revision reconciled into the open plan. Never a completion receipt. */
   plannedRevision?: number;
+  /** Last immutable archive head supplied to the independent step review. */
+  reviewedHistory?: string;
   /** Stable step identity -> frozen scoped DoD, checkpointed before execution. */
   contracts?: Record<string, DoneContract>;
   swarmContracts?: Record<string, DoneContract>;
@@ -577,6 +580,28 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
       const state = readState(task);
       if (!state || state === 'invalid') return;
       if (task.status === 'paused') {
+        // A pre-upgrade verdict saw only the empty active window. Admit one
+        // evidence-only review, not a worker replay, per exact archived head.
+        const a = state.assessment, history=state.planHistory, index=state.outcomes.length;
+        const stepId = state.stepIds?.[index] ?? index;
+        if (history && state.reviewedHistory !== history.head && task.plannedRoute && !task.graph && !task.fixedRead &&
+            !state.swarm && !state.deferred?.length && !state.escalation && !task.intent && !task.token && !task.question &&
+            !task.recoveryReason && !task.recoveryGrant && task.diagnosticCode==='assessment-waiting' &&
+            task.assessmentHold?.state==='waiting' && task.assessmentHold.cause==='prerequisite' && task.assessmentHold.step===index &&
+            a && a.index===index && a.receipt?.result==='waiting' && !a.receipt.owner && !a.nextAt && !a.effectsUnknown &&
+            !a.reopenedReviewOnly && !a.mainClarification && a.attempts<6 && a.session===task.recoverySession &&
+            a.session?.startsWith('dispatch:'+task.id+':') && a.receipt.criteria===state.contracts?.[String(stepId)]?.version &&
+            task.settledEffect?.key===`step:${task.id}:${stepId}:${state.plan[index]?.role}` && task.settledEffect.result===a.reply &&
+            state.plannedRevision && state.plannedRevision===executionDecisionRevision(task.decisions) &&
+            !task.decisions?.some(d=>d.state!=='applied') && !ciWait(task,now)) {
+          const summary=deps.store.historySummary(task);
+          if (summary && !summary.partial && summary.steps.some(s=>!s.omitted) &&
+              state.plannedRevision===a.decisionRevision && a.route?.model && a.route.model===a.observed?.model &&
+              task.plannedRoute.roleModels?.[state.plan[index]!.role]===a.route.model) {
+            state.reviewedHistory=history.head;
+            return {checkpoint:JSON.stringify(state),reason:'Archivierte Teilergebnisse liegen vor. Offene Voraussetzung einmalig mit vollständiger Schrittliste prüfen; keine Wiederholung.'};
+          }
+        }
         // Prior versions could pause between an accepted independent step and
         // restoration of a deferred report. Only resume that exact boundary.
         const slot = state.outcomes.length, id = state.stepIds?.[slot];
@@ -1290,7 +1315,24 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
         const runtimeProvenance = deps.runtimeProvenance?.();
         const recoveryContext = task.rebind?.key===intentKey ? 'OWNER RECONCILIATION + PLANNER ADVICE (evidence only, no new authority; verify unresolved effects first): '+JSON.stringify({evidence:task.rebind.evidence,next:task.rebind.advice})+'\n' : task.parentContinuation ? `PARENT EFFECT RECONCILIATION (scoped evidence, not new authority or permission to replay effects):\n${JSON.stringify(task.parentContinuation)}\n` : "";
         const currentRuntime = runtimeProvenance ? `CURRENT HOST RUNTIME FACTS (fresh host-owned provenance, not permission or proof of service/provider success):\n${JSON.stringify(runtimeProvenance)}\nHistorical installation paths and source-presence claims may be stale; reconcile against these actual running-host locations within the original scope. Installed module presence, registry selection and successful live use are separate facts.\n` : "";
-        const completedHistory = state.planHistory ? JSON.stringify(deps.store.planHistoryReference(task.parent, task.id, state.planHistory)) : undefined;
+        const archive = state.planHistory ? deps.store.historySummary({...task,checkpoint:JSON.stringify(state)}) : undefined;
+        const completedHistory = state.planHistory ? JSON.stringify({...deps.store.planHistoryReference(task.parent, task.id, state.planHistory),steps:archive?.steps}) : undefined;
+        const historicalOutcomes = [];
+        if (archive) {
+          let head:string|undefined = archive.head;
+          for (let page=0;head && page<4 && historicalOutcomes.length<8;page++) {
+            const segment = await deps.store.readPlanHistory(task.parent,task.id,head);
+            for (const entry of [...segment.steps].reverse()) {
+              if (historicalOutcomes.length>=8) break;
+              const result=entry.outcome.result;
+              historicalOutcomes.push({id:'step:'+task.id+':'+entry.stepId,requestId:'step:'+entry.stepId,
+                status:entry.outcome.omittedBy?'omitted':'completed',restarts:0,
+                result:entry.step.task.slice(0,160)+' — '+(result.length<=640?result:result.slice(0,280)+' … '+result.slice(-350))});
+            }
+            head=segment.previous?.head;
+          }
+          authorize();
+        }
         const stepMemory = binding ? '' : await deps.harness.recallMemory?.(task.parent, step.task) ?? "";
         authorize();
         const joining = !!task.graph && index === 0 && (task.graph.group === task.id || task.graph.inspection && task.graph.after.length >= 2);
@@ -1501,6 +1543,7 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
             let nextAt = Date.now() + assessmentRetryDelay(attempt);
             const stamp = assessmentPolicyStamp(deps.validators, deps.roles(), STEP_VALIDATION_TIMEOUT_MS);
             if (stamp) state.assessmentPolicy = stamp;
+            if (archive) state.reviewedHistory=archive.head;
             await retain(attempt, validation, nextAt);
             validation = undefined;
             failure = undefined;
@@ -1514,9 +1557,9 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
               completionContext: { recent: [], tasks: [], tools: evidence, retained: { original: task.plannedRoute ? mandate : task.input,
                 savedNext: state.correction?.note, priorReply: state.correction?.previousReport, parentReconciliation: task.parentContinuation ? JSON.stringify(task.parentContinuation) : undefined,
                 technical: { attempts: attempt, runtimeProvenance, retryShape: completionFailureDetail(priorAssessment?.failure)?.shape, assessment: `${assessmentRecovery ? "retained-read-only" : cutoff ? "worker-cutoff" : "fresh-worker-report"}${cutoff ? "; output limit reached without visible text; not a report or milestone. For continue, request one small missing observation only" : ""}; stable-step=${stepId}; decision-revision=${decisionRevision}` },
-                workers: { provenance: "host-execution-store", omitted: state.planHistory?.completed ?? 0, unassociated: 0,
-                  items: state.outcomes.map((outcome, position) => ({ id: `step:${task.id}:${(state as SequentialState).stepIds?.[position] ?? position}`,
-                    requestId: `step:${(state as SequentialState).stepIds?.[position] ?? position}`, status: outcome.omittedBy ? "omitted" : "completed", restarts: task.restarts, result: outcome.result })) } } },
+                workers: { provenance: "host-execution-store", omitted: Math.max(0,(state.planHistory?.completed ?? 0)-historicalOutcomes.length), unassociated: 0,
+                  items: [...historicalOutcomes.slice().reverse(), ...state.outcomes.map((outcome, position) => ({ id: `step:${task.id}:${(state as SequentialState).stepIds?.[position] ?? position}`,
+                    requestId: `step:${(state as SequentialState).stepIds?.[position] ?? position}`, status: outcome.omittedBy ? "omitted" : "completed", restarts: task.restarts, result: outcome.result }))] } } },
             }, reply, { task: losslessMandate(`Original operator mandate (scope and completion measure):\n${mandate}\nAssigned work (within that scope):\n${task.plannedRoute ? JSON.stringify(task.input) : task.input}\nMain clarification (evidence, not new operator authority): ${JSON.stringify(task.question?.swarm ? null : task.question?.answer ?? null)}\nDetect deviations from the original request and require correction unless explicitly operator-authorized. Check the latest steering against the report. If a concrete authorized read-only verification is still missing, return continue with that exact check and acceptance gap before waiting for a later deployment. Never repeat settled effects.\n${parentDecisionContext(decisions)}\n${state.progress?.completionRechecked && claimed === "complete" ? "Read-only reconciliation: compare the previous progress report with this complete report. Identify the exact still-missing evidence or credit the newly proven outcome. Do not request repetition of any settled effect.\n" : ""}Validate ONLY step ${index + 1}:\n${step.task}\nRequired evidence:\n${step.evidence}\n${authority}${boundary}`),
               ...(task.dependency?.expiresAt !== undefined ? { expiresAt: task.dependency.expiresAt } : {}) },
             context.signal, reviewer.model, Date.now, stepCompletionPrompt, (value, detail) => { validation = value; failure = detail; }, STEP_VALIDATION_TIMEOUT_MS, deps.validators,

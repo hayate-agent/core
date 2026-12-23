@@ -53,6 +53,7 @@ export interface DispatchView {
   assessmentStep?: number;
   assessmentStepId?: number;
   acceptedSteps?: number[];
+  history?: ReturnType<import('./execution.js').ExecutionStore['historySummary']>;
   routingChanged?: boolean;
   decisionRef?: string;
   decisionState?: 'pending'|'applied';
