@@ -1,6 +1,7 @@
 import { trace as routeTrace } from './benchmark/route-trace.js';
 import type { AdmissionReason } from './execution.js';
 import {createHash} from 'node:crypto';
+import {heldStepNotice} from './worker-continuity.js';
 import {swarmRevisionRef} from './dispatcher-swarm.js';
 import { canReassessStall,settledReviewStep } from './dispatcher-sequential.js';
 import { recoveryBlock, type ExecutionRecoveryPolicy } from "./execution-recovery.js";
@@ -547,6 +548,12 @@ export class Dispatcher {
     if (!parent.startsWith('plugin:workspaces:') || !this.ready || this.admissionFenced() || !this.parentEnabled(parent)) return [];
     return this.store.list(parent).flatMap(task=>{
       const q=task.question;
+      if (!q && task.status==='paused' && task.assessmentHold?.cause==='prerequisite' && !ciWait(task)) {
+        const ref=this.decisionRef(task), notice=heldStepNotice(task);
+        if(ref && notice) return [{id:task.id,ref,title:task.input.replace(/\s+/g,' ').slice(0,160),revision:'Schritt '+notice.number,
+          text:notice.access ? 'Der Worker meldet fehlenden Schreibzugriff. Welchen bereits freigegebenen Zugangsweg soll er prüfen, oder wurde der Zugriff inzwischen eingerichtet? Bitte keine Zugangsdaten in den Chat schreiben.'
+            : 'Eine Voraussetzung ist noch offen. Welche neue Information oder welcher nächste Schritt soll im bestehenden Auftrag geprüft werden?'}];
+      }
       if (!q || q.answer!==undefined || task.status!=='paused' || task.token || task.parentStopped || task.ownershipHold ||
           task.diagnosticCode==='manual-pause' || task.recoveryEnrollment!=='current' || this.active.has(task.id) ||
           task.intent && !q.retainedAssessment || !this.store.executionTaskAllowed(task) ||
