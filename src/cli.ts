@@ -1177,6 +1177,7 @@ async function main(argv: string[]): Promise<void> {
       }
       return views;
     },
+    pendingDispatchQuestions:key=>dispatcher?.pendingQuestions(key) ?? [],
     answerDispatch:async(key,id,ref,text)=>{
       if(!dispatcher)throw Error('Dispatcher unavailable');
       return dispatcher.answerDecision(key,id,ref,text);

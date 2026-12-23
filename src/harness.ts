@@ -5600,7 +5600,7 @@ export class Harness {
               if (entry.inputStatus) entry.inputStatus.state = "cancelled";
               else {
                 entry.outcome = "cancelled";
-                entry.text = "⏹️ Abgebrochen. Bereits ausgeführte Seiteneffekte prüfen.";
+                entry.text = "⏹️ Antwortlauf abgebrochen. Auftragsstatus und bereits ausgeführte Änderungen separat prüfen.";
               }
             }
             s.cancelling = undefined;
@@ -6839,7 +6839,12 @@ export class Harness {
     if (!reply || reply === NO_REPLY) {
       const locale = this.conversationLocale(s.key, input.language ?? input.completionAnchor?.language);
       const push = (entry: OutboxEntry) => { s.outbox.push(entry); };
-      if (outcome === "cancelled" && to) push({ ...this.outbox.create(s.key, to, message(locale, "task.cancelled"), outcome, input.outputTags), ...(input.progressId ? { progressId: input.progressId } : {}) });
+      if (outcome === 'cancelled' && to) {
+        const related = s.key.startsWith('plugin:workspaces:') && (input.hostEvent?.executionId || input.taskId)
+          ? this.opts.executionStore?.list(s.key).filter(e=>input.hostEvent?.executionId ? e.id===input.hostEvent.executionId : e.dependency?.taskId===input.taskId) ?? [] : [];
+        const ref = related.length===1 ? ' · '+related[0]!.id.slice(0,8) : '';
+        push({ ...this.outbox.create(s.key, to, message(locale, 'task.cancelled')+ref, outcome, input.outputTags), ...(input.progressId ? { progressId: input.progressId } : {}) });
+      }
       else if (outcome === "failed" && input.progressId && input.replyTo) {
         push({ ...this.outbox.create(s.key, input.replyTo, message(locale, "task.failed"), outcome, input.outputTags), progressId: input.progressId });
       }

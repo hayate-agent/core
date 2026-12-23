@@ -6,6 +6,27 @@ import { test } from "node:test";
 import { Dispatcher } from "../src/dispatcher.js";
 import { ExecutionAssessmentHold, ExecutionStore } from "../src/execution.js";
 
+test('workspace answers one exact persisted question without touching another assignment',async t=>{
+  const dir=await mkdtemp(path.join(os.tmpdir(),'question-card-')),file=path.join(dir,'ledger');
+  const store=new ExecutionStore(file);await store.load();const parent='plugin:workspaces:room';
+  const create=async (name:string)=>{const task=await store.submit(parent,name,name,'sequential');
+    const claim=await store.claim(task.id);await store.ask(task.id,claim.token!,name+'?');return task.id;};
+  const a=await create('Thinking'), b=await create('Defaults');
+  const fresh=new ExecutionStore(file);await fresh.load();
+  const d=new Dispatcher(fresh,{name:'sequential',version:1,replaySafe:false,async execute(){return 'done';}},1,async()=>{},()=>{});
+  t.after(async()=>{await d.stop();await rm(dir,{recursive:true,force:true});});await d.start({schedule:false});
+  const questions=d.pendingQuestions(parent);assert.equal(questions.length,2);
+  assert.deepEqual(d.pendingQuestions('plugin:workspaces:else'),[]);
+  const q=questions.find(x=>x.id===a)!;assert.equal(q.text,'Thinking?');
+  await assert.rejects(d.answerDecision(parent,b,q.ref,'wrong'));
+  await assert.rejects(d.answerDecision('plugin:workspaces:else',a,q.ref,'wrong'));
+  await d.answerDecision(parent,a,q.ref,'public');await d.waitForExecution(a);
+  assert.equal(fresh.list(parent).find(r=>r.id===a)?.question?.answer,'public');
+  assert.deepEqual(d.pendingQuestions(parent).map(q=>q.id),[b]);
+  await assert.rejects(d.answerDecision(parent,a,q.ref,'stale'));
+  await d.control(parent,b,'pause');assert.deepEqual(d.pendingQuestions(parent),[]);
+});
+
 for (const concurrent of [false, true]) test(`routing hold before decision consumption yields only for new steering (concurrent=${concurrent})`, async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "dispatcher-decision-hold-"));
   const file = path.join(home, "ledger.json"), store = new ExecutionStore(file);

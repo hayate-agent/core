@@ -3,7 +3,7 @@
   "context.handoverCheckpoint": "🔄 Switched to a new session; history archived. No retrospective could be generated, so the new session continues from a basic checkpoint and reads the archive as needed.",
   "context.handover": "🔄 Switched to a new session.",
   "context.compacted": "♻️ Context compacted.",
-  "task.cancelled": "⏹️ Cancelled.",
+  "task.cancelled": "⏹️ Current response cancelled. Check Agents for each assignment’s status.",
   "task.failed": "❌ Failed.",
   "task.budget": "I could not make progress on: {original}. Reply “continue” to try again. If more than one task is paused, I will ask which one.",
   "task.refusal": "The model provider’s content filter refused this task twice: {original}. I stopped retrying automatically. Reply “continue” to try again, ideally with a short clarification of the purpose.",

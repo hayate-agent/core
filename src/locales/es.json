@@ -3,7 +3,7 @@
   "context.handoverCheckpoint": "🔄 Sesión nueva iniciada; historial archivado. No se pudo generar una retrospectiva, así que la nueva sesión continúa desde un punto de control básico y consulta el archivo cuando lo necesita.",
   "context.handover": "🔄 Sesión nueva iniciada.",
   "context.compacted": "♻️ Contexto compactado.",
-  "task.cancelled": "⏹️ Cancelado.",
+  "task.cancelled": "⏹️ Respuesta actual cancelada. Consulta el estado de cada tarea en Agentes.",
   "task.failed": "❌ Falló.",
   "task.budget": "No he podido avanzar en: {original}. Responde «continuar» para intentarlo de nuevo. Si hay varias tareas pausadas, preguntaré cuál.",
   "task.refusal": "El filtro de contenido del proveedor del modelo rechazó esta tarea dos veces: {original}. He dejado de reintentarlo automáticamente. Responde «continuar» para intentarlo de nuevo, idealmente con una breve aclaración del propósito.",
