@@ -6068,8 +6068,8 @@ export class Harness {
     const to = input.replyTo ?? (input.source === "cron" || input.source === "host" ? undefined : s.replyTo);
     const typingCh = to ? this.channels.get(to.channel) : undefined;
     const activity = new TurnActivity({ id: input.waitRecheck ? `wait:${s.key}:${input.taskId}` : input.executionTurnId ?? input.id ?? randomUUID(),
-      role: s.key.startsWith("dispatch:") ? "worker" : "main", outputTags: structuredClone(input.outputTags),
-      context: s.key.startsWith("dispatch:") ? "worker" : input.source === "host" ? "host" : input.source === "channel" || input.source === "api" ? "operator" : "scheduled" },
+      role: /^(dispatch|subagent):/.test(s.key) ? "worker" : "main", outputTags: structuredClone(input.outputTags),
+      context: /^(dispatch|subagent):/.test(s.key) ? "worker" : input.source === "host" ? "host" : input.source === "channel" || input.source === "api" ? "operator" : "scheduled" },
       event => { if (to && this.opts.activity?.enabled !== false) typingCh?.taskActivity?.(to, event, input); }, this.opts.activity, this.now);
     this.activities.set(input, { activity, outcome: "failed" });
     let telemetry = Promise.resolve().then(() => {
@@ -6101,6 +6101,13 @@ export class Harness {
           this.mainTurnProgress.get(input)?.(event);
           if (event.type === "tool") this.mainTurnToolEvidence.get(input)?.(event);
           activity.event(event);
+          if (event.type==='tool' && event.callId && to && (to.channel==='dispatch'||to.channel==='subagents') && typingCh?.workerToolDetail) {
+            try {
+              typingCh.workerToolDetail(to,activity.snapshot().id,{type:'tool',phase:event.phase,name:event.name,
+                callId:createHash('sha256').update(event.callId).digest('hex').slice(0,12),error:event.error,
+                detail:event.detail?.slice(0,2000), evidence:event.evidence?.slice(0,4000)},s.key);
+            } catch { /* Optional display cannot affect a tool. */ }
+          }
           // Control-plane nudges are not work results; keep bounded assessor context below.
           if (event.type === 'tool' && !event.name.startsWith('plugin_dispatch') &&
               !['plugin_task_continuation', 'plugin_context_maintenance', 'plugin_worker_tasks', 'plugin_task_priority', 'plugin_tasks'].includes(event.name)) {

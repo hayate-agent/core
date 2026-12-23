@@ -470,6 +470,8 @@ export interface Channel {
   progressEnabled?(): boolean;
   /** Optional host-only activity; never a model prompt or execution authority. */
   taskActivity?(to: Address, event: import("./activity.js").ActivityEvent, input: Inbound): void;
+  /** Private, owner-scoped detail path, never part of broadcast activity. */
+  workerToolDetail?(to: Address, runId:string, event:Extract<TurnEvent,{type:'tool'}>, sessionKey:string):void;
   /** Optional live progress of the turn answering `to` (best effort, not durable). */
   turnEvent?(to: Address, event: TurnEvent, input?: Inbound): void;
   /** Best-effort receipt signal, independent of when queued work starts. */

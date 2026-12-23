@@ -10,6 +10,24 @@ import { FakeRuntime, MemoryChannel } from "./fakes.js";
 import type { ActivityEvent } from "../src/activity.js";
 import type { Address, Inbound } from "../src/types.js";
 
+test('workspace tool details require the exact active worker claim, turn and parent',async t=>{
+  const home=await mkdtemp(path.join(os.tmpdir(),'worker-detail-'));t.after(()=>rm(home,{recursive:true,force:true}));
+  const store=new ExecutionStore(path.join(home,'ledger.json'));await store.load();
+  const h=new Harness({runtime:new FakeRuntime(),tickMs:60000});const details:unknown[]=[];
+  h.addChannel({name:'workspaces',start:async()=>{},stop:async()=>{},send:async()=>{},workerToolDetail:(...args)=>details.push(args)});
+  const target={channel:'workspaces',target:'chat'},parent='plugin:workspaces:chat';
+  const task=await store.submit(parent,'r','PRIVATE TASK','direct',1,undefined,undefined,target);
+  const claim=await store.claim(task.id),key=task.id+':'+claim.token,sessionKey='dispatch:'+key;
+  const bridge=new DispatcherRuntime(h,store),to={channel:'dispatch',target:key};
+  const event:ActivityEvent={type:'activity',kind:'progress',snapshot:{id:'turn-123456789012',role:'worker',context:'worker',phase:'running',activity:'runtime active',tools:[],elapsedMs:1,inactiveMs:0}};
+  const tool={type:'tool' as const,name:'read',phase:'start' as const,callId:'123456789012',detail:'file'};
+  bridge.channel.taskActivity!(to,event,{sessionKey,source:'api',text:'PRIVATE TASK'});
+  bridge.channel.workerToolDetail!(to,'wrong',tool,sessionKey);
+  bridge.channel.workerToolDetail!(to,event.snapshot.id,tool,'wrong');
+  bridge.channel.workerToolDetail!(to,event.snapshot.id,tool,sessionKey);
+  await store.control(task.id,'cancel');bridge.channel.workerToolDetail!(to,event.snapshot.id,tool,sessionKey);
+  assert.deepEqual(details,[[target,event.snapshot.id,tool,parent]]);await h.stop(0);
+});
 test("worker activity uses current claim and synthetic parent envelope without prompting", async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "worker-activity-"));
   t.after(() => rm(home, { recursive: true, force: true }));

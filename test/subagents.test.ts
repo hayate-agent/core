@@ -9,6 +9,28 @@ async function until(check:()=>boolean):Promise<void> {
   while (Date.now() < deadline) { if (check()) return; await new Promise(r => setTimeout(r, 5)); }
   assert.fail("condition did not become true");
 }
+test('native subagent tool details are paired with the activity ID only in its own workspace',async()=>{
+ const events:any[]=[],details:any[]=[];
+ const runtime=new FakeRuntime((_text,key)=>{
+   if(key.startsWith('subagent:')){
+     const emit=runtime.sessions.get(key)!.options.at(-1)!.onEvent!;
+     emit({type:'tool',phase:'start',name:'read',callId:'private-id',detail:'file.txt'});
+     emit({type:'tool',phase:'end',name:'read',callId:'private-id',evidence:'result'});
+   }
+   return 'done';
+ });
+ const h=new Harness({runtime,tickMs:60000});h.onStateChange=async()=>{};
+ const manager=new Subagents(h,async()=>{});h.addChannel(manager.channel);
+ h.addChannel({name:'workspaces',start:async()=>{},stop:async()=>{},send:async()=>{},taskActivity:(_to,e)=>events.push(e),workerToolDetail:(...args)=>details.push(args)});
+ const key='plugin:workspaces:room';h.state(key).replyTo={channel:'workspaces',target:'room'};
+ try {
+  await manager.start(key,handover);await h.drained();
+  assert.equal(details.length,2);assert.equal(details[0][3],key);
+  assert.equal(details[0][1],events.find(e=>e.tool).snapshot.id);
+  assert.equal(details[1][2].callId,events.find(e=>e.tool).tool.callId);
+  assert.equal(details[1][2].evidence,'result');assert.doesNotMatch(JSON.stringify(events),/file.txt|private-id/);
+ } finally {await h.stop(0);}
+});
 test("child approvals reach parent, never become results, and preserve approve/deny decisions",async()=>{
  let manager!:Subagents;
  const h=new Harness({runtime:new FakeRuntime(()=>"done"),tickMs:60000,approvalTarget:key=>manager.approvalTarget(key)});

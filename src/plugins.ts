@@ -76,6 +76,8 @@ export interface PluginChannel {
   stop(budgetMs?: number): Promise<void>;
   turnEvent?(to: Address, event: TurnEvent, input?: Inbound): void;
   taskActivity?(to: Address, event: import("./activity.js").ActivityEvent, input: Inbound): void;
+  /** Private, owner-scoped detail path, never part of broadcast activity. */
+  workerToolDetail?(to: Address, runId:string, event:Extract<TurnEvent,{type:'tool'}>, sessionKey:string):void;
   typing?(to: Address, on: boolean): Promise<void>;
 }
 
@@ -162,6 +164,7 @@ function wrapChannel(channel: PluginChannel): Channel {
       if (inputId.startsWith(prefix)) await channel.inputStatus!(to, inputId.slice(prefix.length), status);
     } } : {}),
     ...(channel.turnEvent ? { turnEvent: (to: Address, event: TurnEvent, input?: Inbound) => channel.turnEvent!(to, event, input) } : {}),
+    ...(name==='workspaces' && channel.workerToolDetail ? {workerToolDetail: (to:Address,id:string,event:Extract<TurnEvent,{type:'tool'}>,key:string)=>channel.workerToolDetail!(to,id,event,key)} : {}),
     ...(channel.taskActivity ? { taskActivity: (to: Address, event: import("./activity.js").ActivityEvent, input: Inbound) => channel.taskActivity!(to, event, input) } : {}),
     ...(channel.typing ? { typing: (to: Address, on: boolean) => channel.typing!(to, on) } : {}),
   };
