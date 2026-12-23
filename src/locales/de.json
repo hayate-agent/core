@@ -3,7 +3,7 @@
   "context.handoverCheckpoint": "🔄 Neue Sitzung übernommen; Verlauf archiviert. Es konnte keine Rückschau erzeugt werden, die neue Sitzung setzt deshalb an einem einfachen Checkpoint an und liest bei Bedarf im Archiv nach.",
   "context.handover": "🔄 Neue Sitzung übernommen.",
   "context.compacted": "♻️ Kontext kompaktiert.",
-  "task.cancelled": "⏹️ Abgebrochen.",
+  "task.cancelled": "⏹️ Aktueller Antwortlauf abgebrochen. Den Status der einzelnen Aufträge findest du unter „Agenten“.",
   "task.failed": "❌ Fehlgeschlagen.",
   "task.budget": "Bei dieser Aufgabe komme ich gerade nicht weiter: {original}. Antworte mit „Weiter“, um es erneut zu versuchen. Falls mehrere Aufgaben pausiert sind, frage ich nach.",
   "task.refusal": "Der Inhaltsfilter des Modellanbieters hat diese Aufgabe zweimal abgelehnt: {original}. Ich versuche es nicht weiter automatisch. Antworte mit „Weiter“, um es erneut zu versuchen – am besten mit einer kurzen Klarstellung des Zwecks.",

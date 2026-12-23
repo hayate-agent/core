@@ -1,6 +1,7 @@
 import { trace as routeTrace } from './benchmark/route-trace.js';
 import type { AdmissionReason } from './execution.js';
 import {createHash} from 'node:crypto';
+import {swarmRevisionRef} from './dispatcher-swarm.js';
 import { canReassessStall,settledReviewStep } from './dispatcher-sequential.js';
 import { recoveryBlock, type ExecutionRecoveryPolicy } from "./execution-recovery.js";
 import { validateWorkerPin } from "./model-roles.js";
@@ -540,10 +541,33 @@ export class Dispatcher {
     const view=this.dispatchViews(task.parent,[task.id])[task.id];
     return (view?.holdCause==='ownership'||view?.holdCause==='prerequisite') && view.automaticResume===false ? executionRecoveryHash(task) : undefined;
   }
+  /** Workspace-only projection of real unanswered questions, independent of
+   * transient worker history. Bind every answer to its exact question episode. */
+  pendingQuestions(parent:string) {
+    if (!parent.startsWith('plugin:workspaces:') || !this.ready || this.admissionFenced() || !this.parentEnabled(parent)) return [];
+    return this.store.list(parent).flatMap(task=>{
+      const q=task.question;
+      if (!q || q.answer!==undefined || task.status!=='paused' || task.token || task.parentStopped || task.ownershipHold ||
+          task.diagnosticCode==='manual-pause' || task.recoveryEnrollment!=='current' || this.active.has(task.id) ||
+          task.intent && !q.retainedAssessment || !this.store.executionTaskAllowed(task) ||
+          (task.dependency?.expiresAt ?? Infinity)<=Date.now()) return [];
+      const revision=q.swarm ? swarmRevisionRef(task.checkpoint) : undefined;
+      if(q.swarm && !revision || q.worker && !task.dependency?.taskRef)return [];
+      const ref=createHash('sha256').update(JSON.stringify(['question',parent,task.id,q.id,revision])).digest('hex');
+      return [{id:task.id,ref,title:task.input.replace(/\s+/g,' ').slice(0,160),text:q.text,revision}];
+    }).slice(0,32);
+  }
   async answerDecision(parent:string,id:string,ref:string,text:string) {
     if(!/^[a-f0-9]{64}$/.test(ref)||!text.trim()||Buffer.byteLength(text)>4000)throw Error('Invalid decision');
     const task=this.store.findExecution(row=>row.id===id,parent);
     if(!task)throw Error('Unknown assignment');
+    if(task.question && task.question.answer===undefined){
+      const pending=this.pendingQuestions(parent).find(q=>q.id===id && q.ref===ref);
+      if(!pending)throw Error('Question no longer current');
+      await this.store.answer(parent,id,task.question.id,text,true,pending.revision,task.question.worker?task.dependency?.taskRef:undefined);
+      await this.kick();
+      return {state:'applied' as const};
+    }
     const requestId='chat-answer:'+ref;
     const prior=task.decisions?.find(d=>d.requestId===requestId);
     if(prior){if(prior.text!==text)throw Error('Answer already recorded');return {state:prior.state};}
