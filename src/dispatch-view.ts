@@ -57,6 +57,8 @@ export interface DispatchView {
   routingChanged?: boolean;
   decisionRef?: string;
   decisionState?: 'pending'|'applied';
+  plannedRevision?:number;
+  steeringRevision?:number;
   holdCause?: import('./worker-continuity.js').HoldCause;
   causeStep?: number;
   lastWorkerReportAt?: number;
@@ -81,9 +83,19 @@ export function dispatchView(
   const seen = new Set<string>();
   let row = task;
   const assignment = planAssignment(task);
+  let revisions:Pick<DispatchView,'plannedRevision'|'steeringRevision'|'decisionState'>={};
+  if(task.plannedRoute && !task.graph && task.checkpoint && task.decisions?.length) try {
+    const state=JSON.parse(task.checkpoint);
+    if(state.v===1 && !state.swarm && Array.isArray(state.plan)) {
+      const plannedRevision=state.plannedRevision ?? 0, steeringRevision=task.decisions.at(-1)?.revision ?? task.decisions.length;
+      if(Number.isSafeInteger(plannedRevision)) revisions={plannedRevision,steeringRevision,
+        decisionState:plannedRevision<steeringRevision || task.decisions.some(d=>d.state==='pending')?'pending':'applied'};
+    }
+  } catch { /* malformed checkpoints never imply successful planning */ }
   const view = (phase: DispatchView['phase'], nextAt?: number): DispatchView => ({
     phase,
     ...(assignment ? { planAssignment: assignment } : {}),
+    ...revisions,
     ...(row.lastWorkerReportAt !== undefined && { lastWorkerReportAt: row.lastWorkerReportAt }),
     ...(row.lastMilestoneAt !== undefined && { lastMilestoneAt: row.lastMilestoneAt }),
     ...(reason && reason !== 'dependency' && reason !== 'not_ready' && reason !== 'claimed' ? {reason} : {}),

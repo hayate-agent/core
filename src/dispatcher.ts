@@ -4,8 +4,8 @@ import {createHash} from 'node:crypto';
 import { canReassessStall,settledReviewStep } from './dispatcher-sequential.js';
 import { recoveryBlock, type ExecutionRecoveryPolicy } from "./execution-recovery.js";
 import { validateWorkerPin } from "./model-roles.js";
-import { ciWait, ciResult } from './ci-wait.js';
-import { PlanningFailure, executionRecoveryHash, executionDecisionRevision, ExecutionClaimConflict, ExecutionDecisionConflict, ExecutionDeadlineExpired, ExecutionWorkerFailure, ExecutionAssessmentHold, ExecutionAssessmentStalled, type Execution, type ExecutionEvent, type ExecutionStore } from "./execution.js";
+import { ciWait, ciResult, ciPage } from './ci-wait.js';
+import { PlanRevisionFailure, PlanningFailure, executionRecoveryHash, executionDecisionRevision, ExecutionClaimConflict, ExecutionDecisionConflict, ExecutionDeadlineExpired, ExecutionWorkerFailure, ExecutionAssessmentHold, ExecutionAssessmentStalled, type Execution, type ExecutionEvent, type ExecutionStore } from "./execution.js";
 import { toolGuardDenialReason } from "./tool-guard-error.js";
 import { PriorityScheduler, type TaskPriority } from "./task-priority.js";
 
@@ -119,7 +119,7 @@ export class Dispatcher {
   private nextCiCheck = 0;
   /** The retained report is the durable subscription. Read-only until an
    * exact run terminates; a compare-and-swap prevents racing manual control. */
-  async checkCi(read: (server:string,repo:string,signal:AbortSignal)=>Promise<unknown>, enabled:()=>boolean) {
+  async checkCi(read: (server:string,repo:string,signal:AbortSignal,page:number)=>Promise<unknown>, enabled:()=>boolean) {
     if (this.checkingCi || !this.ready || this.admissionFenced() || !enabled() || Date.now() < this.nextCiCheck) return;
     this.nextCiCheck = Date.now()+60000;
     this.checkingCi = true;
@@ -135,7 +135,17 @@ export class Dispatcher {
           !this.active.has(task.id) && this.store.executionTaskAllowed(task) && !!strategy?.decisionBoundary?.(task);
         if (!wait || !allowed()) continue;
         try {
-          const text = ciResult(wait, await read(wait.server,wait.repo,AbortSignal.timeout(15000)));
+          const signal = AbortSignal.timeout(15000);
+          const seen = new Set<number>();
+          let page: number | undefined = 1, text: string | undefined;
+          // One initial page, one jump, one correction for a moving list.
+          while (page && !seen.has(page) && seen.size < 3 && !signal.aborted && allowed()) {
+            seen.add(page);
+            const result = await read(wait.server,wait.repo,signal,page);
+            text = ciResult(wait,result);
+            if (text) break;
+            page = ciPage(wait,result,page);
+          }
           if (!text || !allowed() || !ciWait(task)) continue;
           await this.store.recordDecision(task.parent,task.id,wait.key,text,row=>strategy!.decisionBoundary!(row),
             executionDecisionRevision(task.decisions),executionRecoveryHash(task));
@@ -446,6 +456,7 @@ export class Dispatcher {
           ? "deadline-expired" : error instanceof ExecutionAssessmentStalled ? "assessment-stalled"
           : error instanceof ExecutionWorkerFailure ? error.diagnosticCode : "runtime-failure",
           { strategy, policy: this.recoveryPolicy,
+            ...(error instanceof PlanRevisionFailure ? {planRetryRevision:error.revision} : {}),
             ...(error instanceof PlanningFailure ? { planningRetry:error.route } : {}),
             ...(error instanceof ExecutionWorkerFailure ? { stalledTool: error.tool } : {}),
             ...(error instanceof ExecutionAssessmentHold ? { assessmentHold: { state: error.state, step: error.step, ...(error.hold && {cause:error.hold}) } } : {}) }).catch(this.report);

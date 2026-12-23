@@ -526,7 +526,7 @@ export class McpManagement {
   /** Fixed observation protocol, not a generic dashboard tool grant. Forgejo
    * ci_runs is a listing endpoint; older servers omit readOnlyHint. Resolve
    * only the operator's global HTTP server, never a project override or URL. */
-  async forgejoRuns(server: string, repo: string, signal: AbortSignal): Promise<unknown> {
+  async forgejoRuns(server: string, repo: string, signal: AbortSignal, page = 1): Promise<unknown> {
     if (!this.opts.enabled() || this.stopping || !/^forgejo-[a-z0-9]+$/.test(server) ||
         !/^[\w-]+\/[\w.-]+$/.test(repo) || repo.includes('..')) throw Error('Invalid CI source');
     const epoch = this.epoch, sdk = await this.sdk(), cwd = this.opts.agentDir;
@@ -538,7 +538,7 @@ export class McpManagement {
       await connection.getClient();
       if (epoch !== this.epoch || !this.opts.enabled() || this.stopping || !connection.callTool ||
           !connection.tools.some(t => t.name === 'ci_runs' && t.annotations?.readOnlyHint !== false)) throw Error('CI unavailable');
-      const result = await connection.callTool('ci_runs', {repo}, {signal,timeoutMs:15000});
+      const result = await connection.callTool('ci_runs', page===1 ? {repo} : {repo,page}, {signal,timeoutMs:15000});
       if (epoch !== this.epoch || result.isError || signal.aborted) throw Error('CI observation failed');
       return result.structuredContent ?? JSON.parse(result.content?.find(c => c.type === 'text')?.text ?? 'null');
     });

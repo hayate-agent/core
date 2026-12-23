@@ -66,6 +66,28 @@ test('only settled waits with matching observed repository, run and SHA can prod
     assert.equal(ciResult(wait,{items:[{...item,status:'success',...changed}]}),undefined);
   assert.match(ciResult(wait,{items:[{...item,status:'failure'}]})!,/failure/);
 });
+test('clipped delivery observation binds the second record, not a title or a neighbouring run',()=>{
+  const row=fixture(), state=JSON.parse(row.checkpoint!), a=state.assessment;
+  row.settledEffect!.result=a.reply='STEP-STATUS: progress: Delivery-Lauf #123 läuft; Aktivierung steht aus.';
+  const newer={...item,index_in_repo:124,html_url:item.html_url.replace('123','124'),title:'newer'};
+  const evidence=(items:unknown[])=>{
+    a.evidence[0].result=JSON.stringify({content:[{type:'text',text:JSON.stringify({items})}]}).slice(0,600);
+    row.checkpoint=JSON.stringify(state);
+    return ciWait(row);
+  };
+  assert.equal(evidence([newer,{...item,title:'x'.repeat(600)}])?.run,123);
+  assert.equal(evidence([{...newer,title:JSON.stringify(item)}]),undefined);
+  assert.equal(evidence([newer,{...item,index_in_repo:122}]),undefined);
+  assert.equal(evidence([newer,{...item,status:'success'}]),undefined);
+  assert.equal(evidence([item,{...item,commit_sha:'2'.repeat(40)}]),undefined);
+  assert.equal(evidence([{...item,status:'running'}])?.run,123);
+  a.evidence[0].result=a.evidence[0].result.split('running')[0]+'running';
+  row.checkpoint=JSON.stringify(state);
+  assert.equal(ciWait(row),undefined);
+  row.settledEffect!.result=a.reply='STEP-STATUS: progress: CI #124 und Delivery-Lauf #123';
+  assert.equal(evidence([newer,item]),undefined);
+});
+
 test('same dispatcher checks once and only forwards exact terminal evidence to its guarded store',async()=>{
   const task=fixture();let reads=0,writes=0;
   const dispatcher = new Dispatcher({findExecution:(predicate:Function)=>predicate(task)?task:undefined,executionTaskAllowed:()=>true,
@@ -74,8 +96,14 @@ test('same dispatcher checks once and only forwards exact terminal evidence to i
       assert.equal(gate(task),true);assert.match(text,/success/);assert.equal(key,ciWait(task)?.key);writes++;
     }} as any,{name:'sequential',version:1,decisionBoundary:()=>true} as any,1,async()=>{},e=>{throw e});
   Object.assign(dispatcher,{recovered:true,kick:async()=>{}});
-  const read=async()=>{reads++;return {items:[{...item,status:'success'}]}};
+  const pages:number[]=[];
+  const read=async(_server:string,_repo:string,_signal:AbortSignal,page:number)=>{
+    reads++; pages.push(page);
+    const first=page===1 ? 298 : 299-(page-1)*10;
+    return {items:Array.from({length:10},(_,i)=>({...item,index_in_repo:first-i,
+      html_url:item.html_url.replace('123',String(first-i)),status:'success'}))};
+  };
   await dispatcher.checkCi(read,()=>false);assert.equal(reads,0);
   await Promise.all([dispatcher.checkCi(read,()=>true),dispatcher.checkCi(read,()=>true)]);
-  assert.equal(reads,1);assert.equal(writes,1);
+  assert.deepEqual(pages,[1,18]);assert.equal(writes,1);
 });

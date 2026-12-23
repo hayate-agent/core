@@ -173,7 +173,7 @@ export type TurnEvent =
   | { type: "execution"; selection: import("./builtin-plugins/execution-metadata.js").ExecutionMetadata }
   | { type: "text"; delta: string }
   /** Request-local semantic activity only; private reasoning/arguments are never exported. */
-  | { type: "model_progress"; phase: "reasoning" | "tool_arguments" }
+  | { type: "model_progress"; phase: "reasoning" | "tool_arguments" | "request" }
   /** Tool emitted a partial result; no arguments or result content are exposed. */
   | { type: "tool_progress"; name: string; callId?: string }
   /** Known host-local capacity wait; never evidence of provider/GPU progress. */
@@ -340,6 +340,7 @@ export interface AgentRuntime {
   /** Optional context optimization: retain a long child report and return an excerpt/reference.
    * Must not add model calls, change authority or fail a completed operation. */
   compactResult?(sessionKey: string, text: string): Promise<string>;
+  workerEvidence?(sessionKey:string,text:string):Promise<string>;
   /** Model refs ("provider/model") usable for per-turn overrides. */
   models?(): Promise<string[]>;
   /** The same models with the reasoning levels each supports (for a model picker). */

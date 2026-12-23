@@ -150,6 +150,7 @@ import { runtimeReviewer } from "./runtime/reviewer.js";
 import { validatorRole, crossCheckRole, dispatchPlanView } from "./dispatcher-sequential.js";
 import { repetitions } from "./repetition-budget.js";
 import { classifyPlanning } from './planning-choice.js';
+import { CORRECTION_BANK } from './builtin-plugins/typesafe-question-banks.js';
 import { TYPESAFE_API_SERVICE, type TypeSafeAPI } from './builtin-plugins/typesafe-api-plugin.js';
 import { typeSafeDecisionPlugin, createTypeSafeAPIPlugin, planningAPI } from "./typesafe-decisions.js";
 import { boundaryAssessor } from "./builtin-plugins/boundary-assessor.js";
@@ -618,6 +619,7 @@ async function main(argv: string[]): Promise<void> {
     compactionOwner: () => contextPolicy(settings.effective().contextMaintenance).compactionOwner ?? "harness",
     workerContextTokens: () => contextPolicy(settings.effective().contextMaintenance).workerContextTokens ?? 131072,
     contextBudgets: () => contextPolicy(settings.effective().contextMaintenance),
+    requestMetric: metric => log('[worker-input] '+JSON.stringify(metric)),
     mcp: settings.effective().mcp,
     mcpUserManagement: true,
     skillPaths: config.skills.paths,
@@ -945,7 +947,7 @@ async function main(argv: string[]): Promise<void> {
     }
     void gatewayManager.tick().catch(() => log("[gateway] activation failed"));
     void dispatcher?.kick().catch(() => log("[dispatcher] scheduling failed"));
-    if (ledgerRecoveryReady) void dispatcher?.checkCi((server,repo,signal)=>mcp.forgejoRuns(server,repo,signal),
+    if (ledgerRecoveryReady) void dispatcher?.checkCi((server,repo,signal,page)=>mcp.forgejoRuns(server,repo,signal,page),
       ()=>!stopping && !harness.paused && !!settings.effective().mcp?.enabled).catch(()=>log('[dispatcher] CI monitor unavailable'));
   }, 2000);
   gatewayTimer.unref();
@@ -1170,7 +1172,7 @@ async function main(argv: string[]): Promise<void> {
         else if(task && dispatcher && (view.holdCause==='ownership'||view.holdCause==='prerequisite')){
           view.decisionRef=dispatcher.decisionRef(task);
           const last=task.decisions?.at(-1);
-          if(last?.requestId.startsWith('chat-answer:'))view.decisionState=last.state;
+          if(last?.requestId.startsWith('chat-answer:'))view.decisionState ??= last.state;
         }
       }
       return views;
@@ -1275,6 +1277,10 @@ async function main(argv: string[]): Promise<void> {
         allowsFallback(read.validatorFallback, routingProfile(dispatchPolicy.routing,read.main)?.validatorFallback) &&
         sameRoute(read, decideWork(dispatchPolicy.routing, settings.effective().modelRoles, read.main, task.input));
     };
+    if (config.typeSafeDecisions) {
+      const client=planningAPI(config.typeSafeDecisions);
+      dispatchRuntime.correctionJudge=(state,signal)=>client.choose(CORRECTION_BANK,state,signal);
+    }
     if (dispatchPolicy.supervision) {
       const cfg = config.typeSafeDecisions;
       if (!cfg) throw Error('Supervision requires typeSafeDecisions');

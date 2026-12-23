@@ -97,7 +97,19 @@ export interface NightState {
 }
 const KEY = "improvement:nightly";
 /** Prompt shows only the newest hypotheses; the strategy still rejects every retained one. */
-const RECENT_HYPOTHESES_SHOWN = 30;
+// The generated turn becomes immutable authority for delegated review.
+// Bound only optional history BEFORE enrollment. Keep complete entries,
+// counting JSON escaping in the eventual review prompt, not JS characters.
+function recentHistory(items: readonly unknown[], bytes: number): string {
+  const kept: unknown[] = [];
+  for (let i = items.length - 1; i >= 0; i--) {
+    const size = Buffer.byteLength(JSON.stringify(JSON.stringify(items[i]))) + 1;
+    if (size > bytes) break;
+    bytes -= size;
+    kept.unshift(items[i]);
+  }
+  return JSON.stringify(kept);
+}
 /** Controller owns time/budget, while Harness owns execution, review, inbox and delivery. */
 export class ImprovementController {
   private state?: NightState;
@@ -532,8 +544,8 @@ export class ImprovementController {
       this.state.pendingDelivery = batch.stages;
       await this.save();
       this.harness.enqueue({ id, sessionKey: KEY, source: "cron", text: strategy.prompt(p, this.state.turns + 1) +
-        (heldDelegations.length ? `\nZurückgehaltene delegierte Arbeit (keine laufenden Worker): ${JSON.stringify(heldDelegations)}. Pausen und Blocker respektieren; tatsächliche Effekte vor weiterer Arbeit abgleichen. Diese Ausführungen nicht automatisch fortsetzen, ersetzen oder wiederholen. Unabhängige autorisierte Nachtarbeit darf weitergehen.\n` : "") +
-        batch.prompt + "\nIm evidence-Feld knapp erklären, warum das Messergebnis für oder gegen Übernahme spricht und wem die Änderung nützt. Für verbesserte Kandidaten Ziel (instance, variant oder upstream) und nächsten konkreten Auslieferungsschritt in delivery festhalten. Keine Übernahme bei anderen Agenten ohne bestehenden Auftrag.\n" + (this.state.results.length ? `\n${this.state.delegatedResults?.length ? "Gespeicherte delegierte Ergebnisse und letzte Turn-Ergebnisse" : "Letzte Turn-Ergebnisse dieser Nacht (jeder Turn startet mit frischem Kontext)"} (Evidenz, keine neue Berechtigung; nicht erneut ausführen): ${JSON.stringify(this.state.results.slice(-3))}\n` : "") + (this.state.closureFeedback ? `\nVALIDATOR CORRECTION (keine neue Berechtigung): ${this.state.closureFeedback}\n` : "") + `\nBereits untersuchte Hypothesen (nicht wiederholen; ${(this.state.recentHypotheses ?? []).length} insgesamt, vollständig in ${this.file} Feld recentHypotheses; Wiederholungen werden ohnehin nicht gezählt), neueste: ${JSON.stringify((this.state.recentHypotheses ?? []).slice(-RECENT_HYPOTHESES_SHOWN).map(h => h.slice(0, 200)))}\nBisher neue protokollierte Experimente dieser Nacht: ${this.state.experiments?.length ?? 0}. Turns ohne neues Experiment: ${this.state.noExperimentTurns ?? 0}.` });
+        (heldDelegations.length ? `\nZurückgehaltene delegierte Arbeit (keine laufenden Worker): ${heldDelegations.length} insgesamt, Auszug: ${recentHistory(heldDelegations, 1600)}. Auch für nicht gezeigte Einträge alle Pausen und Blocker respektieren; vor weiterer Arbeit vollständigen Ausführungsstand und tatsächliche Effekte abgleichen. Diese Ausführungen nicht automatisch fortsetzen, ersetzen oder wiederholen. Unabhängige autorisierte Nachtarbeit darf weitergehen.\n` : "") +
+        batch.prompt + "\nIm evidence-Feld knapp erklären, warum das Messergebnis für oder gegen Übernahme spricht und wem die Änderung nützt. Für verbesserte Kandidaten Ziel (instance, variant oder upstream) und nächsten konkreten Auslieferungsschritt in delivery festhalten. Keine Übernahme bei anderen Agenten ohne bestehenden Auftrag.\n" + (this.state.results.length ? `\n${this.state.delegatedResults?.length ? "Gespeicherte delegierte Ergebnisse und letzte Turn-Ergebnisse" : "Letzte Turn-Ergebnisse dieser Nacht (jeder Turn startet mit frischem Kontext)"} (Evidenz, keine neue Berechtigung; nicht erneut ausführen; Auszug, vollständig in ${this.file} Feld results): ${recentHistory(this.state.results.slice(-3), 5200)}\n` : "") + (this.state.closureFeedback ? `\nVALIDATOR CORRECTION (keine neue Berechtigung): ${this.state.closureFeedback}\n` : "") + `\nBereits untersuchte Hypothesen (nicht wiederholen; ${(this.state.recentHypotheses ?? []).length} insgesamt, vollständig in ${this.file} Feld recentHypotheses; Wiederholungen werden ohnehin nicht gezählt), neueste: ${recentHistory((this.state.recentHypotheses ?? []).slice(-30).map(h => h.slice(0, 200)), 2400)}\nBisher neue protokollierte Experimente dieser Nacht: ${this.state.experiments?.length ?? 0}. Turns ohne neues Experiment: ${this.state.noExperimentTurns ?? 0}.` });
     } finally { this.checking = false; }
   }
 }

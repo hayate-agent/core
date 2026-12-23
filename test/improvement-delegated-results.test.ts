@@ -5,6 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import { ImprovementController } from "../src/improvement.js";
 import nightlyDefault from "../src/builtin-plugins/nightly-default.js";
+import { renderCompletionPrompt } from "../src/completion-budget.js";
+import { stepCompletionPrompt } from "../src/dispatcher-step-prompt.js";
+import { createDoneContract } from "../src/done-contract.js";
 import { Harness } from "../src/harness.js";
 import { FakeRuntime } from "./fakes.js";
 import type { Execution } from "../src/execution.js";
@@ -26,6 +29,30 @@ async function fixture(t: any, overrides = {}, now = Date.parse("2026-11-13T10:0
  const state = async () => JSON.parse(await readFile(path.join(home,"improvement/state.json"),"utf8"));
  return {home,runtime,harness,task,tasks,controller,state};
 }
+
+test("old holds cannot crowd a new delegated step out of independent review", async t => {
+ const results = ["old".repeat(1200), "界".repeat(4000), "current receipt"];
+ const f = await fixture(t, {done:false, results, recentHypotheses:Array(200).fill("界".repeat(200))}, Date.parse("2026-11-12T23:10Z"));
+ const held = Array.from({length:250}, (_,i)=>({...f.task,id:"held-"+i,status:"blocked" as const,result:undefined}));
+ f.tasks.splice(0,1,...held);
+ await f.controller.tick(); await f.harness.drained();
+ const original = f.runtime.sessions.get(KEY)!.prompts[0]!;
+ assert.match(original,/250 insgesamt/);
+ assert.match(original,/held-249/);
+ assert.match(original,/nicht automatisch fortsetzen, ersetzen oder wiederholen/);
+ assert.match(original,/current receipt/);
+ assert.deepEqual((await f.state()).results, results);
+ assert.deepEqual(f.tasks,held);
+ // Allow space for assignment, step, evidence, later-step boundary and the delivery batch.
+ const task = original + "x".repeat(11500) + "No replay.";
+ const reply = "verified ".repeat(600);
+ const prompt = renderCompletionPrompt(stepCompletionPrompt, {source:"host", sessionKey:"dispatch:test", text:task,
+   doneContract:createDoneContract(original,"step:0")}, reply, {task}, Date.now);
+ assert.ok(prompt);
+ const data = JSON.parse(prompt.slice(prompt.lastIndexOf("DATA: ") + 6));
+ assert.equal(data.task,task);
+ assert.equal(data.reply,reply);
+});
 
 test("completed child result outside window/after done is evidence, never a fresh work turn or closure",async t=>{
  const f=await fixture(t);
