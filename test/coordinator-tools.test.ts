@@ -23,7 +23,7 @@ for (const local of [false, true]) test("coordinator sees only routing tools; or
   models.registerNativeProvider(faux.provider);
   const model = faux.getModel(), pair = {model:model.provider+"/"+model.id,thinking:"off"};
   let coordinating = false, jobs = true;
-  const plugins = ["plugin_dispatch","plugin_dispatch_recovery","plugin_tasks","plugin_task_continuation",
+  const plugins = ["plugin_work","plugin_dispatch","plugin_dispatch_recovery","plugin_tasks","plugin_task_continuation",
     "plugin_skill_search","plugin_operator_rules","plugin_background_job"];
   const runtime = new PiRuntime({
     cwd, sessionsDir:path.join(cwd,"sessions"), model:pair.model, tools:["read", ...plugins], skillPaths:[],
@@ -41,7 +41,7 @@ for (const local of [false, true]) test("coordinator sees only routing tools; or
       faux.setResponses([ctx=>{
         const names = getCurrentTools(ctx.messages).map(t=>t.name);
         assert.equal(names.includes("plugin_background_job"), !active && allowed);
-        if (active) assert.deepEqual(names.sort(), plugins.slice(0,4).sort());
+        if (active) assert.deepEqual(names.sort(), plugins.slice(0,5).sort());
         else {
           assert.ok(names.includes("read") && names.includes("plugin_skill_search"));
           if (!local) assert.ok(names.includes("plugin_operator_rules"));

@@ -175,8 +175,11 @@ records an accepted upstream task boundary, not review approval of historical
 commits: the new state is pending with no approved fingerprint, based at HEAD.
 The old base, fingerprint, rounds and boundary ref/HEAD remain in history. Missing
 upstream, local-only commits, dirty work and unresolved/escalated tasks cannot
-rotate the base or reset budget. New working-turn edits remain mandatory-review
-changes even when old upstream history exceeded the unchanged 512 KiB limit.
+rotate the base during preparation. An explicit review after a passed review
+may advance to the same exact remote boundary while edits are present: it
+reviews the full pending diff against that commit, never reusing approval.
+For a branch without upstream or configured base, only an exact match to the
+remote default branch (origin/HEAD) qualifies. The 512 KiB limit still applies.
 A subsequent changed task after a successful review gets a fresh
 budget. State is serialized per repository under `<home>/reviews/<root-hash>.json`.
 Corrupt state fails closed. There is intentionally no agent-accessible budget reset

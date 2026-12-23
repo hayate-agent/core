@@ -12,7 +12,7 @@
     "cron-report-plugin.ts": "a1c09e878c3ba381f6600f7273df910b98af029419faaf4d96fd22fb8d1b1bf5",
     "cron-report-processing.ts": "08a7c26fe17c9f775d7b92bce0d330f852eb8f0ead3b6628675a3869592a9ba5",
     "cron-reports.ts": "e89fa911968b20e35d351ca6c2d217434f35dd07a46ea70f6f27bdc5ed811d59",
-    "dispatcher-plugin.ts": "0460353bfb673a7e0e4241675ef9eb872b6ab712ee8cf5869f51e2fe47ac0d0b",
+    "dispatcher-plugin.ts": "3e8f43cf490e2c275978ae1ec297fc8df4e8e4884764e599b10c734bfe325dd4",
     "execution-metadata.ts": "a19904571ba749a4821bcd47f4b9c4f496b067c553090a18cb36cc4bdd666cbc",
     "extension-manager-plugin.ts": "51ea7b167e2683b180f510a005305975afabb22819e02aa03aafbc434061200c",
     "gateway-baselines.ts": "7e4422bfef1e74ad4e767d4c88947b88082c45aeccb9b3da2193ccbff9baaa1c",
@@ -45,7 +45,7 @@
     "review-policy.ts": "f98ece923d85bd55758bc201a00b1151d99962b800541900c16594365e65d2b7",
     "review-scope.ts": "b3339cbf59042ebbcfc6d131469086eefd008279718712cd67362d1993493ce5",
     "review-summary.ts": "097d9138cfb09ff69c49e282854a8c4e13462f40e8502e5d1bb68083db8649dd",
-    "review.ts": "f635bb840eeb1c2369d46590166d5006dfb771872ae44fad2811bba64a7f62e5",
+    "review.ts": "ff8853ecf35e25f16921d0f7e1c5da708fd062f35275d5372fbbcb3d854ca37e",
     "session-observer-plugin.ts": "53de3d2a70d69f6a37ed8abfedd44ec234486a31ddfd36ee63757bb69d2d8a38",
     "session-query-plugin.ts": "715b03af8740524cb75279fc9e38f67c87bf2ac183c8caa413446b20f6dec659",
     "session-query-worker.py": "8ef96900c6d7f31d468b2cdd96e936d07e8a6f99fd6044b688ad6f89ea625115",
@@ -58,6 +58,6 @@
     "wasm-tools-plugin.ts": "438c6ac8899e283e4268f51ef451275bf16a37b584db84ee8302a26200cc70de"
   },
   "repository": "https://git.vanillacore.net/harness/plugins",
-  "revision": "d8c0d6328e29feb373f96085d0aba17f35c45942",
+  "revision": "8184d1d9608be6305dcf482234c3c65ada03dfa2",
   "schema": 1
 }

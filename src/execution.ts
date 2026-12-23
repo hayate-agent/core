@@ -77,7 +77,7 @@ export function executionRecoveryHash(task: Readonly<Execution>): string {
 /** Expected contention with a control or another claimant, not a storage failure. */
 import { graphEdges, graphReady } from './work-graph.js';
 export type AdmissionReason = 'order_unresolved'|'order_closed'|'order_missing'|'generation_mismatch'|'binding_uncertain'|'binding_revoked'|
-  'manual_stop'|'effects_unknown'|'dependency'|'backoff'|'capacity'|'expired'|'parent_active'|'question'|'claimed'|'not_ready'|'unavailable'|'technical_blocker';
+  'manual_stop'|'effects_unknown'|'retained_assessment'|'dependency'|'backoff'|'capacity'|'expired'|'parent_active'|'question'|'claimed'|'not_ready'|'unavailable'|'technical_blocker';
 type ClaimStrategy = RecoveryStrategy & {strategy:string};
 export class ExecutionClaimConflict extends Error {}
 /** New parent data invalidated a verdict, not the retained worker evidence. */
@@ -2511,9 +2511,10 @@ export class ExecutionStore {
     task.status = task.diagnosticCode === "runtime-failure" ? (task.intent ? "blocked" : "paused") : "ready";
     return true;
   }
-  control(id: string, action: "pause" | "resume" | "cancel"): Promise<void> {
+  control(id: string, action: "pause" | "resume" | "cancel", expectedHash?:string): Promise<void> {
     return this.mutate(draft => {
       const task = this.find(draft, id);
+      if(expectedHash && executionRecoveryHash(task)!==expectedHash)throw Error('Execution changed before control');
       if (["completed", "cancelled"].includes(task.status)) return;
       if (task.graph?.waitingOn && action === 'pause') { delete task.graph.waitingOn; task.status = 'ready'; }
       if (task.graph?.group === id) {

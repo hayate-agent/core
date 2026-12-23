@@ -1,6 +1,7 @@
 import { trace as routeTrace } from './benchmark/route-trace.js';
 import { PARKED_JOB_MS, renderTask, isChatOrder, mergePlanUpdate, mergeChatPlan, commitTaskOutcome, type TaskRef, type TaskTodo, type TaskOutcome } from "./task-lifecycle.js";
 import { completionFailureDetail } from "./validator.js";
+import { canReassessStall } from "./dispatcher-sequential.js";
 import { offersBackgroundJobs } from "./task-lifecycle-plugin.js";
 import { TaskToolEvidenceStore } from "./task-tool-evidence.js";
 /**
@@ -1682,10 +1683,13 @@ export class Harness {
     return !!this.opts.executionStore?.list(key).some(e => e.id === input.id &&
       e.dependency?.taskId === task.id && e.dependency.original === task.original &&
       (!task.taskRef || e.dependency.taskRef?.id === task.taskRef.id && e.dependency.taskRef.generation === task.taskRef.generation) &&
-      !e.token && !e.intent && !e.question && !e.parentStopped && !e.ownershipHold &&
-      e.recoveryEnrollment === "current" && ["paused", "blocked"].includes(e.status) &&
-      !!e.settledEffect && !!e.assessmentHold &&
-      ["assessment-waiting", "assessment-blocked"].includes(e.diagnosticCode ?? ""));
+      this.opts.executionStore!.executionTaskAllowed(e) &&
+      (e.dependency.expiresAt === undefined || e.dependency.expiresAt > this.now()) &&
+      (canReassessStall(e) || (
+        !e.token && !e.intent && !e.question && !e.parentStopped && !e.ownershipHold &&
+        e.recoveryEnrollment === "current" && ["paused", "blocked"].includes(e.status) &&
+        !!e.settledEffect && !!e.assessmentHold &&
+        ["assessment-waiting", "assessment-blocked"].includes(e.diagnosticCode ?? ""))));
   }
 
   /** Provenance only: a scoped child belongs to its task; an unscoped one may belong
@@ -4403,6 +4407,10 @@ export class Harness {
               e.question?.retainedAssessment && e.question.answer !== undefined ? {
                 retainedAssessment: { question: e.question.text.slice(0, 4000), answer: e.question.answer.slice(0, 4000) },
               } : {}),
+            ...(canReassessStall(e) ? {
+              retainedReport: (JSON.parse(e.checkpoint!).assessment.reply as string).slice(0, 8000),
+              next: "Use plugin_dispatch decide with new evidence on this same execution. No effect replay.",
+            } : {}),
             intent: e.intent && { key: e.intent.key, replay: e.intent.replay, settled: e.intent.result !== undefined },
             settledEffect: e.settledEffect && { key: e.settledEffect.key,
               result: e.settledEffect.result.slice(0, 8000), truncated: e.settledEffect.result.length > 8000 }, parentStopped: e.parentStopped }))

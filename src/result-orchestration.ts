@@ -2,7 +2,7 @@ import type { Harness } from "./harness.js";
 import { ToolGuardError } from "./tool-guard-error.js";
 import { repetitions } from "./repetition-budget.js";
 
-const orchestration = new Set(["plugin_worker_tasks", "plugin_dispatch", "plugin_subagent", "plugin_loop", "plugin_task_continuation", "plugin_improvement_evaluate"]);
+const orchestration = new Set(["plugin_work", "plugin_worker_tasks", "plugin_dispatch", "plugin_subagent", "plugin_loop", "plugin_task_continuation", "plugin_improvement_evaluate"]);
 
 /** Validate stored provenance, not natural-language scope. Main reasons within
  * the original mandate; permissions, approvals, review and worker gates remain. */

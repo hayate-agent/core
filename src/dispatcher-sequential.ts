@@ -361,6 +361,14 @@ function readState(task: Readonly<Execution>): SequentialState | undefined | "in
   } catch { return "invalid"; }
 }
 
+/** The current parent may supply evidence, not replay the retained effect. */
+export function canReassessStall(task: Readonly<Execution>): boolean {
+  return task.status === "blocked" && task.diagnosticCode === "assessment-stalled" &&
+    task.strategy === "sequential" && task.strategyVersion === 1 && !!task.intent &&
+    !task.token && !task.question && !task.parentStopped && !task.ownershipHold && !task.graph &&
+    task.recoveryEnrollment === "current" && !task.recoveryReason && hasRetirableAssessment(task);
+}
+
 /** A host-retained assessment, not an interrupted effect. The outcome digest
  * covers pre-projection evidence; the owner also pins the exact saved bytes. */
 export function hasRetirableAssessment(task: Readonly<Execution>): boolean {
