@@ -6,6 +6,7 @@ import type { CompletionAuthorization, CompletionPrompt, CompletionDiagnosticSin
 import { ValidatorRegistry, completionFailureDetail, reassessmentPrompt } from "./validator.js";
 import { renderCompletionPrompt } from "./completion-budget.js";
 import { createHash } from "node:crypto";
+import { decisionState } from './builtin-plugins/typesafe-decision-plugin.js';
 import { acceptanceGap } from "./done-contract.js";
 import { assessCompletion as validate, legacyLLMProvider } from "./builtin-plugins/completion-validator-plugin.js";
 export type { CompletionAuthorization, CompletionDiagnostic, CompletionDiagnosticSink, CompletionPrompt } from "./validator.js";
@@ -16,9 +17,13 @@ export const DEFAULT_COMPLETION_TIMEOUT_MS = 120000;
 export function completionTimeout(configured?: number): number { return configured ?? DEFAULT_COMPLETION_TIMEOUT_MS; }
 /** Non-authorizing policy identity: changed provider/budget permits ONE fresh
  * read-only assessment, not effect replay or reset of productive budgets. */
+export function privateToolBatch(tools:NonNullable<Inbound['completionContext']>['tools']) {
+  return !!tools?.some(tool=>!decisionState({promptText:JSON.stringify(tool)} as Parameters<typeof decisionState>[0]));
+}
 export function assessmentPolicyStamp(registry?: ValidatorRegistry, settings?: unknown, timeoutMs = DEFAULT_COMPLETION_TIMEOUT_MS): string | undefined {
   let p; try { p = registry?.current; } catch { return; } if (!p) return;
-  return `assessment-boundary-v5:${createHash("sha256").update(JSON.stringify([p.name, p.version, p.maxPromptBytes ?? 56000, p.maxAuthorityPromptBytes, timeoutMs, settings])).digest("hex")}`;
+  const version = p.name === 'typesafe-dispatch' ? 6 : 5;
+  return `assessment-boundary-v${version}:${createHash("sha256").update(JSON.stringify([p.name, p.version, p.maxPromptBytes ?? 56000, p.maxAuthorityPromptBytes, timeoutMs, settings])).digest("hex")}`;
 }
 
 /** Model judge used once when a non-model classifier answers "uncertain". */
@@ -101,7 +106,15 @@ export async function assessCompletion(backend: ReviewBackend, input: Inbound, r
   const strategy = accountingRequired ? ((...args: Parameters<CompletionPrompt>) => `${promptStrategy(...args)}\nHOST REPETITION REVIEW: A repetition count signals missing advancement evidence, not proof of futile work or revoked authority. Independently compare concrete retained outcomes, previous attempts and the open acceptance criterion. For continue, include repetitionReview:{evidence:string,reason:string}: cite specific existing evidence and explain why this exact next action is useful and not replay of a failed/unchanged approach. A genuinely useful diagnostic or alternative step may be admitted without claiming a completed milestone. Keep the SAME evidence/reason for the SAME substantive justification; changing wording is not new evidence. If all safe approaches are exhausted and another attempt would change neither evidence nor outcome, return blocked with the specific evidence. An assessment error/unknown is uncertain, not semantic blockage; real stops, dependencies, deadlines and uncertain effects still bind.\nHOST PROGRESS ACCOUNTING: In the independent model response, include progress:{advanced:boolean,fingerprint:string} for every decided verdict. Compare THIS turn's actual evidence with the retained prior results. A newly verified diagnosis, base/candidate comparison, test correction, research conclusion or delivered outcome can advance the authorized work even when the default Git cwd is unchanged and publication is still pending. Merely running checks, writing a report, rewording a next step, repeated unchanged results, timestamps and durations do not. Use advanced=false if no distinct advancement is evidenced. For the same substantive outcome keep the SAME fingerprint: 1-200 ASCII letters/digits/spaces or ._:/-, starting with a letter/digit. This accounting is independent of permission: preserve the original scope, real stops, dependency holds and acceptance gap; never manufacture progress to avoid a hold.`) : promptStrategy;
   let prompt: string | undefined;
   try {
-    prompt = renderCompletionPrompt(strategy, input, reply, authorization!, now, provider.maxPromptBytes);
+    // Optional raw tool transcripts may contain credentials, including in
+    // adjacent calls/results. Drop the whole batch before either budget pass.
+    // Never edit the report, mandate or contract; the provider still checks
+    // the complete rendered export and no other provider sees refused data.
+    const tools=input.completionContext?.tools;
+    const projection=provider.name==='typesafe-dispatch' && tools && privateToolBatch(tools)
+      ? {...input,completionContext:{...input.completionContext!,tools:tools.map(({name,error})=>({name,error,omitted:true as const}))}}
+      : input;
+    prompt = renderCompletionPrompt(strategy, projection, reply, authorization!, now, provider.maxPromptBytes);
     // A provider's declared bound remains hard unless its trusted binding
     // explicitly opts into a larger authority budget backed by its transport.
     // Authority is never shortened; optional evidence is still projected.
@@ -109,7 +122,7 @@ export async function assessCompletion(backend: ReviewBackend, input: Inbound, r
     // Use the explicitly advertised ceiling before freezing the shared judge input.
     const clipped = () => prompt?.includes('[reply truncated]') || prompt?.includes('[reply omitted: prompt budget]');
     if (provider.maxAuthorityPromptBytes !== undefined && (prompt === undefined || clipped()))
-      prompt = renderCompletionPrompt(strategy, input, reply, authorization!, now, provider.maxAuthorityPromptBytes) ?? prompt;
+      prompt = renderCompletionPrompt(strategy, projection, reply, authorization!, now, provider.maxAuthorityPromptBytes) ?? prompt;
   }
   catch { diagnostic?.("unavailable"); return; }
   if (prompt === undefined) { diagnostic?.("unavailable"); return; }

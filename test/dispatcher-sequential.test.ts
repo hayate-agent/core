@@ -11,7 +11,7 @@ import { ValidatorRegistry } from "../src/validator.js";
 import { Dispatcher } from "../src/dispatcher.js";
 import { ExecutionStore, executionRecoveryHash, type ExecutionEvent } from "../src/execution.js";
 import { Harness } from "../src/harness.js";
-import { evidencePlan, freezeOpenContracts, reviseOpenPlan, dispatchPlanView, parsePlan, parsePlanned, planPrompt, stepStatus, validatorRole, crossCheckRole, type SequentialState } from "../src/dispatcher-sequential.js";
+import { ownershipInvestigation, evidencePlan, freezeOpenContracts, reviseOpenPlan, dispatchPlanView, parsePlan, parsePlanned, planPrompt, stepStatus, validatorRole, crossCheckRole, type SequentialState } from "../src/dispatcher-sequential.js";
 import { FakeRuntime } from "./fakes.js";
 import { parseSwarm, swarmDeliverable, swarmWritesDisjoint, classifySwarmAnswer, swarmToolDenial } from "../src/dispatcher-swarm.js";
 import { mkdtempSync, mkdirSync, symlinkSync, realpathSync, rmSync, writeFileSync, linkSync } from "node:fs";
@@ -32,6 +32,13 @@ const steps = (...list: Array<[string, string]>) => JSON.stringify({ steps: list
 
 import { RouteTrace } from '../src/benchmark/route-trace.js';
 import { fixedStep, fixedRequestId, decideWork, type FixedRead } from '../src/work-routing.js';
+test('unknown process ownership is an investigation, never a request to waive the check',()=>{
+ const report='Observed two processes.\nSTEP-STATUS: question: Darf ich die Prozesse PID 1097 und PID 662097 beenden, obwohl ihre Zugehörigkeit zur Testinstanz nicht eindeutig belegt ist?';
+ const result=ownershipInvestigation(report);
+ assert.ok(result.startsWith(report));assert.match(result,/STEP-STATUS: progress: No process termination approved/);
+ assert.equal(stepStatus(result),undefined);assert.equal(ownershipInvestigation(result),result);
+ for(const text of ['STEP-STATUS: question: Darf ich den produktiven Dienst stoppen?', 'STEP-STATUS: question: Who owns this deployment?', 'STEP-STATUS: complete'])assert.equal(ownershipInvestigation(text),text);
+});
 interface Script { rawAcceptance?: boolean; ready?: string | (() => Promise<string>); verdictDelayMs?: number; verdict?: string | ((prompt: string) => string | Promise<string>); toolEvents?: (prompt: string) => Array<{ name: string; detail: string; result: string; error?: boolean }>; plan?: string | (() => string); worker?: (prompt: string, model?: string, key?: string) => string | Promise<string>; tools?: (prompt: string) => number }
 const fixtureCleanup = new WeakMap<import("node:test").TestContext, Array<{ home: string; stop(): Promise<void> }>>();
 function retainFixture(t: import("node:test").TestContext, fixture: { home: string; stop(): Promise<void> }): void {
@@ -2336,6 +2343,27 @@ test('two format errors keep the configured judge, contract and budget without i
   for(const prompt of env.calls.review) { assert.ok(prompt.includes(saved.contracts!['0'].version)); assert.match(prompt,/content/); }
 });
 
+test('v5 exhausted private tool evidence gets one v6 assessment, never a worker replay',async t=>{
+ const validators=new ValidatorRegistry();let checks=0;
+ validators.register({apiVersion:1,name:'typesafe-dispatch',version:1,requiresModel:false,async assess(req){
+  checks++; assert.ok(!req.promptText.includes('synthetic-secret')); return checks>6?{state:'completed'}:undefined;
+ }});validators.select('typesafe-dispatch');
+ const f=await setup(t,{plan:steps(['Inspect metadata','simple']),toolEvents:()=>[{name:'bash',detail:'Authorization: Bearer synthetic-secret',result:'metadata'}]},{validators});
+ let row=await f.run('Inspect metadata');
+ for(let i=1;i<6;i++)row=await f.retry(row.id);
+ assert.equal(row.status,'blocked');assert.equal(checks,6);
+ const cp=JSON.parse(row.checkpoint!);assert.equal(cp.assessment.receipt.owner,'runtime-operator');
+ cp.assessmentPolicy=cp.assessmentPolicy.replace('boundary-v6:', 'boundary-v5:');
+ const task={...row,plannedRoute:{version:1 as const,main:'p/main',validator:'p/review',planner:'p/plan',workers:['p/cheap'],decisions:'a'.repeat(64)},checkpoint:JSON.stringify(cp)};
+ const refresh=f.bridge.sequential.refreshAssessment!;
+ assert.equal(refresh({...task,checkpoint:row.checkpoint},Date.now()),undefined);
+ assert.equal(refresh({...task,recoverySession:'unrelated'},Date.now()),undefined);
+ const result=refresh(task,Date.now());assert.ok(result);
+ const next=JSON.parse(result.checkpoint);assert.equal(next.assessment.receipt.attempts,6);
+ assert.equal(next.assessment.receipt.privateReview,true);assert.equal(next.assessment.receipt.owner,undefined);
+ assert.equal(refresh({...task,checkpoint:result.checkpoint},Date.now()),undefined);
+ assert.equal(f.calls.worker.length,1);
+});
 test("six technical failures persist a technical blocker even if Main never receives it", async t => {
   let checks = 0;
   const env = await setup(t, { verdict: () => ++checks <= 6 ? 'invalid' : '{"state":"completed"}' });

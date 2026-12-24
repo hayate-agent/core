@@ -23,6 +23,11 @@ export async function interactionPlan(task:Execution,question:string,text:string
   const title=task.input.replace(/\s+/g,' ').slice(0,160);
   let kind:InteractionKind='uncertain';
   const interrogative=/[?？¿]|^(?:warum|wieso|weshalb|welche\w*|was|wo\w*|wie|hast du|kannst du|könntest du|why|what|how|which|have you|can you|could you)\b/i.test(text.trim());
+  // Generic assent must not select between alternatives.
+  const assent=/^(?:ja,?\s+(?:bitte\s+)?(?:machen|mach das|mach es)|yes,?\s+(?:do it|go ahead))[.!]*$/i.test(text.trim());
+  const prompt=question.trim();
+  const parts=prompt.split(/\b(?:oder|or|beziehungsweise|bzw)\b\.?/i);
+  const alternatives=/\b(?:rather than|instead|versus|alternatively|anstatt|statt|alternativ|wahlweise|entweder|either)\b|[;/|]/i.test(prompt);
   if(judge && !/bearer\s+|(?:password|token|secret)\s*[:=]|BEGIN .*PRIVATE KEY/i.test(question+text))try{
     const signal=AbortSignal.timeout(6000);
     const choice=await judge(JSON.stringify({title,question,reply:text}),signal);
@@ -34,8 +39,17 @@ export async function interactionPlan(task:Execution,question:string,text:string
   const discourse=['clarification','investigation','objection'].includes(kind);
   // Classification is not consent. The explicit answer button supplies intent;
   // a bare yes/no is usable only with one unambiguous question.
-  const ambiguousChoice=definite && (/\b(?:oder|or)\b/i.test(question)|| (question.match(/[?？]/g)?.length??0)>1 ||
+  const ambiguousChoice=(definite || assent) && (alternatives || parts.length>1 || (question.match(/[?？]/g)?.length??0)>1 ||
     /^(?:who|which|why|what|how|wer|welch\w*|warum|wie|was)\b/i.test(question.trim()));
+  // Resolve a direct affirmative to a single permission request. If the
+  // worker appended a restrictive fallback, expose the exact proposal rather
+  // than letting free-form assistant prose define what a later yes means.
+  const proposal = !alternatives && !task.question?.swarm && mode!=='ask' &&
+    /^Darf ich /i.test(prompt) && parts.length===2 && !/[?？]|\b(?:nicht|kein\w*|falls|wenn)\b/i.test(parts[0]!) &&
+    /^\s*soll ich (?:die (?:Prüfung|Tests?) |mich )?auf (?:die )?(?:bestehenden?|vorhandenen?) [\p{L}-]+ beschränken, ohne (?:deren|die) [\p{L}-]+ (?:dauerhaft )?zu ändern\?$/iu.test(parts[1]!)
+      ? parts[0]!.trim().replace(/,$/,'')+'?' : undefined;
+  if(proposal && text.trim()==='Ja, bitte: '+proposal.slice(0,-1).replace(/^Darf ich /i,''))return {kind:'approval' as const,discuss:false,title,question,instructions:''};
+  if(proposal && assent)return {kind:'clarification' as const,discuss:true,title,question,proposal,instructions:'Reply with this exact single question only, without paraphrasing or additional actions: '+JSON.stringify(proposal)};
   const discuss=mode==='ask'||interrogative||ambiguousChoice||ambiguous||
     (mode!=='confirm' && (discourse || kind==='uncertain' || mode==='auto' && !definite));
   if(!discuss)return {kind,discuss,title,question,instructions:''};

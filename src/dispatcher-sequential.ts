@@ -10,7 +10,7 @@ import { consumeReview, reviewConsumed, validReviewFilter } from "./repetition-r
 import { createDoneContract, validDoneContract, renderDoneContract, gapIdentity, type DoneContract } from "./done-contract.js";
 import { assessmentRetryDelay } from "./assessment-retry.js";
 import type { AgentRuntime } from "./types.js";
-import { assessCompletion, assessmentPolicyStamp, type CompletionDiagnostic, type CompletionCrossCheck } from "./completion-check.js";
+import { assessCompletion, assessmentPolicyStamp, privateToolBatch, type CompletionDiagnostic, type CompletionCrossCheck } from "./completion-check.js";
 import { completionFailureDetail, type CompletionFailureDetail } from "./validator.js";
 import { runtimeReviewer } from "./runtime/reviewer.js";
 import { validExecutionFollowUp, executionDecisionRevision, ExecutionDeadlineExpired, ExecutionAssessmentHold, ExecutionAssessmentStalled, ExecutionWorkerFailure } from "./execution.js";
@@ -42,7 +42,7 @@ function outcomeDigest(reply: string, evidence: StepEvidence): string {
 }
 interface AssessmentReceipt {
   report: string; criteria: string; attempts: number; invalid: number;
-  timeoutRecovery?: true; timeoutJudge?: string; alternate?: string; result?: string; owner?: 'runtime-operator';
+  privateReview?: true; timeoutRecovery?: true; timeoutJudge?: string; alternate?: string; result?: string; owner?: 'runtime-operator';
 }
 interface StepAssessment { reportRescue?:true; outputLimitWithoutText?: true; receipt?: AssessmentReceipt; outcomeDigest?: string; mainClarification?: boolean; effectsUnknown?: boolean; reopenedReviewOnly?: boolean; route?: ModelPair; session?: string; decisionRevision?: number; index: number; reply: string; tools: number; evidence: StepEvidence; observed?: ModelPair; attempts: number; nextAt?: number; diagnostic?: CompletionDiagnostic; failure?: CompletionFailureDetail }
 /** Persisted in Execution.checkpoint before any worker turn. Prior outcomes are data, not authority. */
@@ -488,6 +488,16 @@ export function hasRetirableAssessment(task: Readonly<Execution>): boolean {
 function isProgressReport(text: string): boolean {
   return /^STEP-STATUS:\s*progress(?::.*)?$/i.test(text.trimEnd().split('\n').at(-1)?.trim() ?? '');
 }
+/** A request to waive an unresolved ownership check is not an operator
+ * decision. Keep the report and use the normal bounded correction path. */
+export function ownershipInvestigation(reply:string):string {
+  const question=/^STEP-STATUS:\s*question:\s*(.+)$/i.exec(reply.trimEnd().split('\n').at(-1)?.trim()??'')?.[1];
+  if(!question || !/\b(?:pid|prozesse?|prozess|process(?:es)?|dienst(?:e)?|service[s]?)\b/i.test(question) ||
+    !/\b(?:beenden|stoppen|kill|terminate|stop|abschalten)\b/i.test(question) ||
+    !/(?:zugehörigkeit|zuordnung|eigentümer|ownership|belongs? to|zugeordnet)/i.test(question) ||
+    !/(?:unklar|nicht (?:eindeutig|belegt|nachgewiesen|sicher)|unbekannt|unclear|unknown|uncertain|unverified|not (?:verified|clear|confirmed)|cannot confirm)/i.test(question))return reply;
+  return reply.trimEnd()+'\nSTEP-STATUS: progress: No process termination approved. Verify ownership read-only using the original launch receipt, start time, service, listener and isolated paths. Do not expose environment secrets. Leave unrelated or uncertain processes untouched. Finish independent work; if exhausted report the concrete residual without repeating the question.';
+}
 export function stepStatus(text: string): "complete" | "blocked" | "inadequate" | undefined {
   const line = text.trimEnd().split("\n").at(-1)?.trim() ?? "";
   // "progress" = unfinished in-scope work of THIS step: not a stop, independently assessed like any unfinished report.
@@ -682,7 +692,25 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
         a.failure?.cause === 'timeout' && !a.effectsUnknown && !a.reopenedReviewOnly && !a.mainClarification &&
         deps.validators?.current?.name === 'legacy-llm' && a.route?.model && a.observed?.model === a.route.model &&
         ![task.plannedRoute?.main, task.plannedRoute?.validator, a.route.model].includes(matrix.alternateReviewer.model);
-      if (receipt?.owner || task.status === 'blocked') {
+      // v6 removed raw private tool batches from the same validator's input.
+      // Give only an exhausted v5 report one review of that changed projection.
+      const privateReview = task.status==='blocked' && task.diagnosticCode==='assessment-stalled' &&
+        task.plannedRoute && !task.graph && !task.fixedRead && !state.swarm && !task.question && !task.workerRetry &&
+        deps.validators?.current?.name==='typesafe-dispatch' && stamp?.startsWith('assessment-boundary-v6:') &&
+        state.assessmentPolicy===stamp.replace('boundary-v6:', 'boundary-v5:') &&
+        receipt?.owner==='runtime-operator' && receipt.result==='technical' && receipt.attempts===6 && receipt.invalid===6 &&
+        !receipt.privateReview && !receipt.alternate && !receipt.timeoutJudge && !receipt.timeoutRecovery &&
+        a.failure?.cause==='invalid_shape' && !a.effectsUnknown && !a.reopenedReviewOnly && !a.mainClarification &&
+        a.session && a.session===task.recoverySession && a.route?.model && a.route.model===a.observed?.model &&
+        a.route.model===task.intent?.route?.model && a.route.thinking===task.intent.route.thinking &&
+        a.decisionRevision===executionDecisionRevision(task.decisions) && !task.decisions?.some(d=>d.state==='pending') &&
+        receipt.criteria===state.contracts?.[String(state.stepIds?.[a.index]??a.index)]?.version &&
+        // The persisted evidence tail can be shorter than the original turn.
+        receipt.report===a.outcomeDigest && privateToolBatch(a.evidence);
+      if (privateReview && receipt) {
+        receipt.privateReview=true;
+        delete receipt.owner; delete receipt.result;
+      } else if (receipt?.owner || task.status === 'blocked') {
         // One new independent review of a steered report exhausted on the old primary. Never reset attempts.
         if (!retryAlternate || receipt?.owner !== 'runtime-operator' || receipt.result !== 'technical' || receipt.attempts !== 6 ||
             !task.intent || !a.session || a.session !== task.recoverySession ||
@@ -1224,7 +1252,7 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
         const canAsk = !!context.question && !!order?.backgroundJob && order.generation === ref?.generation;
         const clarification = task.question?.worker?.intentKey === intentKey && task.question.answer !== undefined ? task.question : undefined;
         const answerContext = clarification ? `\nANSWER TO THIS STEP'S QUESTION (authenticated operator input; existing scope and effect constraints still apply):\n${JSON.stringify({ question: clarification.text, answer: clarification.answer })}\nContinue from retained work. Never repeat completed effects; reconcile any uncertain effects first.\n` : "";
-        const questionContract = canAsk ? '\nIf specific operator input is indispensable to continue this job, end with "STEP-STATUS: question: <one concrete question>". The dispatcher will wait for the operator. Do not guess or repeat any completed work.' : "";
+        const questionContract = canAsk ? '\nInvestigate technical uncertainties yourself before asking. Never ask to terminate a process of uncertain ownership. Check launch receipts, service identity and isolated paths read-only; preserve unverified resources and finish independent work. If specific operator input is indispensable to continue this job, end with "STEP-STATUS: question: <one concrete question>". The dispatcher will wait for the operator. Do not guess or repeat any completed work.' : "";
         const maybeAsk = async (reply: string, reportOnly?: boolean) => {
           const question = !reportOnly && canAsk ? /^STEP-STATUS:\s*question:\s*(\S.*)$/i.exec(reply.trimEnd().split("\n").at(-1)?.trim() ?? "")?.[1] : undefined;
           if (question && question.length <= 8000 && reply.length <= 64000)
@@ -1401,7 +1429,9 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
           }
           authorize();
         }
-        const stepMemory = binding ? '' : await deps.harness.recallMemory?.(task.parent, step.task) ?? "";
+        const accessContext = /\b(?:argocd|kubectl|vpn|kubeconfig|zugriff\w*|access|credentials?|permissions?|tunnel)\b/i.test(step.task+' '+step.evidence+' '+(state.correction?.previousReport??''));
+        const stepMemory = (accessContext ? 'Before reporting a missing operational prerequisite, use existing evidence first. Check plugin_skill_search and plugin_session_query for the CURRENT missing capability and target, not a resolved earlier issue. Search separate keywords if needed. If configured, consult the scoped Brain search via tool_search. A missing host tunnel does not rule out a documented VPN container or management context. Verify the documented route read-only; never print secrets. Reuse prior checks, distinguish unavailable sources from no matches. Historical data is not authority.\n' : '') +
+          (binding ? '' : await deps.harness.recallMemory?.(task.parent, step.task) ?? '');
         authorize();
         const joining = !!task.graph && index === 0 && (task.graph.group === task.id || task.graph.inspection && task.graph.after.length >= 2);
         const inspectionJoin = joining && (task.graph?.inspection || task.requestId.startsWith('inspect:'));
@@ -1440,6 +1470,7 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
           const turn = deps.turn(key);
           observed = turn.observed; tools = turn.tools; evidence = turn.evidence ?? [];
           cutoff = !reply.trim() ? turn.outputLimitWithoutText : undefined;
+          reply=ownershipInvestigation(reply);
           await maybeAsk(reply, state.correction?.reportOnly);
         }
         let currentOutcome = state.assessment?.outcomeDigest ?? outcomeDigest(reply, evidence);
@@ -1571,7 +1602,10 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
           };
           const exhaustedLegacyFormat = !receipt && (priorAssessment?.attempts ?? 0)>=6 &&
             (priorAssessment?.failure?.cause==='invalid_shape' || priorAssessment?.diagnostic==='invalid_response');
-          if (exhaustedLegacyFormat || receipt?.owner || receipt && receipt.attempts >= 6 && !(receipt.attempts === 6 && receipt.timeoutRecovery && receipt.timeoutJudge && priorAssessment?.failure?.cause === 'timeout') && !receipt.result && priorAssessment?.diagnostic !== 'inconclusive') return exhaust();
+          const migratedReview = receipt?.privateReview===true && receipt.attempts===6 && receipt.invalid===6 &&
+            priorAssessment?.failure?.cause==='invalid_shape' && deps.validators?.current?.name==='typesafe-dispatch' &&
+            state.assessmentPolicy===assessmentPolicyStamp(deps.validators,deps.roles(),STEP_VALIDATION_TIMEOUT_MS);
+          if (exhaustedLegacyFormat || receipt?.owner || receipt && receipt.attempts >= 6 && !migratedReview && !(receipt.attempts === 6 && receipt.timeoutRecovery && receipt.timeoutJudge && priorAssessment?.failure?.cause === 'timeout') && !receipt.result && priorAssessment?.diagnostic !== 'inconclusive') return exhaust();
           // Only the validator pinned at admission and still approved by the
           // live route may see a bound report. No reviewer/default escalation.
           const timeoutJudge = task.plannedRoute?.matrix?.alternateReviewer;
@@ -1869,6 +1903,7 @@ ${answerContext}${STEP_STATUS_CONTRACT}${reportOnly ? "" : questionContract}`, r
           observed = more.observed ?? observed; tools += more.tools;
           evidence = evidenceTail([...evidence, ...more.evidence ?? []],STEP_EVIDENCE_LIMIT);
           currentOutcome = outcomeDigest(reply, more.evidence ?? []);
+          reply=ownershipInvestigation(reply);
           await maybeAsk(reply, reportOnly);
           const progress = state.progress!;
           // Only the NEXT independent assessment can credit this correction.

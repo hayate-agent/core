@@ -121,6 +121,18 @@ for (const consumer of ["Validator", "Dispatcher"]) test(`registered ${consumer}
   assert.equal(fallbackCalls, 0);
 });
 
+test('private tool transcripts stay local on expanded dispatch review, exact report remains guarded',async t=>{
+ const env=await fixture(t);
+ const tools=[{name:'bash',error:false,call:'Authorization: Bearer synthetic-secret',result:'sibling-private'},{name:'read',error:true,result:'other-private'}];
+ const input={id:'validate:credentials:0',source:'host' as const,sessionKey:'mem:test',text:'audit',completionContext:{recent:[],tasks:[],tools}};
+ const check=(reply:string)=>assessCompletion(forbiddenBackend,input,reply,{task:'inspect'},new AbortController().signal,
+   undefined,Date.now,(i,r)=>'x'.repeat(24500)+JSON.stringify(i.completionContext?.tools)+r,undefined,2000,env.host.dispatchDecisions);
+ assert.equal((await check('scope metadata verified'))?.state,'completed');
+ const state=env.requests[0].body.state;
+ assert.match(state,/scope metadata verified/);assert.match(state,/"omitted":true/);assert.doesNotMatch(state,/synthetic-secret|sibling-private|other-private/);
+ assert.equal(tools[1]!.result,'other-private');
+ assert.equal(await check('token=synthetic-secret'),undefined);assert.equal(env.requests.length,1);
+});
 test('clipped handoffs use the transport budget, retain their tail and refuse actual credential assignments', async t => {
   const env = await fixture(t);
   const input = { id: 'validate:retained:0', source: 'host' as const, sessionKey:'mem:report', text:'check' };

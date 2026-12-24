@@ -24,6 +24,14 @@ const api = (tools: Map<string, unknown>) => ({
   registerTool: (tool: unknown) => { tools.set((tool as any).name, tool); },
 } as any);
 
+test('worker keyword lists find installed skills and own-scope recipes',async()=>{
+ const tools=new Map<string,any>();
+ const catalog={refresh:async()=>{},skills:[{name:'govstack-vpn',description:'kubectl via management',filePath:'/vpn/SKILL.md'}]} as any;
+ await skillSearchPlugin(catalog,async(key,q)=>key==='own' && q==='vpn'?[{name:'hub-access',description:'hub',revision:'abc'}]:[]).activate(api(tools));
+ const run=(sessionKey:string)=>tools.get('plugin_skill_search').execute({query:'kubectl VPN container task path govstack'},{sessionKey});
+ assert.match(await run('own'),/govstack-vpn.*hub-access/s);
+ assert.doesNotMatch(await run('other'),/hub-access/);
+});
 test("plugin_skill_search matches skills by keyword and reports misses", async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "skill-search-")); t.after(() => rm(home, { recursive: true, force: true }));
   const catalog = await catalogWith(t, home, "web-search", "Search the web and fetch results with firecrawl/playwright");

@@ -39,6 +39,22 @@ export function skillSearchPlugin(catalog: SkillCatalog, learned?: LearnedRecipe
         }
         // Learned recipes stay in the caller's own scope; never another conversation's.
         const recipes = learned && q ? await learned(context.sessionKey, q, limit).catch(() => []) : [];
+        // Preserve exact phrase searches. Long keyword lists from workers
+        // otherwise miss even an installed skill named in the query.
+        const terms = [...new Set(q.split(/\s+/).filter(t=>t.length>=3))];
+        if (!hits.length && !recipes.length && terms.length>=3) {
+          const ranked = catalog.skills.map(s=>({s,score:terms.filter(t=>
+            s.name.toLowerCase().includes(t)||s.description.toLowerCase().includes(t)).length}))
+            .filter(x=>x.score).sort((a,b)=>b.score-a.score);
+          for(const {s} of ranked.slice(0,Math.trunc(limit)))hits.push({name:s.name,description:s.description,filePath:s.filePath});
+          if(learned)for(const term of terms.slice(0,8)){
+            for(const recipe of await learned(context.sessionKey,term,limit).catch(()=>[])){
+              if(!recipes.some(r=>r.name===recipe.name))recipes.push(recipe);
+              if(recipes.length>=limit)break;
+            }
+            if(recipes.length>=limit)break;
+          }
+        }
         const learnedText = recipes.length
           ? `\nLearned recipes (your scope; update with plugin_skill_learn using this revision as expectedRevision):\n${JSON.stringify(recipes, null, 2)}`
           : "";
