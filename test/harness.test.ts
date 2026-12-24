@@ -1194,6 +1194,15 @@ test("completion fallback is invoked with a live signal and queues one durable f
   await h.stop(1000);
 });
 
+test('bound dispatcher discussion never spawns a second completion loop', async () => {
+  let turns=0, checks=0;
+  const h=new Harness({runtime:new FakeRuntime(()=>{turns++;return 'Here is the explanation.'}),tickMs:60000,
+    completionCheck:async()=>++checks===1?{state:'continue',next:'check the same assignment again'}:undefined});
+  h.addChannel(new MemoryChannel());h.onStateChange=async()=>{};
+  await h.submit({...msg('Why is access required?'),dispatchDialog:{id:'11111111-2222-4333-8444-555555555555',ref:'a'.repeat(64),kind:'clarification'}});
+  await h.drained();assert.equal(turns,1);assert.equal(checks,0);assert.equal(h.state('mem:room1').queue.length,0);
+  assert.equal(h.state('mem:room1').tasks?.length??0,0);await h.stop(1000);
+});
 test("completion result cannot override a pause arriving during assessment", async () => {
   let turns = 0;
   const h = new Harness({ runtime: new FakeRuntime(() => { turns++; return "unfinished"; }), tickMs: 60000,

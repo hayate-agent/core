@@ -3,7 +3,7 @@ import { trace as routeTrace } from './benchmark/route-trace.js';
 import { graphEdges, planEdges, graphPrompt, prerequisiteEvidence } from './work-graph.js';
 import { correctionScope, PLAN_ONLY, type ScopeJudge } from './correction-scope.js';
 import { ExecutionClaimConflict, PlanningFailure, PlanRevisionFailure } from './execution.js';
-import { ciWaits } from './ci-wait.js';
+import { ciWaits, evidenceTail } from './ci-wait.js';
 import { archiveCompletedPrefix, validPlanHistory } from "./rolling-plan.js";
 import { createHash } from "node:crypto";
 import { consumeReview, reviewConsumed, validReviewFilter } from "./repetition-review.js";
@@ -1454,7 +1454,7 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
           const previous = retained.correction?.previousReport;
           if (previous && previous.length > 1500 && (stepStatus(previous) !== "complete" || JSON.stringify(retained).length > 55000))
             retained.correction!.previousReport = previous.slice(0, 900) + "\n[prior report excerpt]\n" + previous.slice(-500);
-          const boundedEvidence = evidence.slice(-STEP_EVIDENCE_LIMIT).map(e => ({
+          const boundedEvidence = evidenceTail(evidence,STEP_EVIDENCE_LIMIT).map(e => ({
             name: e.name.slice(0, 80), error: !!e.error,
             ...(e.call !== undefined ? { call: e.call.slice(0, 400) } : {}),
             ...(e.result !== undefined ? { result: e.result.slice(0, 600) } : {}),
@@ -1867,7 +1867,7 @@ ${answerContext}${STEP_STATUS_CONTRACT}${reportOnly ? "" : questionContract}`, r
           const more = deps.turn(key);
           cutoff = !reply.trim() ? more.outputLimitWithoutText : undefined;
           observed = more.observed ?? observed; tools += more.tools;
-          evidence = [...evidence, ...more.evidence ?? []].slice(-STEP_EVIDENCE_LIMIT);
+          evidence = evidenceTail([...evidence, ...more.evidence ?? []],STEP_EVIDENCE_LIMIT);
           currentOutcome = outcomeDigest(reply, more.evidence ?? []);
           await maybeAsk(reply, reportOnly);
           const progress = state.progress!;

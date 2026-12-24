@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ciWait,ciWaits,ciResult} from '../src/ci-wait.js';
+import {ciWait,ciWaits,ciResult,evidenceTail} from '../src/ci-wait.js';
 import type {Execution} from '../src/execution.js';
 import {Dispatcher} from '../src/dispatcher.js';
 import {McpManagement} from '../src/mcp-management.js';
@@ -9,6 +9,15 @@ import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 const item={commit_sha:'1'.repeat(40),html_url:'https://forge.example/team/project/actions/runs/123',index_in_repo:123,status:'running'};
+test('run observations survive both tail limits across intervening diagnostics',()=>{
+ const observation=(repo:string)=>({name:'mcp__forgejo_vanillacore__ci_runs',call:JSON.stringify({repo}),result:JSON.stringify({items:[item]})});
+ const a=observation('team/plugins'),b=observation('team/webui');
+ const noise=Array.from({length:50},()=>({name:'read'}));
+ let tail=[a] as Array<{name:string;call?:string;result?:string}>;
+ for(const row of [...noise,b,...noise])tail=evidenceTail([...tail,row],12);
+ const step=evidenceTail([...tail,...noise],36);
+ assert.equal(tail.length,12);assert.equal(step.length,36);assert.deepEqual(step.slice(0,2),[a,b]);assert.equal(step.at(-1),noise.at(-1));
+});
 function fixture(){
   const reply='STEP-STATUS: progress: CI #123 läuft';
   const result=JSON.stringify({content:[{type:'text',text:JSON.stringify({items:[item,{title:'x'.repeat(600)}]})}]}).slice(0,600);

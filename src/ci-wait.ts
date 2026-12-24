@@ -18,6 +18,24 @@ function observedRuns(result: string): Record<string,unknown>[] {
   } catch { return []; }
 }
 
+// Preserve the latest successful run observation per repository even if
+// intervening logs and diagnostics fill the ordinary evidence tail.
+export function evidenceTail<T extends {name:string;call?:string;result?:string;error?:boolean}>(rows:readonly T[],limit:number):T[]{
+  if(rows.length<=limit)return rows.slice();
+  const keep=new Set<number>(),repos=new Set<string>();
+  for(let i=rows.length-1;i>=0 && repos.size<Math.min(8,limit-1);i--){
+    const e=rows[i]!;
+    if(e.error || !/^mcp__forgejo_[a-z0-9]+__ci_runs$/.test(e.name) || !e.result || !observedRuns(e.result).length)continue;
+    try{
+      const repo=JSON.parse(e.call??'').repo;
+      if(typeof repo!=='string'||repos.has(e.name+':'+repo))continue;
+      repos.add(e.name+':'+repo);keep.add(i);
+    }catch{/* malformed calls do not reserve space */}
+  }
+  for(let i=rows.length-1;i>=0 && keep.size<limit;i--)keep.add(i);
+  return rows.filter((_,i)=>keep.has(i));
+}
+
 /** A narrative or a URL alone never schedules a call. Require an actual scoped
  * Forgejo tool observation, and a matching run in the final wait statement. */
 export function ciWait(row:Readonly<Execution>,now=Date.now()):CiWait|undefined {
