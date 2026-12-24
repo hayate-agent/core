@@ -37,14 +37,17 @@ export interface CompletionCrossCheck { backend: ReviewBackend; model?: string }
 const gaps = new WeakMap<Inbound, import("./done-contract.js").AcceptanceGap>();
 function observeUncertainty<P extends { assess(request: any): Promise<unknown> }>(provider: P) {
   let cause: ReturnType<typeof holdCause>;
+  let announcedNext: string | undefined;
   let uncertainty: ReturnType<typeof completionFailureDetail>;
   let reviewed: { next: string; review: NonNullable<NonNullable<Inbound['continuation']>['repetitionReview']> } | undefined;
   const observed = { ...provider, async assess(request: Parameters<P["assess"]>[0]) {
     reviewed = undefined;
+    announcedNext = undefined;
     const result = await provider.assess(request);
     if (result && typeof result === "object" && !Array.isArray(result)) {
       const answer = result as Record<string, unknown>;
       cause = answer.state==='blocked'||answer.state==='waiting'?holdCause(answer.holdCause):undefined;
+      if (answer.state === 'continue' && answer.announcedOnly === true && typeof answer.next === 'string') announcedNext = answer.next.trim();
       const review = answer.repetitionReview as { evidence?: unknown; reason?: unknown } | undefined;
       if (answer.state === 'continue' && typeof answer.next === 'string' && answer.next.trim() && answer.next.length <= 4000 &&
           review && typeof review.evidence === 'string' && review.evidence.trim() && review.evidence.length <= 2000 &&
@@ -69,8 +72,9 @@ function observeUncertainty<P extends { assess(request: any): Promise<unknown> }
     return result;
   } } as P;
   return { observed, uncertainty: () => uncertainty,
-    attach: (result: Inbound['continuation']): Inbound['continuation'] => cause && (result?.state==='blocked'||result?.state==='waiting') ? {...result,holdCause:cause} : result?.state === 'continue' && reviewed && reviewed.next === result.next
-      ? { ...result, repetitionReview: reviewed.review } : result };
+    attach: (result: Inbound['continuation']): Inbound['continuation'] => cause && (result?.state==='blocked'||result?.state==='waiting') ? {...result,holdCause:cause} : result?.state === 'continue'
+      ? { ...result, ...(reviewed && reviewed.next === result.next ? { repetitionReview: reviewed.review } : {}),
+          ...(announcedNext && announcedNext === result.next ? { announcedOnly: true as const } : {}) } : result };
 }
 
 export async function assessCompletion(backend: ReviewBackend, input: Inbound, reply: string,

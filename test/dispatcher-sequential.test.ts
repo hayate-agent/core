@@ -2243,6 +2243,54 @@ test("novel read results remain bounded; explicit parent evidence admits more wo
   assert.equal(env.calls.plan.length, 1);
 });
 
+test('zero-tool progress gets one immediate execution correction, not an endless loop', async t => {
+  const env = await setup(t, {
+    worker: () => 'I will inspect the file next.\nSTEP-STATUS: progress',
+    verdict: '{"state":"continue","next":"Inspect the missing file now","announcedOnly":true}',
+  }, {manualProgress:true});
+  const task = await env.run('read file');
+  assert.equal(env.calls.worker.length,3);
+  assert.match(env.calls.worker[2]!.prompt,/No tool was called/);
+  assert.equal(task.diagnosticCode,'assessment-stalled');
+  assert.equal(state(task.checkpoint).progress?.executionRetryUsed,true);
+});
+
+test('resumed correction after an effect cannot claim a tool-free episode', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'seq-effect-restart-'));
+  retainFixture(t, { home, stop: async () => {} });
+  const file = path.join(home, 'executions.json');
+  const store = new ExecutionStore(file); await store.load();
+  const task = await store.submit('parent','req','verify prior publication','sequential');
+  const running = await store.claim(task.id);
+  await store.checkpoint(task.id,running.token!,JSON.stringify({v:1,planner:{requested:{}},
+    plan:JSON.parse(steps(['verify prior publication','simple'])).steps,outcomes:[],
+    progress:{index:0,stalls:0,receipts:[],policy:2,episodeToolFree:false},
+    correction:{index:0,rounds:1,decisionRevision:0,note:'Check receipt',previousReport:'Published once\nSTEP-STATUS: progress'}}));
+  const env = await setup(t,{worker:()=> 'I will inspect it\nSTEP-STATUS: progress',
+    verdict:'{"state":"continue","next":"Check receipt","announcedOnly":true}'},{home,file,manualProgress:true});
+  await env.dispatcher.start(); await env.dispatcher.waitForExecution(task.id);
+  const saved = state(env.store.list()[0]!.checkpoint);
+  assert.equal(saved.progress?.episodeToolFree,false);
+  assert.equal(saved.progress?.executionRetryUsed,undefined);
+  assert.equal(env.calls.worker.length,2);
+  assert.doesNotMatch(env.calls.worker[1]!.prompt,/No tool was called/);
+});
+
+test('ownership dispute reconciles retained evidence before assigning a missing scoped check', async t => {
+  let reviews = 0, workers = 0;
+  const env = await setup(t, {
+    plan:steps(['Check source after deployment by partner','simple']),
+    worker: () => ++workers === 1 ? 'Approval missing\nSTEP-STATUS: blocked' : 'Source verified\nSTEP-STATUS: complete',
+    toolEvents: p => p.startsWith('CONTINUE STEP') ? [{name:'read',detail:'source',result:'verified'}] : [],
+    verdict: () => ['{"state":"blocked","holdCause":"ownership"}','{"state":"continue","next":"Read the source record"}','{"state":"completed"}'][reviews++]!,
+  }, {manualProgress:true});
+  const task = await env.run('Deploy the service and check source');
+  assert.equal(env.calls.review.length,3);
+  assert.match(env.calls.review[1]!,/Ownership reconciliation/);
+  assert.equal(workers,2);
+  assert.equal(task.status,'completed');
+});
+
 test('judge a tool-backed progress report immediately, but do not grant the same gap another worker', async t => {
   let turns = 0;
   const env = await setup(t, {
