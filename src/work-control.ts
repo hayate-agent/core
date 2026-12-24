@@ -68,6 +68,9 @@ export function workSummary(t: Execution) {
   const nextAt = t.workerRetry?.nextAt ?? t.assessmentRetryAt;
   const ci = ciWaits(t)?.[0];
   const internal=t.question?.retainedAssessment && t.question.answer===undefined;
+  const stalled=held && t.diagnosticCode==='assessment-stalled' && !question;
+  let technical=false;
+  if(stalled)try{technical=JSON.parse(t.checkpoint??'{}').assessment?.receipt?.owner==='runtime-operator';}catch{technical=true;}
   return {
     task: label(t),
     status: ownership || question ? "needs_decision" : t.status,
@@ -79,11 +82,14 @@ export function workSummary(t: Execution) {
       remaining: p.remaining,
     }),
     ...(held && { automaticResume: !!nextAt || !!ci }),
+    ...(stalled && {owner:technical?'runtime-operator':'main',operatorInputRequired:false}),
     ...(nextAt && { nextAt }),
     ...(question
       ? { question }
       : ownership
         ? { question: holdMessages.ownership }
+        : stalled ? {reason:technical ? 'Technische Prüfung erschöpft; Laufzeitdiagnose erforderlich. Bericht erhalten.' :
+          'Main muss den Prüfbericht mit der offenen Abnahmelücke abgleichen. Nur mit neuen Nachweisen oder einem anderen Lösungsweg fortsetzen.'}
         : internal ? {reason:'Interne Prüfung durch Main; keine Betreiberentscheidung erforderlich.'}
         : preWorkerHold(t) ? { reason: 'Planung unterbrochen; kein Worker gestartet.' }
         : ci ? { reason: 'Forgejo CI #'+ci.run+' ausstehend' }

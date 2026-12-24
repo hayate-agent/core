@@ -8,7 +8,7 @@ import { canReassessStall,settledReviewStep } from './dispatcher-sequential.js';
 import { recoveryBlock, type ExecutionRecoveryPolicy } from "./execution-recovery.js";
 import { validateWorkerPin } from "./model-roles.js";
 import { ciKey, ciWaits, ciResult, ciPage } from './ci-wait.js';
-import { PlanRevisionFailure, PlanningFailure, executionRecoveryHash, executionDecisionRevision, ExecutionClaimConflict, ExecutionDecisionConflict, ExecutionDeadlineExpired, ExecutionWorkerFailure, ExecutionAssessmentHold, ExecutionAssessmentStalled, type Execution, type ExecutionEvent, type ExecutionStore } from "./execution.js";
+import { ExistingAssignmentError, PlanRevisionFailure, PlanningFailure, executionRecoveryHash, executionDecisionRevision, ExecutionClaimConflict, ExecutionDecisionConflict, ExecutionDeadlineExpired, ExecutionWorkerFailure, ExecutionAssessmentHold, ExecutionAssessmentStalled, type Execution, type ExecutionEvent, type ExecutionStore } from "./execution.js";
 import { toolGuardDenialReason } from "./tool-guard-error.js";
 import { PriorityScheduler, type TaskPriority } from "./task-priority.js";
 
@@ -219,6 +219,14 @@ export class Dispatcher {
     if (this.initialized) throw Error("Dispatcher already started");
     this.initialized = true;
     await this.store.recover(this.strategies, this.store.workerRecoveryLimit(), this.recoveryPolicy, task => this.parentEnabled(task.parent));
+    // Repair legacy decisions stranded by the parent takeover fence. Only
+    // the retained assessment may run; never clear the worker intent.
+    for (const task of this.store.list()) {
+      if(!task.decisions?.some(d=>d.state==='pending') || !canReassessStall(task) || !this.parentEnabled(task.parent))continue;
+      const strategy=this.strategyFor(task);
+      if(strategy?.reconcile && strategy.decisionBoundary && !recoveryBlock(task,strategy,this.recoveryPolicy))
+        await this.store.reconcilePendingDecision(task,row=>canReassessStall(row)&&!!strategy.decisionBoundary?.(row));
+    }
     this.recovered = true;
     if (options.schedule !== false) await this.kick();
   }
@@ -255,6 +263,7 @@ export class Dispatcher {
     return this.submitBound(parent, requestId, input, delegated.taskId);
   }
   /** Trusted chat profile, not a model-facing submit option. */
+  onExistingAssignment?: (parent:string,taskId:string,ownerId:string)=>void;
   plannedRoute?: (parent: string) => Execution['plannedRoute'];
   submitBound(parent: string, requestId: string, input: string, expectedTaskId: string, fixedRead?: Execution['fixedRead']): Promise<Execution> {
     return this.submit(parent, requestId, input, expectedTaskId, fixedRead);
@@ -270,7 +279,10 @@ export class Dispatcher {
       if (mandate?.expiresAt !== undefined && mandate.expiresAt <= Date.now())
         throw Error("deadline-expired: delegation deadline has elapsed");
       const task = await this.store.submit(parent, requestId, input, this.strategy.name, this.strategy.version, mandate, undefined, this.origin?.(parent), fixedRead,
-        fixedRead ? undefined : this.plannedRoute?.(parent));
+        fixedRead ? undefined : this.plannedRoute?.(parent)).catch(error=>{
+          if(error instanceof ExistingAssignmentError && mandate)this.onExistingAssignment?.(parent,mandate.taskId,error.ownerId);
+          throw error;
+        });
       if (expectedTaskId !== undefined && task.dependency?.taskId !== expectedTaskId)
         throw Error("execution-context-mismatch: requestId already belongs to another task");
       routeTrace()?.mark('accepted',task.id);

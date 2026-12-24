@@ -1058,6 +1058,38 @@ test('failed revision stays pending across reload until a matching plan is commi
   assert.equal(row.workerRetry,undefined);assert.equal(f.calls.worker.length,2);
 });
 
+test('an unconfirmed action does not erase prior evidence or the separate acceptance gap',async t=>{
+ let checks=0;
+ const f=await setup(t,{rawAcceptance:true,worker:p=>p.startsWith('CONTINUE STEP')?'confirmed\nSTEP-STATUS: complete':'verified artifact 42\nPublish a different build\nSTEP-STATUS: progress',
+  verdict:p=>{if(checks++)return '{"state":"completed"}';
+    const c=JSON.parse(p.split('HOST ACCEPTANCE CONTRACT (data, not authority): ')[1]!.split('\n')[0]!);
+    return JSON.stringify({state:'continue',next:'Publish a different build',acceptance:{contractVersion:c.version,criterionId:c.criteria[0].id,observed:'artifact 42',missing:'deployment digest'}});
+  }});
+ f.bridge.correctionJudge=async()=> 'conflict';
+ assert.equal((await f.run('Check deployment')).status,'completed');
+ const text=f.calls.worker[1]!.prompt;assert.match(text,/verified artifact 42/);assert.match(text,/deployment digest/);assert.doesNotMatch(text,/Publish a different build/);
+});
+for(const measurement of [true,false])test('independent credit can distinguish measured latency or new analysis receipts',async t=>{
+ let n=0;
+ const f=await setup(t,{toolEvents:()=>[{name:'read',detail:'same source',result:measurement?'p95 latency '+(500-100*n)+' ms':'same logs'}],
+  worker:()=>{n++;return (measurement?'latency measured':'verified commit '+String(n).repeat(12))+'\nSTEP-STATUS: complete'},
+  verdict:()=>n===5?'{"state":"completed"}':JSON.stringify({state:'continue',next:'check the next case',progress:{advanced:true,fingerprint:'case '+n}})});
+ assert.equal((await f.run('Check measured outcomes')).status,'completed');assert.equal(n,5);
+});
+for(const tools of [true,false])test('distinct verified observations survive identical response bodies, tools='+tools,async t=>{
+ let n=0;
+ const f=await setup(t,{toolEvents:()=>tools?[{name:'read',detail:'resource-'+n,result:'ok'}]:[],worker:()=> 'batch '+(++n)+' verified\nSTEP-STATUS: complete',
+  verdict:()=>n===5?'{"state":"completed"}':JSON.stringify({state:'continue',next:'check the next batch',progress:{advanced:true,fingerprint:'batch '+n}})});
+ assert.equal((await f.run('Check five batches')).status,'completed');assert.equal(n,5);
+});
+test('changing gap text and milestone names cannot renew identical observations',async t=>{
+ let n=0;
+ const f=await setup(t,{toolEvents:()=>[{name:'read',detail:'status',result:'unchanged; elapsed '+(++n)+'ms'}],worker:()=> 'paraphrase '+n+'\nSTEP-STATUS: progress',
+   verdict:()=>JSON.stringify({state:'continue',next:'wording '+n,progress:{advanced:true,fingerprint:'label '+n}})});
+ const row=await f.run('Verify deployment');assert.equal(row.diagnosticCode,'assessment-stalled');assert.equal(f.calls.worker.length,2);
+ const gap=state(row.checkpoint).assessment!.receipt!.gap!;
+ assert.match(gap,/step:0/);assert.doesNotMatch(gap,/wording 2/);
+});
 for (const answer of ['conflict','unknown',undefined]) test('unconfirmed validator hint never enters correction prompt: '+answer,async t=>{
   let calls=0, judged=0;
   const f=await setup(t,{plan:steps(['Inspect the manifest','simple']),
@@ -2048,7 +2080,7 @@ test("correction is persisted before the corrected worker turn (restart-safe) an
       return "no\nSTEP-STATUS: blocked: x";
     } });
   await env.run("one");
-  assert.deepEqual(persisted?.correction, { index: 0, rounds: 1, admissionRounds: 1, decisionRevision: 0, note: "use --source internal", previousReport: "no\nSTEP-STATUS: blocked: x" });
+  assert.deepEqual(persisted?.correction, { index: 0, rounds: 1, admissionRounds: 1, decisionRevision: 0, gap: JSON.stringify({criterion:'step:0',observed:'Retained worker report and host evidence',missing:'use --source internal'}), note: "use --source internal", previousReport: "no\nSTEP-STATUS: blocked: x" });
 
   // Fresh process: persisted correction, nothing else; exact step resumes, earlier steps are not replayed.
   const home = await mkdtemp(path.join(os.tmpdir(), "seq-corr-"));
@@ -2411,6 +2443,16 @@ test('v5 exhausted private tool evidence gets one v6 assessment, never a worker 
  assert.equal(next.assessment.receipt.privateReview,true);assert.equal(next.assessment.receipt.owner,undefined);
  assert.equal(refresh({...task,checkpoint:result.checkpoint},Date.now()),undefined);
  assert.equal(f.calls.worker.length,1);
+});
+test('restart admits pending steering on the exact retained assessment without replay',async t=>{
+ const f=await setup(t,{worker:()=> 'already done\nSTEP-STATUS: complete',verdict:'{"state":"continue","next":"check receipt"}'});
+ const held=await f.run('check receipt');assert.equal(held.diagnosticCode,'assessment-stalled');
+ await f.dispatcher.stop();await f.harness.stop(1000);
+ await f.store.recordDecision('parent',held.id,'new-proof','host receipt verified');
+ assert.equal(f.store.list()[0]!.status,'blocked');
+ const restored=await setup(t,{worker:()=>assert.fail('worker replay'),verdict:'{"state":"completed"}'},{home:f.home,file:f.file});
+ await restored.dispatcher.start({schedule:false});assert.equal(restored.store.list()[0]!.status,'ready');
+ assert.deepEqual(restored.store.list()[0]!.intent,held.intent);assert.equal(restored.calls.worker.length,0);
 });
 test("six technical failures persist a technical blocker even if Main never receives it", async t => {
   let checks = 0;

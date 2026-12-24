@@ -1427,6 +1427,7 @@ async function main(argv: string[]): Promise<void> {
     task => harness.taskPriority(task.parent, task.dependency?.taskId),
     // Main may delegate larger work out of a plain conversation turn; the host binds the turn.
     parent => harness.admitDelegation(parent));
+    dispatcher.onExistingAssignment=(key,taskId,ownerId)=>harness.noteExistingAssignment(key,taskId,ownerId);
     dispatcher.reviewRoute = task => {
       const previous=task.plannedRoute;
       if(!previous||!profileReady(previous.main))return;

@@ -25,6 +25,8 @@ export function guardResultOrchestration(harness: Harness, key: string, tool: st
   // assessor can recognize a novel milestone. Keep effects fenced until that
   // assessment settles and renews the parent's semantic allowance. Never exempt
   // arbitrary shell or recovery/control tools merely because they claim to read.
+  if (task && input.hostEvent?.assessmentStalled && tool==='plugin_dispatch' && plan?.action==='decide' &&
+      (args as {id?:string}).id===input.hostEvent.executionId && harness.settledChildDecision(key,task,args)) return;
   const reconciliationRead = !!task && harness.resultReconciliationAllowed(key) && (
     ["read", "grep", "find", "ls"].includes(tool) ||
     tool === "plugin_subagent" && ["list", "result"].includes(String(plan?.action)) ||
