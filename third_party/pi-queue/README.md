@@ -9,9 +9,11 @@ tsc --ignoreConfig --noCheck --target es2023 --module nodenext --declaration --s
 npm pack --ignore-scripts
 ```
 
-This transpiles only the two patched modules; other files come from the published npm packages. Verify installation with `npm ci`, `npm run typecheck`, `npm test` and the vendored queue identity tests. Docker copies this directory before installing.
+For the coding-agent also restore src/utils/{tools-manager,shell}.ts from their JS maps, apply native-search.patch with patch -p1 inside packages/coding-agent and include those two .ts inputs in the tsc invocation before packing. This changes Hayate's embedded SDK, not the standalone bundled Pi CLI. Search binaries are probed for host compatibility and version; new downloads use bin/<platform>-<arch> and isolated staging. Existing flat caches are left intact.
+
+This transpiles only the patched modules; other files come from the published npm packages. Verify installation with `npm ci`, `npm run typecheck`, `npm test` and the vendored queue identity tests. Docker copies this directory before installing.
 
 SHA-256:
 - agent: `ff031505f40590b0170b2e93e543b1a6c1bd44e1211fdb8a50c384363b57c922`
-- coding-agent: `4a8219fd5623e1c2d323fe17b11a04c0c3cd33123faaedab8604d2c359607e6f`
+- coding-agent: `6e2c8fffdc8d6ebd2d163f7becd2bf0392e64290a7e95477012f65afe5f32cd5`
 - patch: `caf438e886f9d53de1712e6c9a32841ff028c0512df244306b58fa9e345c81ed`

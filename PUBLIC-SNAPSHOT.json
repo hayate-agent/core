@@ -1,5 +1,5 @@
 {
-  "contentDigest": "ee84bb1c8ff8bf03cb93bff73195ce2178e448516209d105e6f53109742a971b",
+  "contentDigest": "5efa1bc7f44256397a0b60a88580f26b2936cd64d8ff19ecb1749668c4d848e8",
   "files": [
     {
       "mode": "100644",
@@ -19,7 +19,7 @@
     {
       "mode": "100644",
       "path": "Dockerfile",
-      "sha256": "430f0081a4584785a64ad6a72570c52b3b7042a4e3870b5d83d0eaaa66b6069b"
+      "sha256": "4100bb1150aa61c4c229ce2bff29ba01020392fd1ac6ddc47913a4f9fed4ad89"
     },
     {
       "mode": "100644",
@@ -559,7 +559,7 @@
     {
       "mode": "100644",
       "path": "package-lock.json",
-      "sha256": "358ed2efa2dabadc70ec305e27fadc0d18dd7d352bb08caabc7807aea601cb44"
+      "sha256": "502037af76a9308c71b63a41f588e12a7b28ae57da0f933ab2b8adb16d86d347"
     },
     {
       "mode": "100644",
@@ -5453,6 +5453,11 @@
     },
     {
       "mode": "100644",
+      "path": "test/vendored-native-search.test.ts",
+      "sha256": "764011e94473e0dd8a03714bb8e7eb517013b80180087e58883ce92ebad12d4e"
+    },
+    {
+      "mode": "100644",
       "path": "test/vendored-sdk-queue-identity.test.ts",
       "sha256": "2d2bb168082e8b8243711c3d07f1e120fe973aef3cebbc469785730fc2465874"
     },
@@ -5624,7 +5629,7 @@
     {
       "mode": "100644",
       "path": "third_party/pi-queue/README.md",
-      "sha256": "56a9af50ad92bbb50d53f5cb69b5b1b9559c05e5ce14342fe18fc64ce0c0fb89"
+      "sha256": "4ef10abe5e6dfeb6d156d92f54166b7b48feaddde4887ad0644b4ab9e39f5895"
     },
     {
       "mode": "100644",
@@ -5634,7 +5639,12 @@
     {
       "mode": "100644",
       "path": "third_party/pi-queue/earendil-works-pi-coding-agent-1.10.0.tgz",
-      "sha256": "4a8219fd5623e1c2d323fe17b11a04c0c3cd33123faaedab8604d2c359607e6f"
+      "sha256": "6e2c8fffdc8d6ebd2d163f7becd2bf0392e64290a7e95477012f65afe5f32cd5"
+    },
+    {
+      "mode": "100644",
+      "path": "third_party/pi-queue/native-search.patch",
+      "sha256": "0d86d17b554e846f2f30884f6980607b4e12e126e60dcae2d769f64b4ecb3db5"
     },
     {
       "mode": "100644",
@@ -6015,5 +6025,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "095fd85bddd67dc590e876017d5fac68e08cc3e8",
   "schema": 1,
-  "sourceSHA": "07d5cd2ba009745cfc7cdd6d870e37db2459d2ac"
+  "sourceSHA": "7be9d1c82c47c3e732f89622b0c6367c94e39456"
 }
