@@ -65,7 +65,7 @@ export interface DurableTask {
   id: string;
   original: string;
   doneContract?: import("./done-contract.js").DoneContract;
-  acceptanceDemands?: Array<{ gap: string; milestone?: string }>;
+  acceptanceDemands?: Array<{ gap: string; proof?: string; milestone?: string }>;
   /** Authentic order sources only; technical outcome revisions cannot re-arm a gap. */
   acceptanceSourceMark?: string;
   /** Explicit operator preference, retained independently of model context. */

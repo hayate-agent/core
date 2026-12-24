@@ -6,6 +6,26 @@ import { test } from "node:test";
 import { ExecutionStore } from "../src/execution.js";
 import { PartitionedJson } from "../src/partitioned-json.js";
 
+test('an answered worker question cannot suppress a later Main handoff; restart repairs it once',async t=>{
+ const home=await mkdtemp(path.join(os.tmpdir(),'answered-stall-'));t.after(()=>rm(home,{recursive:true,force:true}));
+ const file=path.join(home,'ledger');const store=new ExecutionStore(file);await store.load();
+ const ref=await store.enrollTask('parent','job','inspect','start','operator',undefined,true);
+ const task=await store.submit('parent','req','inspect','sequential',1,{taskId:'job',taskRef:ref,depth:0,original:'inspect'});
+ const id=task.id,key='step:'+task.id+':0:simple',first=await store.claim(id);await store.workerSession(id,first.token!,'dispatch:'+id+':'+first.token);
+ await store.intent(id,first.token!,key,'unsafe');await store.ask(id,first.token!,'Which source?',false,false,{intentKey:key,report:'question'});
+ await store.answer('parent',id,store.list()[0]!.question!.id,'staging',true,undefined,ref);
+ const next=await store.claim(id);await store.intent(id,next.token!,key,'unsafe');
+ await store.checkpoint(id,next.token!,JSON.stringify({outcomes:[],assessment:{index:0,reply:'read staging',receipt:{gap:'missing receipt'}}}));
+ await store.fail(id,next.token!,'assessment-stalled');
+ const events=store.events().filter(e=>e.type==='assessment-stalled');assert.equal(events.length,1);
+ assert.match(store.assessmentStalledText(store.list()[0]!),/missing receipt/);
+ const storage=new PartitionedJson(file,{executions:1,events:1,turns:1,waitAuthorityDenials:1});const data=await storage.load();
+ delete (data!.executions as any[])[0].assessmentStalledEventId;data!.events=[];await storage.save(data!,true);
+ const fresh=new ExecutionStore(file);await fresh.load();await fresh.recover(new Map());await fresh.recover(new Map());
+ assert.equal(fresh.events().filter(e=>e.type==='assessment-stalled').length,1);assert.equal(fresh.list()[0]!.status,'blocked');
+ assert.equal(fresh.list()[0]!.question!.answer,'staging');
+});
+
 test("a stalled sequential assessment without a question reaches its parent once, without replay", async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "stalled-no-question-"));
   t.after(() => rm(home, { recursive: true, force: true }));

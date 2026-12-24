@@ -862,7 +862,7 @@ export class Harness {
       `Independent review repeated the same evidence and justification for another attempt without advancement. Retain the incomplete result; reconcile the open criterion instead of replaying: ${plan.repetitionReview!.evidence}` };
     return plan;
   }
-  private acceptCriterionDemand(task: DurableTask, plan: Inbound['continuation']): boolean {
+  private acceptCriterionDemand(task: DurableTask, plan: Inbound['continuation'], observation?: string): boolean {
     if (plan?.state !== 'continue') return true;
     const review = repetitions(task) >= 19 ? this.repetitionReview(task, plan) : undefined;
     if (!plan.acceptance) {
@@ -876,6 +876,7 @@ export class Harness {
         plan.expiresAt !== undefined && (!Number.isSafeInteger(plan.expiresAt) || plan.expiresAt <= this.now() ||
           task.expiresAt !== undefined && plan.expiresAt > task.expiresAt)) return true;
     const gap = gapIdentity(plan.acceptance);
+    const proof = observation && createHash('sha256').update(JSON.stringify([plan.acceptance.contractVersion,plan.acceptance.criterionId,observation])).digest('hex');
     const milestone = plan.progress?.advanced ? plan.progress.fingerprint : undefined;
     const demands = task.acceptanceDemands ?? [];
     // A settled technical outcome increments order.revision too. It is not
@@ -884,11 +885,12 @@ export class Harness {
     const sourceMark = createHash("sha256").update(JSON.stringify(order
       ? [order.id, order.generation, order.sources] : [task.original])).digest("hex");
     const amended = task.acceptanceSourceMark !== undefined && sourceMark !== task.acceptanceSourceMark;
-    if (!amended && demands.some(d => d.gap === gap) && (!milestone || demands.some(d => d.milestone === milestone)) &&
+    const unchangedEvidence = !!proof && demands.some(d => d.proof === proof);
+    if (!amended && (unchangedEvidence || demands.some(d => d.gap === gap) && (!milestone || demands.some(d => d.milestone === milestone))) &&
         (!review || task.repetitionReviews?.includes(review) || reviewConsumed(task.repetitionReviewFilter, review))) return false;
     if (review) { task.repetitionReviews = [...task.repetitionReviews ?? [], review].slice(-64);
       task.repetitionReviewFilter = consumeReview(task.repetitionReviewFilter, review); }
-    task.acceptanceDemands = [...demands, { gap, ...(milestone ? { milestone } : {}) }].slice(-64);
+    task.acceptanceDemands = [...demands, { gap, ...(proof ? {proof} : {}), ...(milestone ? { milestone } : {}) }].slice(-64);
     task.acceptanceSourceMark = sourceMark;
     return true;
   }
@@ -1676,7 +1678,7 @@ export class Harness {
   /** A settled semantic hold has no running writer. Delivering fresh scoped parent
    * evidence is not resume/retry authority: the strategy must independently assess
    * the retained result before admitting any further effect. */
-  private settledChildDecision(key: string, task: DurableTask, args: unknown): boolean {
+  settledChildDecision(key: string, task: DurableTask, args: unknown): boolean {
     if (!args || typeof args !== "object") return false;
     const input = args as { action?: unknown; id?: unknown };
     if (input.action !== "decide" || typeof input.id !== "string") return false;
@@ -1826,6 +1828,12 @@ export class Harness {
     s.unsaved = true;
   }
 
+  private readonly duplicateOwners=new WeakMap<Inbound,string>();
+  noteExistingAssignment(key:string,taskId:string,ownerId:string):void {
+    const input=this.sessions.get(key)?.current;
+    if(input?.taskId===taskId && !input.hostEvent && this.opts.executionStore?.findExecution(e=>e.id===ownerId && e.dependency?.taskId!==taskId,key))
+      this.duplicateOwners.set(input,ownerId);
+  }
   private readonly waitCharges = new WeakMap<Inbound, Promise<void>>();
   private evidenceEpoch = 0;
   private evidenceReaders = 0;
@@ -4432,6 +4440,7 @@ export class Harness {
               } : {}),
             ...(canReassessStall(e) ? {
               retainedReport: (JSON.parse(e.checkpoint!).assessment.reply as string).slice(0, 8000),
+              evidenceGap: JSON.parse(e.checkpoint!).assessment.receipt?.gap,
               next: "Use plugin_dispatch decide with new evidence on this same execution. No effect replay.",
             } : {}),
             intent: e.intent && { key: e.intent.key, replay: e.intent.replay, settled: e.intent.result !== undefined },
@@ -6616,6 +6625,17 @@ export class Harness {
         // Independent assessment may change the continuation, never its selected scope.
         const assessedTask = this.tasks(s).find(t => t.id === (checkpoint?.taskId ?? input.taskId));
         let plan: Inbound['continuation'] = assessed && { ...assessed, taskPlan: undefined, taskId: checkpoint?.taskId };
+        // A host-confirmed cross-turn duplicate followed only by dispatcher
+        // status/history is not a new independent assignment. Leave its owner
+        // untouched and stop this carrier from resubmitting the same work.
+        const duplicate=this.duplicateOwners.get(input);
+        if(duplicate && assessedTask && assessedTask.id===input.taskId && plan?.state==='continue' && !workTools &&
+            !pendingWorkTools && assessmentEligible() && !this.paused && !this.stopping && !s.queue.length &&
+            !assessmentAbort.signal.aborted && s.cancelling!==input && this.opts.executionStore?.findExecution(e=>
+              e.id===duplicate && e.status!=='cancelled' && e.status!=='completed' && !e.parentStopped,s.key)){
+          input.continuation=plan={state:'blocked',next:'Existing assignment '+duplicate+' owns this work. Reconcile there; no duplicate submission.'};
+          independentlyResolved=true;
+        }
         if (assessedTask) {
           plan = this.reconcileRepetition(assessedTask, plan);
           if (assessed && !plan) this.completionDiagnostics.set(input, 'invalid_response');
@@ -6675,7 +6695,8 @@ export class Harness {
             // Commit a gap only at productive admission, after wait, authority,
             // cancellation and silent-recheck fences. A read-only assessment
             // that cannot schedule work must not consume the next valid permit.
-            if (assessedTask && !this.acceptCriterionDemand(assessedTask, plan)) {
+            if (assessedTask && !this.acceptCriterionDemand(assessedTask, plan,
+              workTools > 0 && exactComplete && !pendingWorkTools ? exactReceipts.copy().digest('hex') : undefined)) {
               this.completionDiagnostics.set(input, "inconclusive");
               this.completionFailureDetails.set(input, { cause: "uncertain", reason: "Repeated DoD gap without new milestone: reconcile validator against retained evidence; do not replay work." });
               independentlyResolved = false;

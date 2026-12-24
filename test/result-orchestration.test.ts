@@ -67,6 +67,15 @@ for (const explicit of [false, true]) test(`result resumes live mandate; drift=$
   assert.equal(reopened.list("main").filter(e => e.requestId === "derived-regression").length, 1);
 });
 
+test('stalled result may only submit scoped evidence to its own settled child at the repetition limit',()=>{
+ const current={source:'host',hostEvent:{executionId:'child',assessmentStalled:{eventId:'event'}}};
+ const h={sessions:new Map([['main',{current,task:{id:'task',depth:20,repetition:{version:1,repetitions:20,attempts:20,evidence:[]}}}]]),resultMandate:()=>({taskId:'task'}),resultReconciliationAllowed:()=>false,settledChildDecision:()=>true} as unknown as Harness;
+ const check=(id:string,action:string)=>guardResultOrchestration(h,'main','plugin_dispatch',{id,action});
+ assert.doesNotThrow(()=>check('child','decide'));
+ for(const action of ['submit','resume','cancel'])assert.throws(()=>check('child',action),/independent assessment/);
+ assert.throws(()=>check('other','decide'),/independent assessment/);
+ h.settledChildDecision=()=>false;assert.throws(()=>check('child','decide'),/independent assessment/);
+});
 test("deterministic revocation/expiry and worker checks do not classify result semantics", async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "result-deny-")); t.after(() => rm(home, { recursive: true, force: true }));
   const store = new ExecutionStore(path.join(home, "ledger.json")); await store.load();

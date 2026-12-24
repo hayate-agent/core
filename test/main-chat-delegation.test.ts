@@ -30,6 +30,23 @@ async function fixture(t: import("node:test").TestContext, answer: (text: string
   return { store, runtime, h, d, tool: () => tool, executed };
 }
 
+test('a cross-turn duplicate without work cannot feed a resubmission loop',async t=>{
+ let turns=0;
+ const f=await fixture(t,async(_,key)=>{
+  turns++;
+  await assert.rejects(f.d.submitCurrent(key,'copy-'+turns,'Inspect project-x'),/existing-assignment/);
+  return 'I will inspect history';
+ },async()=>turns<4?{state:'continue',next:'Submit this assignment again'}:{state:'blocked'},true);
+ const key=msg('').sessionKey,original='Inspect project-x',taskId='turn:'+'a'.repeat(64);
+ const ref=await f.store.enrollTask(key,taskId,original,'first','operator',1,true);
+ f.d.plannedRoute=()=>({version:1,main:'p/main',validator:'p/check',planner:'p/work',workers:['p/work']});
+ const owner=await f.store.submit(key,'first',original,'sequential',1,{taskId,taskRef:ref,original,depth:0},undefined,undefined,undefined,f.d.plannedRoute(key));
+ await f.store.control(owner.id,'pause');
+ f.d.onExistingAssignment=(parent,id,worker)=>f.h.noteExistingAssignment(parent,id,worker);
+ await f.h.accept({...msg('Check status of '+owner.id,'owner'),id:'follow-up',operatorSurface:true});await f.h.drained();
+ assert.equal(turns,1);assert.equal(f.store.list(key).length,1);assert.equal(f.executed.length,0);
+ assert.equal(f.store.list(key)[0]!.diagnosticCode,'manual-pause');
+});
 test("Main delegates larger work from a plain chat turn to a Dispatcher worker", async t => {
   let receipt: any; let instructions = "";
   const f = await fixture(t, async (_text, key) => {

@@ -77,6 +77,24 @@ for (const lifecycle of [false, true]) test(`Main persists before execution; rep
   } finally { await h.stop(0); await rm(home, { recursive: true, force: true }); }
 });
 
+test('Main does not treat new prose on the same host receipt as a different criterion gap',async()=>{
+ let turns=0;
+ const runtime=new FakeRuntime(()=> 'same evidence '+(++turns));
+ const open=runtime.open.bind(runtime);
+ runtime.open=async(key,options)=>{
+  const session=await open(key,options),prompt=session.prompt.bind(session);
+  session.prompt=async(text,opts)=>{
+   for(const phase of ['start','end'] as const)opts?.onEvent?.({type:'tool',phase,name:'read',callId:'call-'+turns,fingerprint:phase==='start'?'a'.repeat(64):'b'.repeat(64)});
+   return prompt(text,opts);
+  };return session;
+ };
+ const h=new Harness({runtime,completionCheck:async input=>turns>3?{state:'completed'}:{state:'continue',next:'check deployment',
+   progress:{advanced:true,fingerprint:'new label '+turns},acceptance:{contractVersion:input.doneContract!.version,criterionId:'K0',observed:'same receipt',missing:'new wording '+turns}}});
+ h.addChannel(new MemoryChannel());h.onStateChange=async()=>{};
+ try{await h.submit(msg('Verify deployment'));await h.drained();assert.equal(turns,2);
+  assert.match(h.snapshotSessions()[0].tasks![0].acceptanceDemands![0].proof!,/^[a-f0-9]{64}$/);
+ }finally{await h.stop(0)}
+});
 test('assessment invalidated by a pause does not consume a productive acceptance gap', async () => {
   const h = new Harness({ runtime: new FakeRuntime(() => 'Retained evidence'), completionCheck: async input => {
     h.paused = true;

@@ -5,6 +5,21 @@ import os from "node:os";
 import path from "node:path";
 import { ExecutionStore } from "../src/execution.js";
 
+test('a decision recorded by Main is claimable only after its own takeover settles', async t=>{
+ const dir=await mkdtemp(path.join(os.tmpdir(),'decision-takeover-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const store=new ExecutionStore(path.join(dir,'ledger'));await store.load();
+ const child=await store.submit('room','job','inspect','sequential',1,{taskId:'task',original:'inspect',depth:0});
+ const claim=await store.claim(child.id);await store.intent(child.id,claim.token!,'step:0','unsafe');
+ await store.checkpoint(child.id,claim.token!,JSON.stringify({outcomes:[],assessment:{index:0,reply:'receipt'}}));
+ await store.fail(child.id,claim.token!,'assessment-stalled');
+ await store.beginTurn('turn','room',undefined,'task');
+ await store.recordDecision('room',child.id,'proof','fresh evidence',()=>true);
+ assert.equal(store.list()[0]!.status,'ready');assert.equal(store.list()[0]!.intent?.key,'step:0');
+ const strategy={strategy:'sequential',version:1,replaySafe:false,reconcile:true};
+ await assert.rejects(store.claim(child.id,strategy),/Parent is executing/);
+ await store.settleTurn('turn','room',{outbox:[],consumed:[]});
+ const next=await store.claim(child.id,strategy);assert.equal((await store.applyDecisions(child.id,next.token!))[0]!.state,'applied');
+});
 test("parent takeover and worker claims are serialized and release on turn settlement", async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "takeover-"));
   t.after(() => rm(dir, { recursive: true, force: true }));

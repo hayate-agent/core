@@ -3,10 +3,18 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { workControl } from "../src/work-control.js";
+import { workControl, workSummary } from "../src/work-control.js";
 import { ExecutionStore, executionRecoveryHash } from "../src/execution.js";
 import { Dispatcher } from "../src/dispatcher.js";
 
+test('an assessment hold identifies its owner without publishing private evidence',()=>{
+ for(const owner of ['main','runtime-operator']){
+  const row=workSummary({id:'job',input:'inspect',status:'blocked',diagnosticCode:'assessment-stalled',
+   checkpoint:JSON.stringify({assessment:{receipt:{owner,gap:'private-gap'}}})} as any);
+  assert.equal(row.owner,owner);assert.equal(row.operatorInputRequired,false);assert.equal(row.automaticResume,false);
+  assert.doesNotMatch(JSON.stringify(row),/private-gap/);
+ }
+});
 const operatorTurn = {
   inputId: "turn1",
   text: "Weiter",
