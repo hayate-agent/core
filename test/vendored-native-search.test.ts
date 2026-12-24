@@ -1,0 +1,46 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, rm, readFile, symlink } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+
+// Exercise the actual shipped archive, not the SDK of the developer's running agent.
+test('native search respects host, PATH, offline mode, profile changes and Debian names', async t => {
+  const dir=await mkdtemp(path.resolve('node_modules/.native-search-'));
+  const saved={...process.env};
+  t.after(async()=>{process.env=saved;await rm(dir,{recursive:true,force:true});});
+  execFileSync('tar',['-xzf','third_party/pi-queue/earendil-works-pi-coding-agent-1.10.0.tgz','-C',dir]);
+  const load=(file:string)=>import(pathToFileURL(path.join(dir,'package/dist',file+'.js')).href);
+  const {getToolPath,ensureTool,nativeToolDir}=await load('utils/tools-manager');
+  const {getShellEnv}=await load('utils/shell');
+  const legacy=path.join(dir,'bin'), system=path.join(dir,'system tools');
+  process.env.PI_OFFLINE='1';process.env.PI_CODING_AGENT_DIR=dir;
+  const native=path.join(legacy,process.platform+'-'+process.arch);
+  assert.equal(nativeToolDir(),native);
+  await mkdir(native,{recursive:true});await mkdir(system);
+  process.env.PATH=['.',legacy,system].join(path.delimiter);
+  const ext=process.platform==='win32'?'.exe':'';
+  const foreign=Buffer.from(process.platform==='darwin'?'7f454c46':'cffaedfe','hex');
+  for(const name of ['rg','fd'])await writeFile(path.join(legacy,name+ext),foreign,{mode:0o755});
+  assert.equal(await ensureTool('rg'),undefined);assert.equal(getToolPath('fd'),null);
+  assert.deepEqual(await readFile(path.join(legacy,'rg'+ext)),foreign);
+  assert.ok(!getShellEnv().PATH.split(path.delimiter).includes(legacy),'already on PATH');
+  process.env.PATH=system;
+  assert.ok(!getShellEnv().PATH.split(path.delimiter).includes(legacy));
+  if(process.platform==='win32')return;
+  const fixture=async(file:string,body:string)=>writeFile(file,'#!/bin/sh\n'+body+'\n',{mode:0o755});
+  await fixture(path.join(system,'fd'),'echo fd 10.1; exit 1');
+  await fixture(path.join(system,'fdfind'),'echo fdfind 10.1');
+  await fixture(path.join(system,'rg'),'echo unrelated');
+  assert.equal(getToolPath('fd'),path.join(system,'fdfind'));
+  assert.equal(getToolPath('rg'),null);
+  await fixture(path.join(system,'rg'),'echo ripgrep 14.1.1');
+  assert.equal(getToolPath('rg'),path.join(system,'rg'));
+  await symlink(path.join(system,'rg'),path.join(native,'rg'));
+  assert.equal(getToolPath('rg'),path.join(native,'rg'));
+  process.env.PI_CODING_AGENT_DIR=path.join(dir,'second');
+  assert.equal(getToolPath('rg'),path.join(system,'rg'));
+  process.env.PATH='.';
+  assert.equal(await ensureTool('rg'),undefined);
+});
