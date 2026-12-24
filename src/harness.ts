@@ -5335,7 +5335,9 @@ export class Harness {
         // Only a positively classified full continuation can join an existing
         // order. Restored/uncertain classifications conservatively start fresh.
         const selectedTopic = this.topicContinuations.get(input);
-        const conversationOnly = this.plainConversationInput(input);
+        // A bound reply belongs to an existing execution. Never create a second
+        // task for its quoted question or inherit another chat carrier.
+        const conversationOnly = !!input.dispatchDialog || this.plainConversationInput(input);
         if (!conversationOnly && selectedTopic && input.source === "channel" && input.operatorSurface && !input.taskId &&
             !input.text.trimStart().startsWith("/") && this.opts.taskLifecycle?.enabled) {
           const matches = this.tasks(s).filter(task => task.id === selectedTopic && task.taskRef &&
@@ -5425,7 +5427,7 @@ export class Harness {
         // Its new pre-effect row is inert until BOTH stores are durable. A crash
         // with only that row leaves an unreferenced marker (startup reclaims it);
         // with only the inbox, normal unrecorded-turn recovery still applies.
-        const parallelStart = conversationOnly && !input.executionTurnId && !input.taskId &&
+        const parallelStart = conversationOnly && !input.dispatchDialog && !input.executionTurnId && !input.taskId &&
           !input.assignment && !input.completionAnchor?.hashtagSelection && !!this.opts.executionStore &&
           !/^(dispatch|subagent):/.test(s.key) && !this.restoredTaskInputs.has(input);
         if (this.opts.executionStore) input.executionTurnId ??= randomUUID();
@@ -6546,7 +6548,7 @@ export class Harness {
     // It only gets a durable carrier (and thus continuation, budgets and closure) when the
     // independent verdict finds a concrete unfinished authorized step, or Main delegated.
     const plainTurn = this.plainConversationInput(input) && input.source === "channel" && input.operatorSurface === true;
-    const assessmentEligible = () => (plainTurn || !this.plainConversationInput(input)) && (!input.taskId || this.taskAllowed(this.tasks(s).find(t => t.id === input.taskId), input)) &&
+    const assessmentEligible = () => !input.dispatchDialog && (plainTurn || !this.plainConversationInput(input)) && (!input.taskId || this.taskAllowed(this.tasks(s).find(t => t.id === input.taskId), input)) &&
       !(input.source === 'host' && this.tasks(s).some(t => t.id === input.taskId && (t.explicitBlocked || (t.refusal?.count ?? 0) >= 2))) && input.continuation === checkpoint &&
       (input.continuationExpiresAt === undefined || (Number.isSafeInteger(input.continuationExpiresAt) && input.continuationExpiresAt > this.now()));
     // Preserve proposed next for diagnosis, but never execute without admission.

@@ -17,6 +17,7 @@ import type { ExecutionStore } from "./execution.js";
 import { sequentialStrategy, dispatchPlanView, exactRole } from "./dispatcher-sequential.js";
 import type { DispatchPlanView, ActivitySnapshot } from "./activity.js";
 
+import { evidenceTail } from './ci-wait.js';
 const TURN_EVIDENCE_LIMIT = 12;
 
 /** Sequential success is a worker report, not a validated step. Only the
@@ -541,7 +542,7 @@ export class DispatcherRuntime {
         turn.tools++;
         // Host-observed tool facts for the independent validator (bounded, untrusted data).
         turn.evidence.push({ name: event.name.slice(0, 80), error: false, ...(event.detail ? { call: event.detail.slice(0, 400) } : {}), ...(event.callId ? { callId: event.callId } : {}) });
-        if (turn.evidence.length > TURN_EVIDENCE_LIMIT) turn.evidence.shift();
+        if (turn.evidence.length > TURN_EVIDENCE_LIMIT) turn.evidence.splice(0,turn.evidence.length,...evidenceTail(turn.evidence,TURN_EVIDENCE_LIMIT));
       }
       if (turn && event.type === "tool" && event.phase === "end") {
         const entry = [...turn.evidence].reverse().find(item => event.callId ? item.callId === event.callId : item.name === event.name && item.result === undefined);
