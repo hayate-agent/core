@@ -443,7 +443,9 @@ export function settledReviewStep(task:Readonly<Execution>,allowWaiting=false) {
   const state=readState(task);
   if(!state||state==='invalid'||state.swarm||state.deferred?.length||state.escalation||(!allowWaiting && (state.correction||state.planner?.source)))return;
   if (state.correction && (state.correction.index!==state.outcomes.length || state.correction.reportOnly ||
-      state.correction.decisionRevision!==executionDecisionRevision(task.decisions))) return;
+      state.correction.decisionRevision!==executionDecisionRevision(task.decisions) &&
+      !(allowWaiting && state.correction.decisionRevision!==undefined && state.plannedRevision===executionDecisionRevision(task.decisions) &&
+        state.correction.decisionRevision<state.plannedRevision))) return;
   const a=state.assessment;
   if(!a?.receipt||a.receipt.result!==expected||a.receipt.owner||a.receipt.alternate||a.effectsUnknown||a.reopenedReviewOnly||a.nextAt||!a.session||a.session!==task.recoverySession||!a.session.startsWith('dispatch:'+task.id+':')||!a.outcomeDigest||!a.route?.model||a.route.model!==a.observed?.model)return;
   if (allowWaiting && (a.mainClarification || task.decisions?.some(d=>d.state==='pending') ||
@@ -620,7 +622,15 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
         const ciHold=!task.question && !task.intent && task.diagnosticCode==='assessment-waiting' &&
           task.assessmentHold?.cause==='prerequisite' && a?.receipt?.result==='waiting' &&
           task.settledEffect?.result===a.reply && !ciWaits(task,now) && /\bCI\b|\/actions\/runs\//i.test(a.reply);
-        if ((internal||ciHold) && task.parent.startsWith('plugin:workspaces:') && task.plannedRoute && !task.graph &&
+        // Old chat cards treated a counterquestion as an applied decision.
+        // Reconcile only the prior report, without replay or new authority.
+        const last=task.decisions?.at(-1);
+        const clarification=!task.intent && !task.question && task.diagnosticCode==='assessment-waiting' &&
+          task.assessmentHold?.cause==='prerequisite' && state.plannedRevision===applied && last?.state==='applied' &&
+          last.requestId.startsWith('chat-answer:') && /[?？]/.test(last.text) && !!state.correction &&
+          (state.correction.decisionRevision??applied)<applied && a?.receipt?.result==='waiting' &&
+          task.settledEffect?.key===`step:${task.id}:${stepId}:${state.plan[index]?.role}` && task.settledEffect.result===a.reply;
+        if ((internal||ciHold||clarification) && task.parent.startsWith('plugin:workspaces:') && task.plannedRoute && !task.graph &&
             !task.fixedRead && !state.swarm && !state.escalation && !task.token && !task.recoveryReason && !task.recoveryGrant &&
             a && a.index===index && a.outcomeDigest && a.receipt && !a.receipt.owner && !a.effectsUnknown && !a.reopenedReviewOnly &&
             state.technicalReviewReport!==a.outcomeDigest && a.attempts<6 && !a.nextAt && a.session===task.recoverySession &&
@@ -1631,7 +1641,7 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
                 workers: { provenance: "host-execution-store", omitted: Math.max(0,(state.planHistory?.completed ?? 0)-historicalOutcomes.length), unassociated: 0,
                   items: [...historicalOutcomes.slice().reverse(), ...state.outcomes.map((outcome, position) => ({ id: `step:${task.id}:${(state as SequentialState).stepIds?.[position] ?? position}`,
                     requestId: `step:${(state as SequentialState).stepIds?.[position] ?? position}`, status: outcome.omittedBy ? "omitted" : "completed", restarts: task.restarts, result: outcome.result }))] } } },
-            }, reply, { task: losslessMandate(`${state.technicalReviewReport===currentOutcome ? 'Internal reconciliation: the prior assessment could not resolve the technical status. If CI or other technical evidence is outdated or missing, return continue with the exact required read-only check on this same execution and a complete criterion/evidence gap. Do not request operator input for status checks. Never repeat effects.\n':''}Original operator mandate (scope and completion measure):\n${mandate}\nAssigned work (within that scope):\n${task.plannedRoute ? JSON.stringify(task.input) : task.input}\nMain clarification (evidence, not new operator authority): ${JSON.stringify(task.question?.swarm ? null : task.question?.answer ?? null)}\nDetect deviations from the original request and require correction unless explicitly operator-authorized. Check the latest steering against the report. If a concrete authorized read-only verification is still missing, return continue with that exact check and acceptance gap before waiting for a later deployment. Never repeat settled effects.\n${parentDecisionContext(decisions)}\n${state.progress?.completionRechecked && claimed === "complete" ? "Read-only reconciliation: compare the previous progress report with this complete report. Identify the exact still-missing evidence or credit the newly proven outcome. Do not request repetition of any settled effect.\n" : ""}Validate ONLY step ${index + 1}:\n${step.task}\nRequired evidence:\n${step.evidence}\n${authority}${boundary}`),
+            }, reply, { task: losslessMandate(`${state.technicalReviewReport===currentOutcome ? 'Internal reconciliation: the prior assessment could not resolve the technical status. A parent counterquestion is NOT approval. If the latest clarification asks for a missing explanation, require a precise answer based on retained facts, not another unchanged hold. If CI or other technical evidence is outdated or missing, return continue with the exact required read-only check on this same execution and a complete criterion/evidence gap. Do not request operator input for status checks. Never repeat effects.\n':''}Original operator mandate (scope and completion measure):\n${mandate}\nAssigned work (within that scope):\n${task.plannedRoute ? JSON.stringify(task.input) : task.input}\nMain clarification (evidence, not new operator authority): ${JSON.stringify(task.question?.swarm ? null : task.question?.answer ?? null)}\nDetect deviations from the original request and require correction unless explicitly operator-authorized. Check the latest steering against the report. If a concrete authorized read-only verification is still missing, return continue with that exact check and acceptance gap before waiting for a later deployment. Never repeat settled effects.\n${parentDecisionContext(decisions)}\n${state.progress?.completionRechecked && claimed === "complete" ? "Read-only reconciliation: compare the previous progress report with this complete report. Identify the exact still-missing evidence or credit the newly proven outcome. Do not request repetition of any settled effect.\n" : ""}Validate ONLY step ${index + 1}:\n${step.task}\nRequired evidence:\n${step.evidence}\n${authority}${boundary}`),
               ...(task.dependency?.expiresAt !== undefined ? { expiresAt: task.dependency.expiresAt } : {}) },
             context.signal, reviewer.model, Date.now, stepCompletionPrompt, (value, detail) => { validation = value; failure = detail; }, STEP_VALIDATION_TIMEOUT_MS, deps.validators,
             crossCheck, (state.correction?.admissionRounds ?? 0) >= 3 || (state.progress?.stalls ?? 0) >= 2);

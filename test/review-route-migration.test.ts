@@ -25,11 +25,36 @@ test('corrected waiting report stays answerable in its own workspace, not a mode
  await store.fail(id,token!,'assessment-waiting',{strategy:{version:1,replaySafe:false},assessmentHold:{step:0,state:'waiting',cause:'prerequisite'}});
  assert.match(store.events().at(-1)!.text,/Schritt 5:.*Schreibzugriff/);
  const d=new Dispatcher(store,sequentialStrategy({store} as never),1,async()=>{},()=>{});await d.start({schedule:false});d.kick=async()=>{};
- const [q]=d.pendingQuestions(parent);assert.match(q!.text,/Schreibzugriff/);assert.doesNotMatch(JSON.stringify(q),/PRIVATE/);
+ const [q]=d.pendingQuestions(parent);assert.match(q!.text,/Schreibzugriff/);
+ const old=store.list()[0]!;
+ const revised={...old,decisions:[{state:'applied' as const,revision:1,requestId:'chat-answer:old',text:'Write access to what?',recordedAt:1}],
+   checkpoint:JSON.stringify({...cp,plannedRevision:1,assessment:{...cp.assessment,decisionRevision:1}})};
+ assert.ok(d.decisionRef(revised),'older correction must not mask a newer settled report');
+ const strategy=sequentialStrategy({store} as never);
+ const review=strategy.refreshAssessment!(revised,Date.now());assert.ok(review);
+ assert.equal(strategy.refreshAssessment!({...revised,checkpoint:review.checkpoint},Date.now()),undefined);assert.doesNotMatch(JSON.stringify(q),/PRIVATE/);
  assert.equal(q!.revision,'Schritt 5');assert.deepEqual(d.pendingQuestions('plugin:workspaces:other'),[]);
  assert.equal(d.decisionRef({...store.list()[0]!,checkpoint:JSON.stringify({...cp,assessment:{...cp.assessment,effectsUnknown:true}})}),undefined);
  await d.answerDecision(parent,id,q!.ref,'Use the configured access path');assert.equal(store.list()[0]!.status,'ready');
  assert.equal(store.list()[0]!.decisions?.length,1);assert.deepEqual(d.pendingQuestions(parent),[]);await d.stop();
+});
+
+test('an unbound CI wait gets one scoped review at runtime, no inferred CI result or replay',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'ci-review-')); t.after(()=>rm(dir,{recursive:true,force:true}));
+ const store=new ExecutionStore(path.join(dir,'ledger.json'));await store.load();
+ const parent='plugin:workspaces:room',original='Check project',taskId='turn:'+'a'.repeat(64),taskRef=await store.enrollTask(parent,taskId,original,taskId,'operator',1,true);
+ const route={version:1 as const,main:'p/main',planner:'p/plan',validator:'p/judge',workers:['p/plan','p/simple'],roleModels:{simple:'p/simple'}};
+ const {id}=await store.submit(parent,'one',original,'sequential',1,{taskId,taskRef,original,depth:0},undefined,undefined,undefined,route);
+ const {token}=await store.claim(id),model={model:'p/simple'},key=`step:${id}:0:simple`,contract=createDoneContract(original,`dispatch:${id}:step:0`),report='a'.repeat(64);
+ await store.intent(id,token!,key,'unsafe',model);await store.workerSession(id,token!,`dispatch:${id}:${token}`);
+ const cp={v:1,planner:{requested:{model:route.planner}},plan:[{role:'simple',task:'verify',reason:'verify',evidence:'status'}],outcomes:[],contracts:{0:contract},
+ assessment:{index:0,reply:'CI pending',decisionRevision:0,session:`dispatch:${id}:${token}`,route:model,observed:model,tools:1,evidence:[],attempts:1,outcomeDigest:report,receipt:{criteria:contract.version,report,attempts:1,invalid:0,result:'waiting'}}};
+ await store.settleIntent(id,token!,key,'CI pending',JSON.stringify(cp));
+ await store.fail(id,token!,'assessment-waiting',{strategy:{version:1,replaySafe:false},assessmentHold:{step:0,state:'waiting',cause:'prerequisite'}});
+ const strategy=sequentialStrategy({store,roles:()=>undefined} as never),prior=store.list()[0]!;
+ assert.equal(await store.refreshTechnicalWait(prior,strategy),true);
+ assert.equal(await store.refreshTechnicalWait(prior,strategy),false);
+ assert.equal(store.list()[0]!.status,'ready');assert.equal(store.list()[0]!.decisions,undefined);
 });
 
 test('an internal validator question is never an operator decision and gets one scoped review',async t=>{
