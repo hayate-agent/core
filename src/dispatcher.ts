@@ -569,8 +569,7 @@ export class Dispatcher {
       if(q?.retainedAssessment)return [];
       if (!q && task.status==='paused' && task.assessmentHold?.cause==='prerequisite' && !ciWaits(task)) {
         const ref=this.decisionRef(task), notice=heldStepNotice(task);
-        if(ref && notice && !notice.access)return [{id:task.id,ref,title:task.input.replace(/\s+/g,' ').slice(0,160),revision:'Schritt '+notice.number,
-          text:'Externe Voraussetzung offen. Welche neuen Informationen soll der Agent bei der Prüfung berücksichtigen?'}];
+        // A technical wait is status, not a request for operator input.
         if(ref && notice?.access) return [{id:task.id,ref,title:task.input.replace(/\s+/g,' ').slice(0,160),revision:'Schritt '+notice.number,
           text:'Der Worker meldet fehlenden Schreibzugriff'+(notice.repository?' auf '+notice.repository:'')+'. Welchen bereits freigegebenen Zugangsweg soll er prüfen, oder wurde der Zugriff inzwischen eingerichtet? Bitte keine Zugangsdaten in den Chat schreiben.'}];
       }

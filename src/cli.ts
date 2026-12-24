@@ -1179,7 +1179,9 @@ async function main(argv: string[]): Promise<void> {
         if (view.automaticResume !== false || !dispatchRuntime?.planAllowed) continue;
         if(task?.plannedRoute && !dispatchRuntime.planAllowed(task))view.routingChanged=true;
         else if(task && dispatcher && (view.holdCause==='ownership'||view.holdCause==='prerequisite')){
-          view.decisionRef=dispatcher.decisionRef(task);
+          // Legacy clients synthesize cards from any reference, even if the
+          // authoritative questions list is empty.
+          view.decisionRef=dispatcher.pendingQuestions(task.parent).find(q=>q.id===task.id)?.ref;
           const last=task.decisions?.at(-1);
           if(last?.requestId.startsWith('chat-answer:'))view.decisionState ??= last.state;
         }
