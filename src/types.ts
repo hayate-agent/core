@@ -73,6 +73,7 @@ export interface Inbound {
     progress?: { fingerprint: string; advanced: boolean };
     /** Independent evidence-bound justification for useful work despite repeated observations.
      * Never copied from the working model's checkpoint. Not itself progress credit. */
+    announcedOnly?: true;
     repetitionReview?: { evidence: string; reason: string };
     acceptance?: import("./done-contract.js").AcceptanceGap;
     /** Positive designation of the ENTIRE reply, not just the wait. Absent means ordinary chat.
