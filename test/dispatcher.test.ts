@@ -6,6 +6,27 @@ import { test } from "node:test";
 import { Dispatcher } from "../src/dispatcher.js";
 import { ExecutionAssessmentHold, ExecutionStore } from "../src/execution.js";
 
+test('an auto-selected alternative retires the exact worker question even after reload',async t=>{
+ const dir=await mkdtemp(path.join(os.tmpdir(),'bound-choice-')),file=path.join(dir,'ledger');
+ const store=new ExecutionStore(file);await store.load();const parent='plugin:workspaces:room';
+ const taskRef=await store.enrollTask(parent,'job','choose title','req','operator',1,true);
+ const row=await store.submit(parent,'req','choose title','sequential',1,{taskRef,taskId:'job',original:'choose title',depth:0});
+ const claim=await store.claim(row.id),intentKey='step:'+row.id+':0:simple';
+ await store.workerSession(row.id,claim.token!,'dispatch:'+row.id+':'+claim.token);
+ await store.intent(row.id,claim.token!,intentKey,'unsafe');
+ const text='Soll die Ansicht den Namen des Workspace-Agenten anzeigen, oder bleibt sie bei Local PI?';
+ await store.ask(row.id,claim.token!,text,false,false,{intentKey,report:text});
+ let runs=0;const strategy={name:'sequential',version:1,replaySafe:false,async execute(){runs++;return 'done';}};
+ const d=new Dispatcher(store,strategy,1,async()=>{},()=>{});await d.start({schedule:false});
+ t.after(async()=>{await d.stop();await rm(dir,{recursive:true,force:true})});
+ const [q]=d.pendingQuestions(parent);const reply='Name des Workspace-Agenten.';
+ const plan=await d.prepareInteraction(parent,row.id,q!.ref,reply,'auto',async()=> 'unknown');
+ assert.equal(plan.discuss,false);assert.equal(plan.kind,'answer');
+ assert.equal((await d.answerDecision(parent,row.id,q!.ref,reply)).state,'applied');await d.waitForExecution(row.id);
+ assert.equal(runs,1);assert.deepEqual(d.pendingQuestions(parent),[]);await d.stop();
+ const fresh=new ExecutionStore(file);await fresh.load();const again=new Dispatcher(fresh,strategy,1,async()=>{},()=>{});
+ await again.start({schedule:false});try{assert.deepEqual(again.pendingQuestions(parent),[]);assert.equal(fresh.list(parent)[0]!.question?.answer,reply);assert.equal(runs,1)}finally{await again.stop()}
+});
 test('workspace answers one exact persisted question without touching another assignment',async t=>{
   const dir=await mkdtemp(path.join(os.tmpdir(),'question-card-')),file=path.join(dir,'ledger');
   const store=new ExecutionStore(file);await store.load();const parent='plugin:workspaces:room';

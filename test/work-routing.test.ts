@@ -411,6 +411,10 @@ test('only bound automatic assessment holds may reach evidence-checked recovery'
   guard.guard(input,'plugin_dispatch_recovery',action,true,owner);
   const event = {...input,source:'host' as const,hostEvent:{executionId:'mine',assessmentStalled:{eventId:'notice'}}};
   guard.guard(event,'plugin_dispatch_recovery',action,true,{...owner,status:'blocked',diagnosticCode:'assessment-stalled'});
+  const stalled={...owner,status:'blocked' as const,diagnosticCode:'worker-stalled' as const};
+  guard.guard(event,'plugin_dispatch_recovery',action,true,stalled);
+  assert.throws(()=>guard.guard(event,'plugin_dispatch_recovery',{...action,id:'foreign'},true,stalled));
+  assert.throws(()=>guard.guard(event,'plugin_dispatch_recovery',action,true,{...stalled,parentContinuation:{requestId:'old',executionHash:'hash',evidence:'prior',fingerprint:'old',at:1}}));
   for (const request of [{...action,id:'other'}, {...action,action:'resume-paused'}])
     assert.throws(() => guard.guard(input,'plugin_dispatch_recovery',request,true,owner));
   for (const wrong of [{...owner,status:'running' as const}, {...owner,diagnosticCode:'manual-pause' as const},

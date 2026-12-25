@@ -346,7 +346,7 @@ export class CoordinationGuard {
       // Let the recovery plugin validate the complete transcript, fingerprint,
       // live authority and inactive claim. Never clear a manual hold or submit.
       if (tool === 'plugin_dispatch_recovery' && action === 'continue' && ready && owner.plannedRoute && !owner.parentContinuation &&
-          ((owner.status === 'blocked' && owner.diagnosticCode === 'assessment-stalled') ||
+          ((owner.status === 'blocked' && (owner.diagnosticCode === 'assessment-stalled' || owner.diagnosticCode === 'worker-stalled')) ||
            (owner.status === 'paused' && owner.diagnosticCode === 'assessment-blocked')) &&
           (input.hostEvent ? input.hostEvent.executionId === owner.id && !!input.hostEvent.assessmentStalled :
             input.taskId?.startsWith('turn:') && input.taskId === owner.dependency?.taskId)) return;

@@ -242,7 +242,7 @@ export class DispatcherRuntime {
       const ask = job?.backgroundJob && job.generation === ref?.generation ? context.question : undefined;
       const decisions = ask ? await context.decisions?.() ?? [] : [];
       const decisionRevision = executionDecisionRevision(decisions);
-      const answerContext = clarification ? `\nANSWER TO THE WORKER QUESTION (authenticated operator input; existing scope and effect constraints still apply):\n${JSON.stringify({ question: clarification.text, answer: clarification.answer })}\nContinue from retained work. Never repeat completed effects; reconcile any uncertain effects first.\n` : "";
+      const answerContext = clarification ? `\nANSWER TO THE WORKER QUESTION (authenticated operator input; existing scope and effect constraints still apply). Rejection of extra scope excludes the addition and never authorizes an alternative. Continue the original work without it:\n${JSON.stringify({ question: clarification.text, answer: clarification.answer })}\nContinue from retained work. Never repeat completed effects; reconcile any uncertain effects first.\n` : "";
       let selected: ModelPair = task.intent?.route ?? {};
       if (!task.intent) {
         // A host pin is the only route that neither rules nor the complexity

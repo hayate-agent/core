@@ -243,6 +243,8 @@ export interface Execution {
   /** Independent assessment, never heartbeat or tool activity. */
   lastMilestoneAt?: number;
   stalledTool?: string;
+  /** One parent handoff per worker session under evidence-aware recovery routing. */
+  stallRoutingSession?: string;
   result?: string;
   token?: string;
   restarts: number;
@@ -897,6 +899,7 @@ export class ExecutionStore {
     if (type === "question" && task.question) task.question.eventId = id;
     if (type === "assessment-stalled") {
       task.assessmentStalledEventId = id;
+      if(task.diagnosticCode==='worker-stalled')task.stallRoutingSession=task.recoverySession;
       task.assessmentStalledQuestionId = task.question?.id;
       task.assessmentStalledReportHash = this.stallReportHash(task);
     }
@@ -986,7 +989,8 @@ export class ExecutionStore {
     try { return typeof JSON.parse(task.checkpoint??'{}').assessment?.receipt?.gap==='string'; } catch { return false; }
   }
   assessmentStalledText(task: Execution): string {
-    if (task.diagnosticCode === "worker-stalled") return `Worker stopped for ${task.id}: repeated identical tool failures (${task.stalledTool}). Inspect plugin_dispatch_recovery evidence for this execution before steering. Prior checkpoint reports are historical, not live status. Reconcile actual effects; never replay an unchanged attempt.`;
+    if (task.diagnosticCode === "worker-stalled" && !task.stallRoutingSession) return `Worker stopped for ${task.id}: repeated identical tool failures (${task.stalledTool}). Inspect plugin_dispatch_recovery evidence for this execution before steering. Prior checkpoint reports are historical, not live status. Reconcile actual effects; never replay an unchanged attempt.`;
+    if (task.diagnosticCode === "worker-stalled") return `Worker stopped for ${task.id}: repeated identical tool failures (${task.stalledTool}). Use plugin_dispatch_recovery action evidence for this exact id. If complete, reconcile effects and use plugin_dispatch_recovery action continue with that fingerprint and a changed approach on the same execution. Never submit another worker. Plan history is optional; when no head exists use the current step, not guessed references. Prior checkpoint reports are historical, not live status. Reconcile actual effects; never replay an unchanged attempt.`;
     if (this.answeredWorker(task) || (!task.question && (task.parentContinuation || task.diagnosticCode === "assessment-blocked" || this.hasAssessmentGap(task)))) {
       const report = this.heldReport(task) ?? "";
       const excerpt = report.length <= 4000 ? report : report.slice(0, 1800) + "\n[excerpt]\n" + report.slice(-2000);
@@ -2251,7 +2255,9 @@ export class ExecutionStore {
       receipts.push(receipt);
       this.propagateGraphDecision(draft,task,receipt);
       this.wakeDecision(draft,task,wake);
-      this.event(draft, task, "status", `Decision recorded: ${requestId}; pending strategy consumption`);
+      this.event(draft, task, "status", task.question?.worker && task.question.answer===undefined
+        ? 'Steering saved separately. The worker question is still open; no authenticated answer receipt exists.'
+        : `Decision recorded: ${requestId}; pending strategy consumption`);
       return receipt;
     });
   }
@@ -2769,6 +2775,17 @@ export class ExecutionStore {
     if (restartLimit !== undefined && (!Number.isSafeInteger(restartLimit) || restartLimit < 0)) throw Error("Invalid recovery restart limit");
     return this.mutate(draft => {
       for (const task of draft.executions) {
+        // Earlier routing denied the very recovery operation requested by this
+        // notice. Re-offer the handoff once, not a worker claim or replay grant.
+        if(enabled(task) && task.status==='blocked' && task.diagnosticCode==='worker-stalled' &&
+           task.strategy==='sequential' && task.plannedRoute && task.intent && !task.token && !task.recoveryReason &&
+           task.recoverySession?.startsWith('dispatch:'+task.id+':') && task.stallRoutingSession!==task.recoverySession &&
+           task.assessmentStalledEventId && task.dependency?.taskId && !task.parentContinuation && !task.parentStopped && !task.ownershipHold &&
+           !task.question && !task.graph && !task.workerRetry && !task.recoveryGrant && task.recoveryEnrollment==='current' &&
+           this.executionTaskAllowed(task) && (task.dependency?.expiresAt??Infinity)>this.now() &&
+           !draft.events.some(e=>e.executionId===task.id && e.type==='assessment-stalled') &&
+           strategies.get(task.strategy)?.reconcile && !recoveryBlock(task,strategies.get(task.strategy),policy))
+          this.event(draft,task,'assessment-stalled','Recovery routing restored; inspect retained evidence before continuation');
         // Older versions acknowledged question events after showing them to the
         // channel, without ever delivering them to Main. Reconstitute one stable
         // receipt from the persisted question, not a new worker execution.
