@@ -2408,6 +2408,15 @@ export class Harness {
       : this.opts.executionStore?.findExecution(e => e.id === input.hostEvent?.executionId, input.sessionKey);
   }
 
+  // A stalled host turn may hand the *same* claim to the recovery plugin.
+  // The plugin, not this predicate, checks the transcript and fingerprint.
+  stalledRecoveryAllowed(input:Inbound):boolean {
+    if(!input.hostEvent?.assessmentStalled || this.sessions.get(input.sessionKey)?.current!==input ||
+       !this.opts.executionStore?.assessmentStalledAllowed(input) || !this.resultMandate(input))return false;
+    const row=this.hostExecution(input);
+    return !!row?.plannedRoute && row.status==='blocked' && row.diagnosticCode==='worker-stalled' &&
+      !!row.intent && !row.token && !row.parentContinuation && !row.recoveryReason && !row.question;
+  }
   /** Resolve scope from the live parent, not a child's historical checkpoint.
    * Operator clarification and continuation may replace task IDs or depth;
    * result text and caller-supplied anchors never grant authority. */

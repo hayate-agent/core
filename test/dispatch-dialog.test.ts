@@ -40,6 +40,37 @@ test('generic assent does not select a permission request over a restrictive fal
  }
  assert.equal((await plan('Ja, machen.','ask','approval',q)).discuss,true);
 });
+test('auto: a named alternative answers only the bound worker, even with an uncertain classifier',async()=>{
+ const question='Soll der Central-Pi-Header den Namen des Workspace-Agenten anzeigen (dann ist eine Client-Änderung nötig), oder bleibt er bei `Local PI` (dann passe ich nur die Testerwartung an)?';
+ const worker={...task,question:{id:'q',text:question,worker:{intentKey:'step',session:'worker'}}};
+ const check=(text:string,kind='uncertain',q=question,mode='auto')=>interactionPlan(worker,q,text,mode,{} as ExecutionStore,async()=>kind);
+ for(const kind of ['answer','uncertain'])for(const text of ['Name des Workspace-Agenten.','Local PI','`Local PI`!']){
+  const r=await check(text,kind);assert.equal(r.discuss,false);assert.equal(r.kind,'answer');
+ }
+ for(const text of ['Warum Local PI?','Nicht Local PI','Local PI vielleicht','Name','Client-Änderung','Ja','Workspace-Agent','Local PI oder Name des Workspace-Agenten'])assert.equal((await check(text)).discuss,true,text);
+ for(const kind of ['investigation','objection','clarification'])assert.equal((await check('Local PI',kind)).discuss,true);
+ for(const [text,prompt] of [['production database','Should I delete the production database or keep it?'],['production database','Delete production database or keep it?'],['den Server','Soll ich den Server löschen oder behalten?'],['Workspace-Agenten','Soll der Header den Namen des Workspace-Agenten anzeigen oder bleibt er bei Local PI?']])
+  assert.equal((await check(text!,'answer',prompt)).discuss,true);
+ for(const q of ['Options: delete database or keep it?','Delete database or keep it?'])
+  assert.equal((await check('delete database','answer',q)).discuss,true);
+ assert.equal((await check('Delete database','uncertain','Label: Delete database | Keep database?')).discuss,true);
+ assert.equal((await check('Green','uncertain','Label: Green | Green?')).discuss,true);
+ assert.equal((await check('Local PI','answer',question,'ask')).discuss,true);
+ assert.equal((await check('Local PI','answer','Local PI red or Local PI blue?')).discuss,true);
+ assert.equal((await check('Local PI','answer','Darf ich Local PI löschen oder warten?')).discuss,true);
+ assert.equal((await plan('Local PI','auto','answer',question)).discuss,true);
+});
+test('an explicit scope objection closes a bound worker question without approving the extra work',async()=>{
+ const question='Soll eine zusätzliche Ansicht erscheinen?';
+ const worker={...task,question:{id:'q',text:question,worker:{intentKey:'step',session:'worker'}}};
+ for(const body of ['Warum? Danach ist nicht gefragt worden!', 'DAS HATTE ICH BEREITS BEANTWORTET?! ICH HABE KEIN DERARTIGES REQUIREMENT GEHABT?!', 'Das habe ich nicht beauftragt.', 'I did not ask for this!']){
+  const r=await interactionPlan(worker,question,body,'auto',{} as ExecutionStore,async()=> 'clarification');
+  assert.equal(r.discuss,false,body);assert.equal(r.kind,'rejection');
+  assert.equal((await interactionPlan(worker,question,body,'ask',{} as ExecutionStore)).discuss,true);
+ }
+ for(const body of ['Warum?', 'Danach ist nicht gefragt worden?', 'Das habe ich nicht beauftragt. Mach aber bitte X.', 'Was ist damit gemeint?'])
+  assert.equal((await interactionPlan(worker,question,body,'auto',{} as ExecutionStore)).discuss,true);
+});
 test('dialogue cannot answer the question itself, write or spawn another task',()=>{
  const input={dispatchDialog:{id:task.id,ref:'f'.repeat(64),kind:'investigation'}} as Inbound;
  guardDialog(input,'plugin_dispatch',{id:task.id,action:'status'});

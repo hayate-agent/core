@@ -6,6 +6,22 @@ import { test } from "node:test";
 import { ExecutionStore } from "../src/execution.js";
 import { PartitionedJson } from "../src/partitioned-json.js";
 
+test('a pre-fix routed worker stall reaches Main once without claiming the worker',async t=>{
+ const home=await mkdtemp(path.join(os.tmpdir(),'route-stall-'));t.after(()=>rm(home,{recursive:true,force:true}));
+ const file=path.join(home,'ledger');const store=new ExecutionStore(file);await store.load();
+ const taskId='turn:'+'a'.repeat(64),taskRef=await store.enrollTask('parent',taskId,'inspect','start','operator',1,true);
+ const route={version:1 as const,main:'p/main',validator:'p/review',planner:'p/plan',workers:['p/plan','p/worker']};
+ const task=await store.submit('parent','req','inspect','sequential',1,{taskId,taskRef,depth:0,original:'inspect'},undefined,undefined,undefined,route);
+ const claim=await store.claim(task.id);await store.intent(task.id,claim.token!,'step:0','unsafe');
+ const strategy={version:1,replaySafe:false,reconcile:true};
+ await store.fail(task.id,claim.token!,'worker-stalled',{strategy,stalledTool:'read'});
+ const storage=new PartitionedJson(file,{executions:1,events:1,turns:1,waitAuthorityDenials:1});const data=await storage.load();
+ delete (data!.executions as any[])[0].stallRoutingSession;data!.events=[];await storage.save(data!,true);
+ const fresh=new ExecutionStore(file);await fresh.load();const strategies=new Map([['sequential',strategy]]);
+ await fresh.recover(strategies);const notices=fresh.events().filter(x=>x.type==='assessment-stalled');assert.equal(notices.length,1);
+ await fresh.ack(notices[0]!.id);await fresh.recover(strategies);assert.equal(fresh.events().length,0);
+ const held=fresh.list()[0]!;assert.equal(held.status,'blocked');assert.equal(held.intent?.replay,'unsafe');assert.equal(held.recoveryGrant,undefined);
+});
 test('an answered worker question cannot suppress a later Main handoff; restart repairs it once',async t=>{
  const home=await mkdtemp(path.join(os.tmpdir(),'answered-stall-'));t.after(()=>rm(home,{recursive:true,force:true}));
  const file=path.join(home,'ledger');const store=new ExecutionStore(file);await store.load();

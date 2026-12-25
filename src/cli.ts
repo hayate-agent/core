@@ -151,7 +151,7 @@ import { validatorRole, crossCheckRole, dispatchPlanView } from "./dispatcher-se
 import { repetitions } from "./repetition-budget.js";
 import { classifyPlanning } from './planning-choice.js';
 import { dialogInspectPlugin } from './dialog-inspect.js';
-import { guardDialog } from './dispatch-dialog.js';
+import { guardDialog, rejectsExtraScope } from './dispatch-dialog.js';
 import { CORRECTION_BANK, INTERACTION_BANK } from './builtin-plugins/typesafe-question-banks.js';
 import { TYPESAFE_API_SERVICE, type TypeSafeAPI } from './builtin-plugins/typesafe-api-plugin.js';
 import { typeSafeDecisionPlugin, createTypeSafeAPIPlugin, planningAPI } from "./typesafe-decisions.js";
@@ -1792,6 +1792,18 @@ async function main(argv: string[]): Promise<void> {
   // Each retained task still independently persists/rechecks its admission.
   // Dispatcher scheduling can keep receiving kick() requests under live work.
   // It is not another global startup/replay fence after structural recovery.
+  // A prior discussion may contain a scope rejection that older releases
+  // never delivered. The workspace supplies the exact authenticated text;
+  // the dispatcher rechecks reference, ownership and generation at commit.
+  const workspace=plugins.services.get('workspaces')?.implementation as {
+    reconcileScopeObjections?:(accept:(body:string,key:string,id:string)=>boolean)=>Promise<void>
+  } | undefined;
+  if(dispatcher && workspace?.reconcileScopeObjections)
+    void workspace.reconcileScopeObjections((body,key,id)=>{
+      const task=executions.findExecution(row=>row.id===id,key);
+      return !!task?.question?.worker && !task.question.swarm && !task.question.retainedAssessment &&
+        task.status==='paused' && !!task.decisions?.some(d=>d.state==='pending') && rejectsExtraScope(body);
+    }).catch(()=>log('[dispatcher] scope reconciliation incomplete'));
   void dispatcher?.kick().catch(() => {
     log("dispatcher startup scheduling failed; shutting down without bypassing admission");
     void shutdown(1);

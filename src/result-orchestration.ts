@@ -27,6 +27,9 @@ export function guardResultOrchestration(harness: Harness, key: string, tool: st
   // arbitrary shell or recovery/control tools merely because they claim to read.
   if (task && input.hostEvent?.assessmentStalled && tool==='plugin_dispatch' && plan?.action==='decide' &&
       (args as {id?:string}).id===input.hostEvent.executionId && harness.settledChildDecision(key,task,args)) return;
+  if (task && input.hostEvent?.assessmentStalled && tool==='plugin_dispatch_recovery' &&
+      (plan?.action==='evidence' || plan?.action==='continue') && (args as {id?:string}).id===input.hostEvent.executionId &&
+      harness.stalledRecoveryAllowed(input)) return;
   const reconciliationRead = !!task && harness.resultReconciliationAllowed(key) && (
     ["read", "grep", "find", "ls"].includes(tool) ||
     tool === "plugin_subagent" && ["list", "result"].includes(String(plan?.action)) ||

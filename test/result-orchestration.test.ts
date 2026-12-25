@@ -76,6 +76,15 @@ test('stalled result may only submit scoped evidence to its own settled child at
  assert.throws(()=>check('other','decide'),/independent assessment/);
  h.settledChildDecision=()=>false;assert.throws(()=>check('child','decide'),/independent assessment/);
 });
+test('at the repetition limit only the current stalled owner reaches recovery checks',()=>{
+ const current={source:'host',hostEvent:{executionId:'child',assessmentStalled:{eventId:'event'}}};
+ const h={sessions:new Map([['main',{current,task:{id:'task',depth:25,repetition:{version:1,repetitions:25,attempts:25,evidence:[]}}}]]),resultMandate:()=>({taskId:'task'}),resultReconciliationAllowed:()=>false,stalledRecoveryAllowed:()=>true} as unknown as Harness;
+ const check=(id:string,action:string)=>guardResultOrchestration(h,'main','plugin_dispatch_recovery',{id,action});
+ for(const action of ['continue','evidence'])assert.doesNotThrow(()=>check('child',action));
+ assert.throws(()=>check('other','continue'),/independent assessment/);
+ assert.throws(()=>check('child','resume-paused'),/independent assessment/);
+ h.stalledRecoveryAllowed=()=>false;assert.throws(()=>check('child','continue'),/independent assessment/);
+});
 test("deterministic revocation/expiry and worker checks do not classify result semantics", async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "result-deny-")); t.after(() => rm(home, { recursive: true, force: true }));
   const store = new ExecutionStore(path.join(home, "ledger.json")); await store.load();
