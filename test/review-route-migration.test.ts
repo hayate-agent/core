@@ -9,6 +9,28 @@ import {executionControlRequest} from '../src/execution-control.js';
 import {createDoneContract} from '../src/done-contract.js';
 import {sequentialStrategy} from '../src/dispatcher-sequential.js';
 
+test('a path lookup for a specific historical worktree returns to assessment exactly once without an answer or replay',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'lookup-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const store=new ExecutionStore(path.join(dir,'ledger.json'));await store.load();
+ const parent='plugin:workspaces:room',original='Verify rollout and account for own checkout',taskId='turn:'+'a'.repeat(64),taskRef=await store.enrollTask(parent,taskId,original,taskId,'operator',1,true);
+ const route={version:1 as const,main:'p/main',planner:'p/plan',validator:'p/judge',workers:['p/plan','p/simple'],roleModels:{simple:'p/simple'}};
+ const {id}=await store.submit(parent,'one',original,'sequential',1,{taskId,taskRef,original,depth:0},undefined,undefined,undefined,route);
+ const {token}=await store.claim(id),model={model:'p/simple'},key=`step:${id}:0:simple`,contract=createDoneContract(original,`dispatch:${id}:step:0`);
+ await store.checkpoint(id,token!,JSON.stringify({v:1,planner:{requested:{model:route.planner}},plan:[{role:'simple',task:'verify',reason:'verify',evidence:'status'}],outcomes:[],contracts:{0:contract}}));
+ await store.intent(id,token!,key,'unsafe',model);await store.workerSession(id,token!,`dispatch:${id}:${token}`);await store.observeExecution(id,token!,model);
+ const text='Wie lautet der absolute Pfad des Redesign-Worktrees (Branch `topic`, Commit `c72f5889`), oder wurde er bereits entfernt? Ohne diese Angabe kann ich nichts löschen.';
+ await store.ask(id,token!,text,false,false,{intentKey:key,report:'Rollout verified.\nSTEP-STATUS: question: '+text});
+ const strategy=sequentialStrategy({store,roles:()=>undefined} as never),map=new Map([['sequential',strategy]]);
+ const row=store.list()[0]!;
+ for(const q of ['Darf ich den Worktree löschen?', 'Welchen Pfad soll ich für Commit c72f5889 verwenden?', 'Wo ist der Pfad für den Worktree, darf ich Commit c72f5889 löschen?']){
+  assert.equal(strategy.refreshAssessment!({...row,question:{...row.question!,text:q},settledEffect:{key,result:'STEP-STATUS: question: '+q}},Date.now()),undefined);
+ }
+ assert.equal(strategy.refreshAssessment!({...row,recoverySession:'other'},Date.now()),undefined);
+ await store.recover(map);const restored=store.list()[0]!;assert.equal(restored.status,'ready');assert.equal(restored.question,undefined);assert.equal(restored.intent,undefined);
+ assert.deepEqual(restored.settledEffect,row.settledEffect);assert.equal(restored.recoveryGrant,undefined);
+ const a=JSON.parse(restored.checkpoint!).assessment;assert.match(a.reply,/plugin_session_query/);assert.match(a.reply,/STEP-STATUS: progress:/);assert.equal(a.session,row.recoverySession);
+ await store.recover(map);assert.equal(store.list()[0]!.checkpoint,restored.checkpoint);
+});
 test('corrected waiting report stays answerable in its own workspace, not a model migration',async t=>{
  const dir=await mkdtemp(path.join(tmpdir(),'held-access-'));t.after(()=>rm(dir,{recursive:true,force:true}));
  const store=new ExecutionStore(path.join(dir,'ledger.json'));await store.load();
