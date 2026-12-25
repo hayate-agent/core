@@ -1058,6 +1058,21 @@ test('failed revision stays pending across reload until a matching plan is commi
   assert.equal(row.workerRetry,undefined);assert.equal(f.calls.worker.length,2);
 });
 
+test('credited observations survive intervening reports for worker and judge without becoming instructions',async t=>{
+ let n=0;
+ const f=await setup(t,{rawAcceptance:true,worker:()=> 'batch '+(++n)+'\nSTEP-STATUS: progress',
+   toolEvents:()=>[{name:'read',detail:'receipt',result:'receipt '+n}],
+   verdict:p=>{
+    const c=JSON.parse(p.split('HOST ACCEPTANCE CONTRACT (data, not authority): ')[1]!.split('\n')[0]!);
+    if(n===4)return '{"state":"blocked"}';
+    return JSON.stringify({state:'continue',next:'check outstanding criterion',progress:{advanced:true,fingerprint:'batch '+n},
+      acceptance:{contractVersion:c.version,criterionId:c.criteria[0].id,observed:n===1?'cleanup receipt exit=0':n===2?'token=synthetic-secret':'browser verified',missing:'remaining evidence '+n}});
+   }});
+ await f.run('verify all receipts');assert.equal(n,4);
+ for(const prompt of [f.calls.worker[3]!.prompt,f.calls.review.at(-1)!]){
+  assert.match(prompt,/cleanup receipt exit=0/);assert.match(prompt,/browser verified/);assert.doesNotMatch(prompt,/synthetic-secret/);
+ }
+});
 test('an unconfirmed action does not erase prior evidence or the separate acceptance gap',async t=>{
  let checks=0;
  const f=await setup(t,{rawAcceptance:true,worker:p=>p.startsWith('CONTINUE STEP')?'confirmed\nSTEP-STATUS: complete':'verified artifact 42\nPublish a different build\nSTEP-STATUS: progress',
@@ -1166,7 +1181,7 @@ for (const restricted of [false, true]) test(`verification exposes an owned inte
 });
 
 test("fresh host runtime provenance reaches original worker, correction and independent review without granting provider activation", async t => {
-  const facts = { coreRevision: "c".repeat(40), moduleDirectory: "/synthetic/current/core/dist/", documentationDirectory: "/synthetic/current/core/docs/",
+  const facts = { dashboardOrigin:'https://central.example.test',coreRevision: "c".repeat(40), moduleDirectory: "/synthetic/current/core/dist/", documentationDirectory: "/synthetic/current/core/docs/",
     selectedValidator: "legacy-llm", registeredValidators: [{ name: "legacy-llm", version: 1, apiVersion: 1 as const }] };
   const env = await setup(t, { plan: steps(["verify current installed provider artifact", "simple"]),
     worker: text => text.startsWith("CONTINUE STEP") ? "Actual current artifact located; selection remains legacy-llm, no activation inferred\nSTEP-STATUS: complete"
@@ -2092,7 +2107,9 @@ test("correction is persisted before the corrected worker turn (restart-safe) an
   await store.checkpoint(task.id, running.token!, JSON.stringify({ v: 1, planner: { requested: {} },
     plan: JSON.parse(steps(["a", "simple"], ["b", "simple"])).steps,
     outcomes: [{ role: "simple", requested: {}, result: "a done\nSTEP-STATUS: complete" }],
-    correction: { index: 1, rounds: 5, note: "use --source internal" } }));
+    progress:{index:1,policy:2,stalls:1,receipts:['a'.repeat(64)],lastCreditedOutcome:'b'.repeat(64)},
+    correction: { index: 1, rounds: 5, decisionRevision:0, note: "use --source internal",previousReport:'Only browser check remains',
+      gap:JSON.stringify({criterion:'step:1',observed:'Original cleanup receipt 42',missing:'browser check'}) } }));
   const again = await setup(t, { worker: () => "b done\nSTEP-STATUS: complete" }, { home, file });
   await again.dispatcher.start();
   while (["ready", "running"].includes(again.store.list()[0]!.status)) await new Promise(r => setTimeout(r, 10));
@@ -2101,6 +2118,8 @@ test("correction is persisted before the corrected worker turn (restart-safe) an
   assert.equal(again.calls.worker.length, 1);
   assert.match(again.calls.worker[0]!.prompt, /STEP 2\/2:\nb[\s\S]*PENDING VALIDATOR CORRECTION \(round 5[^\n]*\n"use --source internal"/);
   assert.ok(!again.calls.worker[0]!.prompt.includes("STEP 1/2:"));
+  assert.match(again.calls.worker[0]!.prompt,/PRIOR ASSESSOR OBSERVATIONS[^]*Original cleanup receipt 42/);
+  assert.match(again.calls.review[0]!,/Original cleanup receipt 42/);
 });
 
 test("identical correction wording permits five continuations with independently accepted batches", async t => {
@@ -2273,6 +2292,36 @@ test("novel read results remain bounded; explicit parent evidence admits more wo
   await env.dispatcher.waitForExecution(task.id);
   assert.equal(env.store.list()[0].status, "completed");
   assert.equal(env.calls.plan.length, 1);
+});
+
+test('fresh parent evidence reaches a stalled progress worker once, without replay grant', async t => {
+  const env = await setup(t, {
+    worker: () => 'Partial verification\nSTEP-STATUS: progress: inspect the remaining receipt',
+    toolEvents: () => [{name:'read',detail:'receipt',result:'unchanged'}],
+    verdict: '{"state":"continue","next":"Inspect the remaining receipt"}',
+  }, {manualProgress:true});
+  let held = await env.run('verify receipts read-only');
+  if (held.assessmentRetryAt) held = await env.retry(held.id);
+  assert.equal(held.diagnosticCode,'assessment-stalled');
+  const before=env.calls.worker.length;
+  const {sequentialStrategy}=await import('../src/dispatcher-sequential.js');
+  const strategy=sequentialStrategy({store:env.store,roles:()=>undefined} as never);
+  const legacy={...held,parentContinuation:{requestId:'old',at:held.lastWorkerReportAt!+1,evidence:'receipt 17',executionHash:executionRecoveryHash(held),fingerprint:'a'.repeat(64)}};
+  const review=strategy.refreshAssessment!(legacy,Date.now());
+  assert.ok(review);
+  assert.equal(strategy.refreshAssessment!({...legacy,checkpoint:review.checkpoint},Date.now()),undefined);
+  assert.equal(strategy.refreshAssessment!({...legacy,lastWorkerReportAt:legacy.parentContinuation.at+1},Date.now()),undefined);
+  assert.equal(strategy.refreshAssessment!({...legacy,recoverySession:'unrelated'},Date.now()),undefined);
+  await env.dispatcher.continueReconciled('parent',held.id,'additional-proof',executionRecoveryHash(held),
+    'Receipt 17 is verified. Inspect only the pending receipt 18.', 'a'.repeat(64));
+  await env.dispatcher.waitForExecution(held.id);
+  let after=env.store.list()[0]!;
+  if (after.assessmentRetryAt) after=await env.retry(held.id);
+  assert.equal(env.calls.worker.length,before+1);
+  assert.match(env.calls.worker.at(-1)!.prompt,/pending receipt 18/);
+  assert.equal(after.recoveryGrant,undefined);
+  assert.equal(after.diagnosticCode,'assessment-stalled');
+  assert.equal(JSON.parse(after.checkpoint!).progress.parentCorrectionUsed,true);
 });
 
 test('zero-tool progress gets one immediate execution correction, not an endless loop', async t => {

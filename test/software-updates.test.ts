@@ -615,6 +615,29 @@ test("a restart prunes only after the pending prepared release is known, even wh
   } finally { await f.cleanup(); }
 });
 
+test("pruning retains current and the physical launcher even without an in-memory selection", async () => {
+  const f = await fixture();
+  try {
+    const dir = path.join(f.home, "software-updates"), root = path.join(dir, "releases");
+    const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    for (let n = 1; n <= 5; n++) {
+      const release = path.join(root, id(n));
+      await mkdir(path.join(release, "core/dist"), { recursive: true });
+      await writeFile(path.join(release, "core/dist/cli.js"), "");
+      await writeFile(path.join(release, "prepared.json"), "{}");
+      const old = new Date(Date.now() - (10 - n) * 3600000); await utimes(release, old, old);
+    }
+    await symlink(path.join("releases", id(1)), path.join(dir, "current"), "dir");
+    const baseline = path.join(await realpath(root), id(2), "core/dist/cli.js") + ":" + "a".repeat(64);
+    const owner = new NativeSoftwareUpdates(f.home, f.owner.policy, () => {}, f.command, false, baseline);
+    try {
+      await owner.open();
+      assert.deepEqual((await readdir(root)).sort(), [id(1), id(2), id(4), id(5)]);
+      assert.equal(await readFile(path.join(dir, "current/core/dist/cli.js"), "utf8"), "");
+    } finally { await owner.close(); }
+  } finally { await f.cleanup(); }
+});
+
 test("releases leased by a live process survive pruning; a dead holder's lease is dropped (regression: Minato MODULE_NOT_FOUND)", async () => {
   const f = await fixture();
   const holder = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });

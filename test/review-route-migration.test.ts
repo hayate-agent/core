@@ -7,9 +7,58 @@ import {ExecutionStore} from '../src/execution.js';
 import {Dispatcher} from '../src/dispatcher.js';
 import {executionControlRequest} from '../src/execution-control.js';
 import {createDoneContract} from '../src/done-contract.js';
-import {sequentialStrategy} from '../src/dispatcher-sequential.js';
+import {pendingReviewStep,sequentialStrategy} from '../src/dispatcher-sequential.js';
 
-test('a path lookup for a specific historical worktree returns to assessment exactly once without an answer or replay',async t=>{
+for (const result of ['waiting','blocked']) test(`pending steering after control model drift: ${result} report resumes exactly once`, async t => {
+ const dir=await mkdtemp(path.join(tmpdir(),'route-refresh-'));
+ const store=new ExecutionStore(path.join(dir,'ledger.json'));await store.load();
+ const parent='room',original='Verify publication',taskId='turn:'+'a'.repeat(64),taskRef=await store.enrollTask(parent,taskId,original,taskId,'operator',1,true);
+ const old={version:1 as const,main:'p/main',planner:'p/old',validator:'p/old',workers:['p/old','p/simple'],roleModels:{simple:'p/simple',high:'p/old'}};
+ const live={...old,planner:'p/new',validator:'p/new',workers:['p/new',...old.workers]};
+ const {id}=await store.submit(parent,'one',original,'sequential',1,{taskId,taskRef,original,depth:0},undefined,undefined,undefined,old);
+ const {token}=await store.claim(id),route={model:'p/simple'},key=`step:${id}:0:simple`,contract=createDoneContract(original,`dispatch:${id}:step:0`),report='a'.repeat(64);
+ await store.intent(id,token!,key,'unsafe',route);
+ const checkpoint=JSON.stringify({v:1,planner:{requested:{model:old.planner}},plan:[{role:'simple',task:'verify',reason:'verify',evidence:'status'}],outcomes:[],contracts:{0:contract},
+   correction:{index:0,rounds:3,note:'check',decisionRevision:0},assessment:{index:0,decisionRevision:0,reply:'Published',session:`dispatch:${id}:${token}`,route,observed:route,tools:1,evidence:[],attempts:1,outcomeDigest:report,receipt:{criteria:contract.version,report,attempts:1,invalid:0,result}}});
+ await store.settleIntent(id,token!,key,'Published',checkpoint);
+ await store.fail(id,token!,'assessment-blocked',{strategy:{version:1,replaySafe:false},assessmentHold:{step:0,state:'blocked'}});
+ await store.recordDecision(parent,id,'new-facts','Inspect the existing receipt');
+ const row=store.list()[0]!;
+ assert.ok(pendingReviewStep(row));
+ for (const change of [{parentStopped:true},{ownershipHold:true},{decisions:[]},{settledEffect:undefined},{question:{id:'unanswered'}},{checkpoint:checkpoint.replace('Published','Changed')}])
+   assert.equal(pendingReviewStep({...row,...change} as typeof row),undefined);
+ const strategy=sequentialStrategy({store} as never);let claims=0;
+ strategy.execute=async task=>{claims++;assert.equal(task.id,id);assert.equal(task.checkpoint,checkpoint);assert.deepEqual(task.plannedRoute,live);throw new Error('test boundary')};
+ const d=new Dispatcher(store,strategy,1,async()=>{},()=>{});
+ t.after(async()=>{await d.stop();await rm(dir,{recursive:true,force:true,maxRetries:3});});
+ d.reviewRoute=()=>({...live,roleModels:{simple:'p/changed'}});await d.start();assert.equal(claims,0);
+ d.reviewRoute=()=>({...live,classifierBinding:'changed'});await d.kick();assert.equal(claims,0);
+ d.reviewRoute=()=>live;await Promise.all([d.kick(),d.kick()]);await d.waitForExecution(id);
+ assert.equal(claims,1);assert.equal(store.list().length,1);assert.deepEqual(store.list()[0]!.reviewMigrations?.map(m=>m.previous),[old]);
+});
+
+test('a bound reply to a mixed environment question reopens review, not permission',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'dialog-review-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const store=new ExecutionStore(path.join(dir,'ledger.json'));await store.load();
+ const parent='plugin:workspaces:room',original='Visual check with local test data. No live posts.',taskId='turn:'+'a'.repeat(64),taskRef=await store.enrollTask(parent,taskId,original,taskId,'operator',1,true);
+ const route={version:1 as const,main:'p/main',planner:'p/plan',validator:'p/judge',workers:['p/plan','p/simple'],roleModels:{simple:'p/simple'}};
+ const {id}=await store.submit(parent,'one',original,'sequential',1,{taskId,taskRef,original,depth:0},undefined,undefined,undefined,route);
+ const {token}=await store.claim(id),model={model:'p/simple'},key=`step:${id}:0:simple`,contract=createDoneContract(original,`dispatch:${id}:step:0`);
+ await store.checkpoint(id,token!,JSON.stringify({v:1,planner:{requested:{model:route.planner}},plan:[{role:'simple',task:'verify',reason:'verify',evidence:'status'}],outcomes:[],contracts:{0:contract}}));
+ await store.intent(id,token!,key,'unsafe',model);await store.workerSession(id,token!,`dispatch:${id}:${token}`);await store.observeExecution(id,token!,model);
+ const text='Darf ich Testdaten lokal oder auf Staging anlegen, oder nicht auf dem Live-Board?';
+ await store.ask(id,token!,text,false,false,{intentKey:key,report:'Verified login.\nSTEP-STATUS: question: '+text});
+ const strategy=sequentialStrategy({store,roles:()=>undefined} as never);
+ const d=new Dispatcher(store,strategy,1,async()=>{},()=>{});await d.start({schedule:false});d.kick=async()=>{};t.after(()=>d.stop());
+ const [q]=d.pendingQuestions(parent);assert.ok(q);
+ assert.equal(await d.reviewDiscussion(parent,id,'a'.repeat(64),'Ja, machen!'),false);
+ assert.equal(await d.reviewDiscussion(parent,id,q.ref,'Warum?'),false);
+ assert.equal(await d.reviewDiscussion(parent,id,q.ref,'Ja, machen!'),true);
+ assert.equal(await d.reviewDiscussion(parent,id,q.ref,'Ja, machen!'),false);
+ const row=store.list()[0]!;assert.equal(row.status,'ready');assert.equal(row.question,undefined);assert.equal(row.recoveryGrant,undefined);assert.equal(row.intent,undefined);
+ assert.match(JSON.parse(row.checkpoint!).assessment.reply,/NOT approval/);assert.equal(row.decisions,undefined);
+});
+for(const dashboard of [false,true,'integration'])test('a technical lookup returns to assessment once without an answer or replay, dashboard='+dashboard,async t=>{
  const dir=await mkdtemp(path.join(tmpdir(),'lookup-'));t.after(()=>rm(dir,{recursive:true,force:true}));
  const store=new ExecutionStore(path.join(dir,'ledger.json'));await store.load();
  const parent='plugin:workspaces:room',original='Verify rollout and account for own checkout',taskId='turn:'+'a'.repeat(64),taskRef=await store.enrollTask(parent,taskId,original,taskId,'operator',1,true);
@@ -18,17 +67,17 @@ test('a path lookup for a specific historical worktree returns to assessment exa
  const {token}=await store.claim(id),model={model:'p/simple'},key=`step:${id}:0:simple`,contract=createDoneContract(original,`dispatch:${id}:step:0`);
  await store.checkpoint(id,token!,JSON.stringify({v:1,planner:{requested:{model:route.planner}},plan:[{role:'simple',task:'verify',reason:'verify',evidence:'status'}],outcomes:[],contracts:{0:contract}}));
  await store.intent(id,token!,key,'unsafe',model);await store.workerSession(id,token!,`dispatch:${id}:${token}`);await store.observeExecution(id,token!,model);
- const text='Wie lautet der absolute Pfad des Redesign-Worktrees (Branch `topic`, Commit `c72f5889`), oder wurde er bereits entfernt? Ohne diese Angabe kann ich nichts löschen.';
+ const text=dashboard==='integration'?'Wie ist Hermes im Dashboard angebunden (Agent-ID, Adapter-Endpoint oder Konfigurationsort), damit ich seine Läufe lesend prüfen kann?':dashboard?'Wie lautet die URL des zentralen Dashboards, dessen Live-Assets und aktive Version ich rein lesend prüfen soll?':'Wie lautet der absolute Pfad des Redesign-Worktrees (Branch `topic`, Commit `c72f5889`), oder wurde er bereits entfernt? Ohne diese Angabe kann ich nichts löschen.';
  await store.ask(id,token!,text,false,false,{intentKey:key,report:'Rollout verified.\nSTEP-STATUS: question: '+text});
- const strategy=sequentialStrategy({store,roles:()=>undefined} as never),map=new Map([['sequential',strategy]]);
+ const strategy=sequentialStrategy({store,roles:()=>undefined,runtimeProvenance:()=>({dashboardOrigin:'https://example.test'})} as never),map=new Map([['sequential',strategy]]);
  const row=store.list()[0]!;
- for(const q of ['Darf ich den Worktree löschen?', 'Welchen Pfad soll ich für Commit c72f5889 verwenden?', 'Wo ist der Pfad für den Worktree, darf ich Commit c72f5889 löschen?']){
+ for(const q of ['Wie soll Hermes im Dashboard angebunden werden?', 'Wie ist Hermes im Dashboard angebunden und darf ich ihn neu registrieren?', 'Wie ist Hermes im Dashboard angebunden (Token)?', 'Darf ich den Worktree löschen?', 'Welchen Pfad soll ich für Commit c72f5889 verwenden?', 'Wo ist der Pfad für den Worktree, darf ich Commit c72f5889 löschen?']){
   assert.equal(strategy.refreshAssessment!({...row,question:{...row.question!,text:q},settledEffect:{key,result:'STEP-STATUS: question: '+q}},Date.now()),undefined);
  }
  assert.equal(strategy.refreshAssessment!({...row,recoverySession:'other'},Date.now()),undefined);
  await store.recover(map);const restored=store.list()[0]!;assert.equal(restored.status,'ready');assert.equal(restored.question,undefined);assert.equal(restored.intent,undefined);
  assert.deepEqual(restored.settledEffect,row.settledEffect);assert.equal(restored.recoveryGrant,undefined);
- const a=JSON.parse(restored.checkpoint!).assessment;assert.match(a.reply,/plugin_session_query/);assert.match(a.reply,/STEP-STATUS: progress:/);assert.equal(a.session,row.recoverySession);
+ const a=JSON.parse(restored.checkpoint!).assessment;assert.match(a.reply,dashboard==='integration'?/HERMES-ADAPTER.md/:dashboard?/Central dashboard origin/:/plugin_session_query/);assert.match(a.reply,/STEP-STATUS: progress:/);assert.equal(a.session,row.recoverySession);
  await store.recover(map);assert.equal(store.list()[0]!.checkpoint,restored.checkpoint);
 });
 test('corrected waiting report stays answerable in its own workspace, not a model migration',async t=>{

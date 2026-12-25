@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { handoverMessage, recoveryEvidence } from '../src/recovery-evidence.js';
 import { Harness } from "../src/harness.js";
 import { FakeRuntime } from "./fakes.js";
+
+test('worker recovery does not demand unrelated Git discovery and keeps its receipts across restarts', () => {
+  const seed = handoverMessage(recoveryEvidence('dispatch:a:b',{sessionId:'b'},[
+    {id:'check',role:'toolResult',text:'publication verified; missing service endpoints'}]));
+  assert.doesNotMatch(seed,/Verify referenced files and Git state/);
+  assert.match(seed,/latest unresolved evidence gap/);
+  const next = recoveryEvidence('dispatch:a:c',{sessionId:'c'},[{id:'prior',role:'custom_message',text:seed}]);
+  assert.match(next,/publication verified; missing service endpoints/);
+  assert.match(handoverMessage('ordinary coding session'),/Verify referenced files and Git state/);
+});
 
 test("forty successive interrupted recoveries never recursively embed prior handovers", async () => {
   const h = new Harness({ runtime: new FakeRuntime(), tickMs: 60000 });

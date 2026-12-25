@@ -10,7 +10,7 @@ import { createBoundedReadTool } from "./bounded-read.js";
 import { createBoundedBashTool } from "./bounded-bash.js";
 import { boundedReadDetails, isBoundedReadResult } from "../bounded-read-result.js";
 import { checkpointNativeSession } from "./native-session-checkpoint.js";
-import { HANDOVER_SEED_BYTES } from "../recovery-evidence.js";
+import { HANDOVER_SEED_BYTES, handoverMessage } from "../recovery-evidence.js";
 import { boundedEvidence } from "../completion-budget.js";
 import { executionMetadata } from "../builtin-plugins/execution-metadata.js";
 /**
@@ -911,12 +911,14 @@ export class PiSession implements RuntimeSession {
     // A first-write serialization failure otherwise leaves a partial file and
     // an unflushed in-memory manager that retries forever with EEXIST.
     if (Buffer.byteLength(text, "utf8") > HANDOVER_SEED_BYTES) throw Error("Handover seed exceeds safe context budget; project retained evidence before seeding");
-    const content = `Previous-session handover (context, not new authorization):\n${text}\nVerify referenced files and Git state before acting. Never repeat completed side effects blindly.`;
+    const content = handoverMessage(text);
     // A seed may already be in PI's branch when its provider checkpoint or the
     // host's archive-link/state save failed. Recovery must retry persistence,
     // not append the same model-visible handover on every attempt/restart.
+    const previousFormat = handoverMessage(text, true);
     const seeded = this.session.sessionManager.getBranch().some(entry =>
-      entry.type === "custom_message" && entry.customType === "harness-handover" && entry.content === content);
+      entry.type === "custom_message" && entry.customType === "harness-handover" &&
+      (entry.content === content || entry.content === previousFormat));
     if (this.busy || this.prompting) throw Error("Cannot checkpoint a recovery handover into an active session");
     if (!seeded) await this.session.sendCustomMessage({ customType: "harness-handover", content, display: false }, { triggerTurn: false });
     // The caller may durably replace recoverySession immediately after return.

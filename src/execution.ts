@@ -1760,6 +1760,11 @@ export class ExecutionStore {
   }
   /** Snapshot candidates only. Other rows cannot be claimed, but may be
    * consulted as dependencies by admission against the full committed ledger. */
+  pendingReviewCandidates(): Execution[] {
+    return structuredClone(this.data.executions.filter(row => row.status === 'paused' &&
+      row.diagnosticCode === 'assessment-blocked' && row.plannedRoute && !row.intent &&
+      row.decisions?.some(d => d.state === 'pending')));
+  }
   schedulingCandidates(): Execution[] {
     return structuredClone(this.data.executions.filter(row => row.status === 'ready' ||
       ((row.status === 'blocked' || row.status === 'paused') &&
@@ -1978,6 +1983,18 @@ export class ExecutionStore {
       task.assessmentRetryAt = nextAt;
       task.recoverySession ??= `dispatch:${task.id}:${token}`;
       task.status = "ready";
+      delete task.token;
+    });
+  }
+  /** Park only an already persisted assessment. No retry timer, attempt charge,
+   * clearance of the effect intent, or replay grant is needed for an update. */
+  parkAssessment(id: string, token: string, revision: number | undefined, settled: (row: Readonly<Execution>) => boolean): Promise<void> {
+    return this.mutate(draft => {
+      const task = this.owned(draft, id, token);
+      this.checkDecisionRevision(task, revision);
+      if (!task.intent || !task.checkpoint || !settled(structuredClone(task))) throw Error('Unsettled assessment');
+      task.recoverySession ??= 'dispatch:' + id + ':' + token;
+      task.status = 'ready';
       delete task.token;
     });
   }
@@ -2639,6 +2656,23 @@ export class ExecutionStore {
         (!!planning || !!recovery?.planRetryRevision) && (!scheduled || task.workerRetry?.attempts === 1) || !!task.assessmentHold && (priorHold?.state !== task.assessmentHold.state || priorHold?.step !== task.assessmentHold.step));
     });
   }
+  async reviewBoundDiscussion(snapshot:Execution,body:string,strategy:RecoveryStrategy,policy?:ExecutionRecoveryPolicy){
+    const expected=executionRecoveryHash(snapshot);
+    return this.mutate(draft=>{
+      const task=this.find(draft,snapshot.id),q=task.question;
+      if(executionRecoveryHash(task)!==expected || !q?.worker || q.answer!==undefined || task.status!=='paused' ||
+         task.diagnosticCode==='manual-pause'||task.intent||task.token||task.parentStopped||task.ownershipHold||
+         task.recoveryEnrollment!=='current'||task.workerRetry||task.assessmentRetryAt||!task.dependency?.taskRef||
+         this.authority(task.dependency.taskRef,draft)||this.parentOwnsTask(task,draft.turns)||
+         (task.dependency.expiresAt??Infinity)<=this.now()||recoveryBlock(task,strategy,policy))return false;
+      const review=strategy.refreshAssessment?.(structuredClone(task),this.now(),body);
+      if(!review || review.internalQuestion!==q.id || review.checkpoint.length>64000)return false;
+      task.checkpoint=review.checkpoint;task.status='ready';delete task.question;
+      draft.events=draft.events.filter(e=>e.id!==q.eventId);
+      this.event(draft,task,'status','Auftragsgrenzen und offene Nachweise werden geprüft. Keine zusätzliche Freigabe.');
+      return true;
+    });
+  }
   async refreshTechnicalWait(snapshot:Execution,strategy:RecoveryStrategy,policy?:ExecutionRecoveryPolicy) {
     const expected=executionRecoveryHash(snapshot);
     if(!strategy.refreshAssessment?.(snapshot,this.now()))return false;
@@ -2974,6 +3008,8 @@ export class ExecutionStore {
       // A pending directive was fenced before the old route could consume it.
       // Wake only the already-settled assessment through ordinary admission.
       if(task.decisions?.some(d=>d.state==='pending'))this.wakeDecision(draft,task,()=>true);
+      if (requestId.startsWith('auto-review:') && (task as Execution).status !== 'ready')
+        throw Error('Review admission changed');
       this.event(draft,task,'status',`Schritt ${change.index+1}: Modellbindung aktualisiert. ${change.conflict?holdMessages.ownership:'Prüfung bleibt offen.'}`,true);
     });
   }

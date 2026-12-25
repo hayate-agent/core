@@ -583,6 +583,18 @@ export class NativeSoftwareUpdates {
       // release was pruned, every new PI broker fork then failed with MODULE_NOT_FOUND and chats never started).
       const leased = (await this.liveLeases()).map(lease => lease.release);
       const protectedReleases = new Set([this.selection?.release, this.prepared?.release, this.status.pendingSelection?.release, ...leased].filter((x): x is string => !!x));
+      // A service may boot through current itself. Its physical entrypoint then
+      // differs from the selector's previous baseline, so selection can be unset.
+      const canonicalRoot = await realpath(root);
+      const current = await realpath(path.join(this.directory, "current")).catch(error => {
+        if (error.code !== "ENOENT") throw error;
+        return undefined;
+      });
+      if (current && path.dirname(current) === canonicalRoot) protectedReleases.add(path.basename(current));
+      if (this.baseline) {
+        const bootstrap = path.relative(canonicalRoot, this.baseline.replace(/:[a-f0-9]{64}$/, "")).split(path.sep);
+        if (bootstrap.slice(1).join("/") === "core/dist/cli.js") protectedReleases.add(bootstrap[0]!);
+      }
       const others: Array<{ name: string; time: number; prepared: boolean }> = [];
       for (const name of await readdir(root)) {
         if (!/^[0-9a-f-]{36}$/.test(name) || protectedReleases.has(name)) continue;

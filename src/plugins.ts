@@ -230,7 +230,8 @@ export interface HostOrders { list(sessionKey: string): OrderView[]; backgroundJ
   reviewRequirement?(sessionKey:string): {requirement:NonNullable<import('./task-lifecycle.js').AssignmentBinding['requirement']>; report(value:import('./assignment-state.js').Capability):Promise<void>} | undefined;
   assignmentState?(sessionKey:string, messageId:string, version?:1|2): ReturnType<typeof import('./assignment-state.js').assignmentState>;
   dispatchViews?(sessionKey: string, ids: readonly string[]): Record<string, import('./dispatch-view.js').DispatchView>;
-  dispatchInteraction?(key:string,id:string,ref:string,text:string,mode:string):Promise<{kind:string;discuss:boolean;title:string;question:string;instructions:string}>;
+  dispatchInteraction?(key:string,id:string,ref:string,text:string,mode:string,history?:import('./dispatch-dialog.js').DialogTurn[]):Promise<{kind:string;discuss:boolean;title:string;question:string;instructions:string}>;
+  reviewDispatchDiscussion?(key:string,id:string,ref:string,text:string):Promise<boolean>;
   pendingDispatchQuestions?(key:string):Array<{id:string;ref:string;title:string;text:string;revision?:string}>;
   answerDispatch?(key:string,id:string,ref:string,text:string):Promise<{state:'pending'|'applied'}>;
   /** Includes delegated chat turns intentionally absent from the job list. */

@@ -1,10 +1,11 @@
 import { trace as routeTrace } from './benchmark/route-trace.js';
 import type { AdmissionReason } from './execution.js';
 import {createHash} from 'node:crypto';
-import {interactionPlan,type InteractionJudge} from './dispatch-dialog.js';
+import {interactionPlan,scopedFollowThrough,type InteractionJudge,type DialogTurn} from './dispatch-dialog.js';
 import {heldStepNotice} from './worker-continuity.js';
 import {swarmRevisionRef} from './dispatcher-swarm.js';
-import { canReassessStall,settledReviewStep } from './dispatcher-sequential.js';
+import { isDeepStrictEqual } from 'node:util';
+import { canReassessStall,pendingReviewStep,settledReviewStep } from './dispatcher-sequential.js';
 import { recoveryBlock, type ExecutionRecoveryPolicy } from "./execution-recovery.js";
 import { validateWorkerPin } from "./model-roles.js";
 import { ciKey, ciWaits, ciResult, ciPage } from './ci-wait.js';
@@ -63,6 +64,9 @@ export class Dispatcher {
   private active = new Map<string, { abort: AbortController; done: Promise<void> }>();
   private scheduling?: Promise<void>;
   private scheduleRequested = false;
+  private drainingUpdate = false;
+  /** Queue submissions durably, but do not claim new work before process replacement. */
+  drainForUpdate(): void { this.drainingUpdate = true; }
   private readonly priorities = new PriorityScheduler();
   private delivering?: Promise<void>;
   private stopped = false;
@@ -318,18 +322,23 @@ export class Dispatcher {
   /** Also called by host retry ticks; no model calls are used to poll task status. */
   kick(): Promise<void> {
     if (this.stopped || !this.recovered || this.admissionFenced()) return Promise.resolve();
+    if (this.drainingUpdate) return Promise.resolve();
     this.scheduleRequested = true;
     if (this.scheduling) return this.scheduling;
     this.scheduling = (async () => {
       do {
         this.scheduleRequested = false;
         await this.schedule();
-      } while (this.scheduleRequested && !this.stopped && !this.admissionFenced());
+      } while (this.scheduleRequested && !this.drainingUpdate && !this.stopped && !this.admissionFenced());
     })().finally(() => { this.scheduling = undefined; });
     return this.scheduling;
   }
   private async schedule(): Promise<void> {
     void this.flushEvents().catch(this.report);
+    if (this.reviewRoute) for (const task of this.store.pendingReviewCandidates()) {
+      try { await this.refreshPendingRoute(task); }
+      catch (error) { this.report(error); } // a stale snapshot must not starve other owners
+    }
     const rows = this.store.schedulingCandidates();
     const tasks: Execution[] = [];
     for (const task of rows) {
@@ -343,7 +352,7 @@ export class Dispatcher {
       if (!reason || retry && !this.store.admission({...task,status:'ready',intent:undefined})) tasks.push(task);
     }
     while (tasks.length) {
-      if (this.stopped || this.admissionFenced() || this.active.size >= this.capacity) break;
+      if (this.stopped || this.drainingUpdate || this.admissionFenced() || this.active.size >= this.capacity) break;
       let task = this.priorities.pick(tasks, task => task.id,
         task => this.parentPriority ? this.parentPriority(task) : task.dependency?.priority)!;
       tasks.splice(tasks.indexOf(task), 1);
@@ -365,7 +374,7 @@ export class Dispatcher {
       try {
         claimed = await this.store.claim(task.id, {
           strategy: strategy.name, version: strategy.version, replaySafe: strategy.replaySafe, reconcile: strategy.reconcile,
-        }, this.recoveryPolicy, () => !this.stopped && !this.admissionFenced() && this.parentEnabled(task.parent) && this.active.size < this.capacity);
+        }, this.recoveryPolicy, () => !this.stopped && !this.drainingUpdate && !this.admissionFenced() && this.parentEnabled(task.parent) && this.active.size < this.capacity);
       } catch (error) {
         if (error instanceof ExecutionClaimConflict) continue;
         throw error;
@@ -374,7 +383,7 @@ export class Dispatcher {
       if (this.stopped) return;
       const current = this.store.findExecution(item => item.id === claimed.id);
       if (current?.status !== "running" || current.token !== claimed.token) continue;
-      if (this.admissionFenced() || !this.parentEnabled(claimed.parent) || !this.store.executionTaskAllowed(current)) {
+      if (this.drainingUpdate || this.admissionFenced() || !this.parentEnabled(claimed.parent) || !this.store.executionTaskAllowed(current)) {
         await this.store.releaseUnstartedClaim(claimed.id, claimed.token!, claimed.claimedRecoveryAction);
         continue;
       }
@@ -430,18 +439,18 @@ export class Dispatcher {
         },
         yieldStep: async () => {
           check();
-          if (!this.admissionFenced() && !this.store.schedulingCandidates().some(other => other.id !== task.id && other.status === "ready" &&
+          if (!this.drainingUpdate && !this.admissionFenced() && !this.store.schedulingCandidates().some(other => other.id !== task.id && other.status === "ready" &&
               !this.admission(other,false))) return;
           await this.store.yieldStep(task.id, token);
           throw new ExecutionClaimConflict("Settled step yielded to queued work");
         },
         checkpoint: async (value, notice, revision, observation) => {
           check(); await this.store.checkpoint(task.id, token, value, notice, revision, observation);
-          if (this.admissionFenced()) {
+          if (this.drainingUpdate || this.admissionFenced()) {
             const current = this.store.findExecution(item => item.id === task.id)!;
             if (!current.intent) await this.store.yieldStep(task.id, token);
             else if (strategy.reconcile && strategy.decisionBoundary?.(current))
-              await this.store.deferAssessment(task.id, token, Date.now() + 1, decisionRevision);
+              await this.store.parkAssessment(task.id, token, decisionRevision, row => !!strategy.decisionBoundary?.(row));
             else return; // Unknown outcome: retain ownership until actual settlement.
             throw new ExecutionClaimConflict("Maintenance checkpoint reached");
           }
@@ -502,6 +511,35 @@ export class Dispatcher {
     }
   }
   reviewRoute?: (task:Readonly<Execution>)=>Execution['plannedRoute'];
+  /** Only the configured control roles may move automatically. Changing any
+   * worker assignment, steering authority or policy still needs owner review. */
+  private async refreshPendingRoute(task: Execution) {
+    const resolve = (row: Readonly<Execution>) => {
+      const step = pendingReviewStep(row), old = row.plannedRoute;
+      if (!step || !old || !this.ready || this.active.has(row.id) || this.admissionFenced() ||
+          !this.parentEnabled(row.parent) || this.store.parentTakeoverActive(row) ||
+          this.store.admission({...row, status:'ready'}) || !this.strategyFor(row as Execution)?.decisionBoundary?.(row)) return;
+      const live = this.reviewRoute?.(row);
+      if (!live || !live.workers.includes(step.model) || !live.workers.includes(live.planner) ||
+          [live.validator,live.simpleJudge,live.planner].includes(step.model) ||
+          old.planner === live.planner && old.validator === live.validator && old.simpleJudge === live.simpleJudge) return;
+      const policy = ({planner,validator,simpleJudge,workers,...rest}: typeof old) => rest;
+      if (!isDeepStrictEqual(policy(old),policy(live)) ||
+          !isDeepStrictEqual([...new Set(old.workers.filter(m => m !== old.planner))].sort(),
+            [...new Set(live.workers.filter(m => m !== live.planner && m !== old.planner))].sort()) ||
+          Object.values(old.roleModels ?? {}).some(m => !live.workers.includes(m))) return;
+      return {...step,binding:live};
+    };
+    const change = resolve(task);
+    if (!change) return;
+    const hash = executionRecoveryHash(task);
+    const fingerprint = createHash('sha256').update(hash).update(JSON.stringify(change.binding)).digest('hex');
+    await this.store.migrateReview(task.parent,task.id,'auto-review:'+fingerprint,fingerprint,hash,row => {
+      const current = resolve(row);
+      if (!current || !isDeepStrictEqual(current.binding,change.binding)) throw Error('Review route changed during admission');
+      return current;
+    });
+  }
   async migrateReview(task:Execution,request?:{requestId:string;fingerprint:string}) {
     const prior=request && task.reviewMigrations?.find(m=>m.requestId===request.requestId);
     if(prior){if(prior.fingerprint!==request!.fingerprint)throw Error('Migration identity conflict');return {recorded:true,replayed:true};}
@@ -595,7 +633,7 @@ export class Dispatcher {
       return [{id:task.id,ref,title:task.input.replace(/\s+/g,' ').slice(0,160),text:q.text,revision}];
     }).slice(0,32);
   }
-  async prepareInteraction(parent:string,id:string,ref:string,text:string,mode:string,judge?:InteractionJudge){
+  async prepareInteraction(parent:string,id:string,ref:string,text:string,mode:string,judge?:InteractionJudge,history?:DialogTurn[]){
     const resolve=()=>{
       const task=this.store.findExecution(row=>row.id===id,parent);
       if(!task || !parent.startsWith('plugin:workspaces:'))throw Error('Unknown assignment');
@@ -604,9 +642,16 @@ export class Dispatcher {
       return {task,question:pending?.text ?? 'Who owns the next step?'};
     };
     const {task,question}=resolve();
-    const plan=await interactionPlan(task,question,text,mode,this.store,judge);
+    const plan=await interactionPlan(task,question,text,mode,this.store,judge,history);
     resolve();
     return plan;
+  }
+  async reviewDiscussion(parent:string,id:string,ref:string,body:string){
+    const task=this.store.findExecution(row=>row.id===id,parent);
+    if(!task || !scopedFollowThrough(task,body) || !this.pendingQuestions(parent).some(q=>q.id===id&&q.ref===ref))return false;
+    const strategy=this.strategyFor(task);
+    if(!strategy?.reconcile || !await this.store.reviewBoundDiscussion(task,body,strategy,this.recoveryPolicy))return false;
+    await this.kick();return true;
   }
   async answerDecision(parent:string,id:string,ref:string,text:string) {
     if(!/^[a-f0-9]{64}$/.test(ref)||!text.trim()||Buffer.byteLength(text)>4000)throw Error('Invalid decision');

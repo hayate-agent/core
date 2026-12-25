@@ -39,6 +39,38 @@ test("a short idle gap between turns does not trigger the restart", async () => 
   assert.deepEqual(restarts, ["idle"]);
 });
 
+test('deadline drains once and activates after dispatcher handoff without waiting for global idle', async () => {
+  let tick = 0, drains = 0;
+  const restarts: string[] = [];
+  const gate = new IdleRestartGate({pollMs:1,settleMs:3,maxWaitMs:0,
+    now:()=>tick, beforeCheck:async()=>{tick++;},
+    isIdle:()=>false, requireIdle:()=>false,
+    dispatcherBusy:()=>tick<=3, beginDrain:()=>{drains++;},
+    restart:reason=>{restarts.push(reason+':'+tick);}});
+  const keepAlive = setInterval(()=>{},1000);
+  try { await gate.request(); } finally { clearInterval(keepAlive); }
+  assert.equal(drains,1);
+  assert.deepEqual(restarts,['max-wait:4']);
+});
+
+test("idle-only timeout does not drain a busy dispatcher and waits for natural idle", async () => {
+  let tick = 0, drains = 0;
+  const reasons: string[] = [], logs: string[] = [];
+  const gate = new IdleRestartGate({ pollMs: 1, settleMs: 0, maxWaitMs: 0,
+    beforeCheck: async () => { tick++; }, dispatcherBusy: () => tick <= 3,
+    isIdle: () => tick > 3, requireIdle: () => true,
+    beginDrain: () => { drains++; }, log: line => logs.push(line),
+    restart: reason => { reasons.push(reason); } });
+  const keepAlive = setInterval(() => {}, 50);
+  try {
+    await gate.request();
+    assert.equal(drains, 0);
+    assert.equal(tick, 4);
+    assert.deepEqual(reasons, ["idle"]);
+    assert.equal(logs.filter(line => line.includes("idle-only")).length, 1);
+  } finally { gate.cancel(); clearInterval(keepAlive); }
+});
+
 test("waiting is bounded: without any idle moment the restart still happens", async () => {
   const restarts: string[] = [];
   const gate = new IdleRestartGate({ ...fast, maxWaitMs: 20, isIdle: () => false, restart: reason => { restarts.push(reason); } });

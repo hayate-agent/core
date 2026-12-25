@@ -151,8 +151,9 @@ import { validatorRole, crossCheckRole, dispatchPlanView } from "./dispatcher-se
 import { repetitions } from "./repetition-budget.js";
 import { classifyPlanning } from './planning-choice.js';
 import { dialogInspectPlugin } from './dialog-inspect.js';
-import { guardDialog, rejectsExtraScope } from './dispatch-dialog.js';
-import { CORRECTION_BANK, INTERACTION_BANK } from './builtin-plugins/typesafe-question-banks.js';
+import { dashboardOrigin } from './dashboard-context.js';
+import { guardDialog, rejectsExtraScope, semanticInteractionJudge } from './dispatch-dialog.js';
+import { CORRECTION_BANK } from './builtin-plugins/typesafe-question-banks.js';
 import { TYPESAFE_API_SERVICE, type TypeSafeAPI } from './builtin-plugins/typesafe-api-plugin.js';
 import { typeSafeDecisionPlugin, createTypeSafeAPIPlugin, planningAPI } from "./typesafe-decisions.js";
 import { boundaryAssessor } from "./builtin-plugins/boundary-assessor.js";
@@ -1188,11 +1189,12 @@ async function main(argv: string[]): Promise<void> {
       }
       return views;
     },
-    dispatchInteraction:async(key,id,ref,text,mode)=>{
+    dispatchInteraction:async(key,id,ref,text,mode,history)=>{
       if(!dispatcher)throw Error('Dispatcher unavailable');
-      const client=config.typeSafeDecisions && planningAPI(config.typeSafeDecisions);
-      return dispatcher.prepareInteraction(key,id,ref,text,mode,client?(state,signal)=>client.choose(INTERACTION_BANK,state,signal):undefined);
+      const judge=semanticInteractionJudge((prompt,signal)=>supervisorReviewer('operator-intent').review(prompt,undefined,'off',signal));
+      return dispatcher.prepareInteraction(key,id,ref,text,mode,judge,history);
     },
+    reviewDispatchDiscussion:async(key,id,ref,text)=>dispatcher?.reviewDiscussion(key,id,ref,text)??false,
     pendingDispatchQuestions:key=>dispatcher?.pendingQuestions(key) ?? [],
     answerDispatch:async(key,id,ref,text)=>{
       if(!dispatcher)throw Error('Dispatcher unavailable');
@@ -1278,7 +1280,8 @@ async function main(argv: string[]): Promise<void> {
       return settings.effective().dispatcher?.rules;
     }, () => ({ config: settings.effective().modelRoles,
       defaults: { model: effectiveModels().model, thinking: effectiveModels().thinking },
-      review: settings.effective().review?.model ? { model: settings.effective().review!.model, thinking: settings.effective().review?.thinking ?? "medium" } : undefined }), plugins.dispatchDecisions, () => ({
+      review: settings.effective().review?.model ? { model: settings.effective().review!.model, thinking: settings.effective().review?.thinking ?? "medium" } : undefined }), plugins.dispatchDecisions, task => ({
+      dashboardOrigin: dashboardOrigin(plugins.services,task),
       coreRevision: readSoftwareVersions(BUILD_INFO).revision,
       moduleDirectory: fileURLToPath(new URL("./", import.meta.url)),
       documentationDirectory: fileURLToPath(new URL("../docs/", import.meta.url)),
@@ -1597,7 +1600,9 @@ async function main(argv: string[]): Promise<void> {
   };
   const requireIdle = () => settings.effective().updates?.requireIdle === true;
   updateRestart = new IdleRestartGate({ requireIdle, log,
-    isIdle: () => harness.restartIdle() && !(requireIdle() && dispatcher?.restartBusy),
+    isIdle: () => harness.restartIdle(),
+    dispatcherBusy: () => dispatcher?.restartBusy === true,
+    beginDrain: () => dispatcher?.drainForUpdate(),
     // Live: re-reads settings.local.yaml, so a manual edit or /update idle-wait applies to a waiting restart.
     beforeCheck: reloadRuntimeSettings,
     maxWaitMs: () => (settings.effective().updates?.idleWaitSeconds ?? IDLE_RESTART_MAX_WAIT_MS / 1000) * 1000,

@@ -12,6 +12,10 @@ export const IDLE_RESTART_SETTLE_MS = 5_000;
 
 export interface IdleRestartOptions {
   isIdle: () => boolean;
+  /** Live dispatcher ownership cannot be interrupted by an automatic deadline. */
+  dispatcherBusy?: () => boolean;
+  /** Stop new claims and park existing ones at their next durable boundary. */
+  beginDrain?: () => void;
   /** Optional live installation policy: never turn a timeout into an interrupted turn. */
   requireIdle?: () => boolean;
   restart: (reason: "idle" | "max-wait") => void | Promise<void>;
@@ -44,22 +48,28 @@ export class IdleRestartGate {
     const started = now();
     this.waiting = (async () => {
       let idleSince: number | undefined;
-      let announced = false, overdue = false;
+      let announced = false, overdue = false, draining = false;
       while (!this.cancelled) {
         if (this.opts.beforeCheck) await this.opts.beforeCheck().catch(() => {});
         if (this.cancelled) return;
         // Sample policy and occupancy together after the last asynchronous boundary.
         const at = now();
-        if (this.opts.isIdle()) {
+        const busy = this.opts.dispatcherBusy?.() === true;
+        const requireIdle = this.opts.requireIdle?.() === true;
+        const maxWait = maxWaitOf();
+        if (busy && !requireIdle && !draining && at - started >= maxWait) {
+          draining = true;
+          this.opts.beginDrain?.();
+        }
+        if (!busy && this.opts.isIdle()) {
           idleSince ??= at;
           if (at - idleSince >= settle) { await this.opts.restart("idle"); return; }
         } else {
           idleSince = undefined;
           if (!announced) { announced = true; this.opts.log?.("[lifecycle] update prepared; restart deferred until no turn is running"); }
         }
-        const maxWait = maxWaitOf();
-        if (at - started >= maxWait && this.opts.requireIdle?.()) {
-          if (!overdue) this.opts.log?.("[lifecycle] update wait exceeded; idle-only policy protects running work; /restart remains explicit");
+        if (at - started >= maxWait && (busy || requireIdle)) {
+          if (!overdue) this.opts.log?.(requireIdle ? "[lifecycle] update wait exceeded; idle-only policy protects running work; /restart remains explicit" : "[lifecycle] update waiting for durable dispatcher checkpoints");
           overdue = true;
         } else if (at - started >= maxWait) {
           this.opts.log?.(`[lifecycle] no idle moment within ${Math.round(maxWait / 1000)} s; restarting with bounded drain`);

@@ -118,6 +118,46 @@ function gate() {
   return { promise, resolve };
 }
 
+test('update parks a settled assessment, not an unknown effect, and resumes with no repeat after restart', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'dispatcher-update-'));
+  const file = path.join(home,'ledger.json');
+  const store = new ExecutionStore(file); await store.load();
+  const entered = gate(), release = gate();
+  let effects = 0, resumed = 0;
+  const errors: unknown[] = [];
+  const strategy: import('../src/dispatcher.js').DispatcherStrategy = {
+    name:'sequential',version:1,replaySafe:false,reconcile:true,
+    decisionBoundary: task => task.checkpoint === 'verified receipt',
+    async execute(task,ctx) {
+      if (task.intent) {
+        assert.equal(task.checkpoint,'verified receipt');
+        assert.equal(task.intent.key,'publish');
+        resumed++;
+        await ctx.settleIntent('publish','published','verified result');
+        return 'done';
+      }
+      await ctx.intent('publish','unsafe');
+      effects++;
+      entered.resolve(); await release.promise;
+      await ctx.checkpoint('unknown effect');
+      assert.equal(ctx.signal.aborted,false);
+      await ctx.checkpoint('verified receipt');
+      throw Error('old worker continued after handoff');
+    }
+  };
+  const first=new Dispatcher(store,strategy,1,async()=>{},e=>errors.push(e));
+  let second: Dispatcher | undefined;
+  t.after(async()=>{release.resolve();await first.stop();await second?.stop();await rm(home,{recursive:true,force:true,maxRetries:3});});
+  await first.start(); const task=await first.submit('parent','request','publish');await entered.promise;
+  first.drainForUpdate();release.resolve();await until(()=>!first.restartBusy);
+  assert.equal(store.list()[0]!.status,'ready');assert.equal(store.list()[0]!.checkpoint,'verified receipt');
+  assert.equal(resumed,0);await first.stop();
+  const fresh=new ExecutionStore(file);await fresh.load();
+  second=new Dispatcher(fresh,strategy,1,async()=>{},e=>errors.push(e));await second.start();
+  await second.waitForExecution(task.id);
+  assert.equal(fresh.list()[0]!.status,'completed');assert.equal(effects,1);assert.equal(resumed,1);assert.deepEqual(errors,[]);
+});
+
 test("dispatcher startup and parent activation bound consecutive interrupted claims without replay", async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "dispatcher-restart-cap-"));
   t.after(() => rm(home, { recursive: true, force: true }));
