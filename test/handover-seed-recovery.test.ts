@@ -32,8 +32,13 @@ await session.dispose();
 session=await runtime.open('conversation');
 await session.seedHandover('preserve original continuation');
 assert.equal(session.session.sessionManager.getBranch().filter(e=>e.type==='custom_message' && e.customType==='harness-handover').length,1,'restart/archive-link recovery must not append duplicate seed');
+const payload = JSON.stringify({kind:'interrupted-execution-evidence', entries:[]});
+const {handoverMessage}=await import('./src/recovery-evidence.ts');
+await session.session.sendCustomMessage({customType:'harness-handover',content:handoverMessage(payload,true),display:false},{triggerTurn:false});
+await session.seedHandover(payload);
+assert.equal(session.session.sessionManager.getBranch().filter(e=>e.type==='custom_message' && e.customType==='harness-handover').length,2,'upgrade preserves an existing legacy recovery seed');
 await session.seedHandover('a genuinely different handover');
-assert.equal(session.session.sessionManager.getBranch().filter(e=>e.type==='custom_message' && e.customType==='harness-handover').length,2,'different seed must not be suppressed');
+assert.equal(session.session.sessionManager.getBranch().filter(e=>e.type==='custom_message' && e.customType==='harness-handover').length,3,'different seed must not be suppressed');
 await session.dispose();
 // Exercise the real prepared -> rotated/seeded -> link-failed -> reopened ->
 // guidance-recovered boundary. Only the summary is a deterministic fixture;

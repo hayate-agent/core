@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {guardDialog,interactionPlan,kinds} from '../src/dispatch-dialog.js';
+import {guardDialog,interactionPlan,kinds,semanticInteractionJudge} from '../src/dispatch-dialog.js';
 import type {Execution, ExecutionStore} from '../src/execution.js';
 import type {Inbound} from '../src/types.js';
 import {dialogInspectPlugin} from '../src/dialog-inspect.js';
@@ -17,6 +17,34 @@ test('ask never releases; uncertain answers and ambiguous approvals keep the que
  assert.equal((await plan('internal','answer','uncertain')).discuss,true);
  assert.equal((await plan('internal','confirm','uncertain')).discuss,false);
  assert.equal((await plan('why?','confirm','approval')).discuss,true);
+});
+test('semantic intent distinguishes emphasis from counterquestions without losing verbatim replies',async()=>{
+ const question='Darf ich in der Konversation „WebUI Fixes“ einen kurzen Testlauf starten?';
+ for (const [reply,kind,discuss] of [['JA?!','approval',false],['NEIN?!','rejection',false],['Ja?','uncertain',true],['Das ist nötig?!','clarification',true],['Und der Test?!','investigation',true],['Die URL ist https://example.test/?a=b','answer',false]] as const) {
+  const judge=semanticInteractionJudge(async prompt=>{
+   const state=JSON.parse(prompt.split('\n').at(-1)!);
+   assert.equal(state.reply,reply);assert.equal(state.mode,'answer');assert.equal(state.question,question);
+   return JSON.stringify({kind});
+  });
+  const result=await interactionPlan(task,question,reply,'answer',{} as ExecutionStore,judge);
+  assert.equal(result.kind,kind);assert.equal(result.discuss,discuss);
+ }
+ for(const body of ['approval','{"kind":"approval","extra":1}','{"kind":"oops"}'])
+  assert.equal((await interactionPlan(task,question,'JA?!','answer',{} as ExecutionStore,semanticInteractionJudge(async()=>body))).discuss,true);
+ assert.equal((await plan('JA?!','auto','approval',question)).discuss,false);
+ assert.equal((await plan('JA?!','answer','approval','Live oder lokal?')).discuss,true);
+ assert.equal((await plan('JA?!','ask','approval',question)).discuss,true);
+});
+test('confirm keeps counterquestions open without blocking emphatic decisions',async()=>{
+ for(const reply of ['Really?','Das ist nötig?!','Ja？'])for(const kind of ['clarification','uncertain']){
+  const result=await plan(reply,'confirm',kind);
+  assert.equal(result.discuss,true,`${reply}: ${kind}`);
+  assert.equal(result.kind,kind);
+ }
+ assert.equal((await interactionPlan(task,'Use this source?','Really?','confirm',{} as ExecutionStore)).discuss,true);
+ assert.equal((await plan('JA?!','confirm','approval')).discuss,false);
+ assert.equal((await plan('NEIN?!','confirm','rejection')).discuss,false);
+ assert.equal((await plan('internal','confirm','uncertain')).discuss,false);
 });
 test('generic assent does not select a permission request over a restrictive fallback',async()=>{
  const q='Darf ich für die Funktionsprüfung der Session-Defaults einen Test-Agenten in der produktiven WebUI anlegen (und danach wieder entfernen), oder soll ich die Prüfung auf die bestehenden Agenten beschränken, ohne deren Defaults dauerhaft zu ändern?';
@@ -70,6 +98,13 @@ test('an explicit scope objection closes a bound worker question without approvi
  }
  for(const body of ['Warum?', 'Danach ist nicht gefragt worden?', 'Das habe ich nicht beauftragt. Mach aber bitte X.', 'Was ist damit gemeint?'])
   assert.equal((await interactionPlan(worker,question,body,'auto',{} as ExecutionStore)).discuss,true);
+});
+test('judge and discussion receive the bound mandate, active step, decisions and operator history',async()=>{
+ const row={...task,input:'Verify the board',dependency:{original:'No real posts',steering:['Read-only live']},decisions:[{text:'Deployment verified',revision:3,state:'applied'}],checkpoint:JSON.stringify({plan:[{task:'Check editor',evidence:'screenshot'}],outcomes:[],plannedRevision:3})} as Execution;
+ let seen='';const result=await interactionPlan(row,'Which environment?','Why?','auto',{} as ExecutionStore,async s=>{seen=s;return 'clarification'},[{question:'Prior?',reply:'Only isolated',state:'applied'}]);
+ for(const field of ['No real posts','Check editor','Deployment verified','Only isolated','Read-only live']){assert.ok(seen.includes(field));assert.ok(result.instructions.includes(field))}
+ assert.equal(result.discuss,true);
+ let calls=0;await interactionPlan({...row,input:'token=synthetic-secret'},'Which?','Why?','auto',{} as ExecutionStore,async()=>{calls++;return 'answer'});assert.equal(calls,0);
 });
 test('dialogue cannot answer the question itself, write or spawn another task',()=>{
  const input={dispatchDialog:{id:task.id,ref:'f'.repeat(64),kind:'investigation'}} as Inbound;
