@@ -2825,6 +2825,19 @@ export class ExecutionStore {
             (task.dependency?.expiresAt === undefined || task.dependency.expiresAt > this.now())) {
           this.event(draft, task, "assessment-stalled", "Retained assessment needs parent attention");
         }
+        if(enabled(task) && task.status==='paused' && task.strategy==='sequential' && !task.intent && !task.token &&
+           question?.worker && !question.swarm && !question.retainedAssessment && question.answer===undefined &&
+           task.dependency?.taskRef && this.executionTaskAllowed(task) && !task.parentStopped && !task.ownershipHold &&
+           task.recoveryEnrollment==='current' && task.diagnosticCode!=='manual-pause' && !task.workerRetry && !task.assessmentRetryAt &&
+           (task.dependency.expiresAt??Infinity)>this.now()) {
+          const strategy=strategies.get(task.strategy);
+          const review=strategy?.refreshAssessment?.(structuredClone(task),this.now());
+          if(review?.internalQuestion===question.id && review.checkpoint.length<=64000 && !recoveryBlock(task,strategy,policy)) {
+            task.checkpoint=review.checkpoint;task.status='ready';delete task.question;
+            draft.events=draft.events.filter(e=>e.id!==question.eventId);
+            this.event(draft,task,'status',review.reason);
+          }
+        }
         // Older cores enrolled semantic holds into the transport retry budget.
         // Preserve their evidence without waking them or replaying effects.
         if (enabled(task) && task.assessmentHold && !task.parentStopped && !task.ownershipHold &&
