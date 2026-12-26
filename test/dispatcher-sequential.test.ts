@@ -11,7 +11,7 @@ import { ValidatorRegistry } from "../src/validator.js";
 import { Dispatcher } from "../src/dispatcher.js";
 import { ExecutionStore, executionRecoveryHash, type ExecutionEvent } from "../src/execution.js";
 import { Harness } from "../src/harness.js";
-import { ownershipInvestigation, evidencePlan, freezeOpenContracts, reviseOpenPlan, dispatchPlanView, parsePlan, parsePlanned, planPrompt, stepStatus, validatorRole, crossCheckRole, type SequentialState } from "../src/dispatcher-sequential.js";
+import { workerConclusion, internalVerification, workerQuestion, evidencePlan, freezeOpenContracts, reviseOpenPlan, dispatchPlanView, parsePlan, parsePlanned, planPrompt, stepStatus, validatorRole, crossCheckRole, type SequentialState } from "../src/dispatcher-sequential.js";
 import { FakeRuntime } from "./fakes.js";
 import { parseSwarm, swarmDeliverable, swarmWritesDisjoint, classifySwarmAnswer, swarmToolDenial } from "../src/dispatcher-swarm.js";
 import { mkdtempSync, mkdirSync, symlinkSync, realpathSync, rmSync, writeFileSync, linkSync } from "node:fs";
@@ -32,12 +32,13 @@ const steps = (...list: Array<[string, string]>) => JSON.stringify({ steps: list
 
 import { RouteTrace } from '../src/benchmark/route-trace.js';
 import { fixedStep, fixedRequestId, decideWork, type FixedRead } from '../src/work-routing.js';
-test('unknown process ownership is an investigation, never a request to waive the check',()=>{
- const report='Observed two processes.\nSTEP-STATUS: question: Darf ich die Prozesse PID 1097 und PID 662097 beenden, obwohl ihre Zugehörigkeit zur Testinstanz nicht eindeutig belegt ist?';
- const result=ownershipInvestigation(report);
- assert.ok(result.startsWith(report));assert.match(result,/STEP-STATUS: progress: No process termination approved/);
- assert.equal(stepStatus(result),undefined);assert.equal(ownershipInvestigation(result),result);
- for(const text of ['STEP-STATUS: question: Darf ich den produktiven Dienst stoppen?', 'STEP-STATUS: question: Who owns this deployment?', 'STEP-STATUS: complete'])assert.equal(ownershipInvestigation(text),text);
+test('worker question parsing identifies the protocol, not the subject or punctuation',()=>{
+ for(const body of ['Wie lautet die URL des zentralen Dashboards?', 'Darf ich den produktiven Dienst stoppen?', 'Which version', 'Why?!']) {
+  const report='Observed.\nSTEP-STATUS: question: '+body;
+  assert.equal(workerQuestion(report),body);
+  assert.equal(workerQuestion(report+'\nSTEP-STATUS: progress: examine evidence'),undefined);
+  assert.equal(workerQuestion(body),undefined);
+ }
 });
 interface Script { rawAcceptance?: boolean; ready?: string | (() => Promise<string>); verdictDelayMs?: number; verdict?: string | ((prompt: string) => string | Promise<string>); toolEvents?: (prompt: string) => Array<{ name: string; detail: string; result: string; error?: boolean }>; plan?: string | (() => string); worker?: (prompt: string, model?: string, key?: string) => string | Promise<string>; tools?: (prompt: string) => number }
 const fixtureCleanup = new WeakMap<import("node:test").TestContext, Array<{ home: string; stop(): Promise<void> }>>();
@@ -56,7 +57,7 @@ function retainFixture(t: import("node:test").TestContext, fixture: { home: stri
 }
 /** Real Harness, store and dispatcher; fake model runtime emitting observed selection and tool events. */
 async function setup(t: import("node:test").TestContext, script: Script, opts: { roles?: ModelRoles; unavailable?: string[]; home?: string; file?: string;
-  capacity?: number; backgroundJobs?: boolean; direct?: boolean; manualProgress?: boolean; retainedTranscript?: string; validators?: ValidatorRegistry; runtimeProvenance?: () => import("../src/dispatcher-sequential.js").WorkerRuntimeProvenance; http?: (request: PlannerHttpRequest) => Promise<PlannerHttpOutcome> } = {}) {
+  judge?: import('../src/correction-scope.js').ScopeJudge; capacity?: number; backgroundJobs?: boolean; direct?: boolean; manualProgress?: boolean; retainedTranscript?: string; validators?: ValidatorRegistry; runtimeProvenance?: () => import("../src/dispatcher-sequential.js").WorkerRuntimeProvenance; http?: (request: PlannerHttpRequest) => Promise<PlannerHttpOutcome> } = {}) {
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
   const home = opts.home ?? await mkdtemp(path.join(os.tmpdir(), "seq-dispatch-"));
@@ -119,6 +120,7 @@ async function setup(t: import("node:test").TestContext, script: Script, opts: {
     ...(opts.backgroundJobs ? { executionStore: store, taskLifecycle: { enabled: true, explicitChatJobs: true } } : {}) });
   harness.onStateChange = async () => {};
   bridge = new DispatcherRuntime(harness, store, undefined, () => ({ config: opts.roles ?? roles, defaults }), opts.validators ?? legacyValidatorRegistry(), opts.runtimeProvenance);
+  bridge.conclusionJudge=opts.judge;
   // Legacy correction fixtures exercise an aligned decision. Explicit conflict,
   // outage and missing-model cases are covered by correction-scope.test.ts.
   bridge.correctionJudge = async () => 'aligned';
@@ -2217,6 +2219,51 @@ test("corrupt persisted correction metadata blocks visibly instead of an unbound
   }
 });
 
+test('semantic conclusion plus independent acceptance completes without worker replay',async t=>{
+ for(const reply of ['Evidence attached.\n**STEP-STATUS: complete**','Prüfung abgeschlossen. Alle Befunde sind dokumentiert.']){
+  let calls=0;
+  const env=await setup(t,{worker:()=>reply,verdict:'{"state":"completed"}'},{judge:async prompt=>{
+   assert.equal(JSON.parse(prompt.split('\n').at(-1)!).reply,reply);calls++;return '{"decision":"yes"}';
+  }});
+  assert.equal((await env.run('report the evidence')).status,'completed');
+  assert.equal(calls,1);assert.equal(env.calls.worker.length,1);
+ }
+ const signal=new AbortController().signal;
+ for(const reply of ['STEP-STATUS: blocked: pending','STEP-STATUS: progress','STEP-STATUS: question: Proceed?', ''])
+  assert.notEqual(await workerConclusion(reply,'step',signal,async()=>'{"decision":"yes"}'),'complete');
+ for(const value of ['invalid','{"decision":"no"}','{"decision":"yes","other":1}'])
+  assert.equal(await workerConclusion('partial','step',signal,async()=>value),undefined);
+});
+test('fresh technical questions follow the reviewer, not a subject rule',async t=>{
+ const question='Wie lautet die URL des zentralen Dashboards?';
+ for(const decision of ['yes','no','unavailable']) {
+  let calls=0;
+  const original='Verify deployed assets read-only';
+  const f=await setup(t,{plan:steps([original,'simple']),worker:()=>`Checked host.\nSTEP-STATUS: question: ${question}`,verdict:'{"state":"blocked"}'},
+   {backgroundJobs:true,judge:async prompt=>{
+    const data=JSON.parse(prompt.split('\n').at(-1)!);calls++;
+    assert.equal(data.question,question);assert.match(data.report,/Checked host/);
+    if(decision==='unavailable')throw Error('offline');return JSON.stringify({decision});
+   }});
+  const taskRef=await f.store.enrollTask('parent','job',original,'start-job','operator',undefined,true);
+  await f.dispatcher.start();
+  const run=await f.dispatcher.submitScheduled('parent','worker',original,{taskId:'job',taskRef,original,depth:0});
+  await f.dispatcher.waitForExecution(run.id);
+  const row=f.store.list('parent')[0]!;
+  assert.equal(calls,1);assert.equal(row.question?.text,decision==='yes'?undefined:question);
+  assert.equal(row.recoveryGrant,undefined);assert.equal(f.calls.worker.length,1);
+  if(decision==='yes')assert.match(JSON.parse(row.checkpoint!).assessment.reply,/STEP-STATUS: progress:/);
+ }
+});
+test('technical questions use mandate and steering, never synthetic permission',async()=>{
+ const task={input:'Verify active deployment',decisions:[{text:'Use existing records only'}]} as unknown as import('../src/execution.js').Execution;
+ for(const question of ['Which pending release ID?', 'May I repeat the test despite the plan?']){
+  assert.equal(await internalVerification(question,task,async prompt=>{
+   assert.match(prompt,/Use existing records only/);assert.ok(prompt.includes(question));return '{"decision":"yes"}';
+  }),true);
+  assert.equal(await internalVerification(question,task,async()=>'{"decision":"no"}'),false);
+ }
+});
 test("missing status and empty reply are independently repaired in the retained step, not skipped", async t => {
   for (const initial of ["", "tool completed but final report was cut off", "done\nSTEP-STATUS: complete\ntrailing text"]) {
     let effects = 0;

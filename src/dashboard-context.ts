@@ -20,14 +20,3 @@ export function dashboardOrigin(services:PluginServices,task:Readonly<Execution>
     return url.origin;
   } catch {return;}
 }
-
-export function dashboardLookup(question:string):boolean {
-  if(/\b(?:darf|soll ich|freigabe|zugriff|erlaubnis|delete|permission|approve|should|may|write|löschen|ändern|deploy)\b/i.test(question))return false;
-  return /^(?:wie lautet|wo finde ich|what is|where can i find) (?:die |the )?(?:url|adresse|address|endpoint) (?:des zentralen dashboards?|der zentralen webui|of (?:the )?central (?:dashboard|webui)|for (?:the )?central (?:dashboard|webui))(?:, (?:dessen|deren) [\p{L}\p{N} -]+ (?:rein )?lesend prüfen soll)?\?$/iu.test(question.trim());
-}
-export function dashboardReview(report:string,origin?:string):string {
-  if(!origin)return report;
-  const question=/^STEP-STATUS:\s*question:\s*(.+)$/i.exec(report.trimEnd().split('\n').at(-1)?.trim()??'')?.[1];
-  if(!question || !dashboardLookup(question))return report;
-  return report.trimEnd()+'\nSTEP-STATUS: progress: Compare the enrolled Central dashboard origin in CURRENT HOST RUNTIME FACTS with the requested target. Use only already authorized read-only verification. This is not permission, proof of access, or a request to repeat settled effects. Report a concrete mismatch instead of requesting the configured address again.';
-}

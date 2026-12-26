@@ -1301,6 +1301,7 @@ async function main(argv: string[]): Promise<void> {
       const client=planningAPI(config.typeSafeDecisions);
       dispatchRuntime.correctionJudge=(state,signal)=>client.choose(CORRECTION_BANK,state,signal);
     }
+    dispatchRuntime.conclusionJudge=(prompt,signal)=>supervisorReviewer().review(prompt,undefined,'off',signal);
     if (dispatchPolicy.supervision) {
       const cfg = config.typeSafeDecisions;
       if (!cfg) throw Error('Supervision requires typeSafeDecisions');
@@ -1803,6 +1804,8 @@ async function main(argv: string[]): Promise<void> {
   const workspace=plugins.services.get('workspaces')?.implementation as {
     reconcileScopeObjections?:(accept:(body:string,key:string,id:string)=>boolean)=>Promise<void>
   } | undefined;
+  if(dispatchRuntime?.conclusionJudge) void dispatcher?.reviewPendingQuestions(dispatchRuntime.conclusionJudge)
+    .catch(()=>log('[dispatcher] pending question review incomplete'));
   if(dispatcher && workspace?.reconcileScopeObjections)
     void workspace.reconcileScopeObjections((body,key,id)=>{
       const task=executions.findExecution(row=>row.id===id,key);

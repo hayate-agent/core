@@ -2671,7 +2671,7 @@ export class ExecutionStore {
         (!!planning || !!recovery?.planRetryRevision) && (!scheduled || task.workerRetry?.attempts === 1) || !!task.assessmentHold && (priorHold?.state !== task.assessmentHold.state || priorHold?.step !== task.assessmentHold.step));
     });
   }
-  async reviewBoundDiscussion(snapshot:Execution,body:string,strategy:RecoveryStrategy,policy?:ExecutionRecoveryPolicy){
+  async reviewBoundDiscussion(snapshot:Execution,reviewRequest:import('./execution-recovery.js').QuestionReview,strategy:RecoveryStrategy,policy?:ExecutionRecoveryPolicy){
     const expected=executionRecoveryHash(snapshot);
     return this.mutate(draft=>{
       const task=this.find(draft,snapshot.id),q=task.question;
@@ -2680,7 +2680,7 @@ export class ExecutionStore {
          task.recoveryEnrollment!=='current'||task.workerRetry||task.assessmentRetryAt||!task.dependency?.taskRef||
          this.authority(task.dependency.taskRef,draft)||this.parentOwnsTask(task,draft.turns)||
          (task.dependency.expiresAt??Infinity)<=this.now()||recoveryBlock(task,strategy,policy))return false;
-      const review=strategy.refreshAssessment?.(structuredClone(task),this.now(),body);
+      const review=strategy.refreshAssessment?.(structuredClone(task),this.now(),reviewRequest);
       if(!review || review.internalQuestion!==q.id || review.checkpoint.length>64000)return false;
       task.checkpoint=review.checkpoint;task.status='ready';delete task.question;
       draft.events=draft.events.filter(e=>e.id!==q.eventId);

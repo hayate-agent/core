@@ -74,10 +74,19 @@ for(const dashboard of [false,true,'integration'])test('a technical lookup retur
  for(const q of ['Wie soll Hermes im Dashboard angebunden werden?', 'Wie ist Hermes im Dashboard angebunden und darf ich ihn neu registrieren?', 'Wie ist Hermes im Dashboard angebunden (Token)?', 'Darf ich den Worktree löschen?', 'Welchen Pfad soll ich für Commit c72f5889 verwenden?', 'Wo ist der Pfad für den Worktree, darf ich Commit c72f5889 löschen?']){
   assert.equal(strategy.refreshAssessment!({...row,question:{...row.question!,text:q},settledEffect:{key,result:'STEP-STATUS: question: '+q}},Date.now()),undefined);
  }
- assert.equal(strategy.refreshAssessment!({...row,recoverySession:'other'},Date.now()),undefined);
- await store.recover(map);const restored=store.list()[0]!;assert.equal(restored.status,'ready');assert.equal(restored.question,undefined);assert.equal(restored.intent,undefined);
+ const d=new Dispatcher(store,strategy,1,async()=>{},()=>{});await d.start({schedule:false});d.kick=async()=>{};t.after(()=>d.stop());
+ for(const verdict of ['invalid','{"decision":"no"}']){
+  await d.reviewPendingQuestions(async()=>verdict);
+  assert.equal(store.list()[0]!.question?.id,row.question!.id,'no subject-based release');
+ }
+ assert.equal(strategy.refreshAssessment!({...row,recoverySession:'other'},Date.now(),{kind:'internal'}),undefined);
+ let calls=0;
+ await d.reviewPendingQuestions(async prompt=>{calls++;assert.equal(JSON.parse(prompt.split('\n').at(-1)!).question,text);return '{"decision":"yes"}'});
+ await d.reviewPendingQuestions(async()=>assert.fail('settled question classified twice'));
+ assert.equal(calls,1);
+ const restored=store.list()[0]!;assert.equal(restored.status,'ready');assert.equal(restored.question,undefined);assert.equal(restored.intent,undefined);
  assert.deepEqual(restored.settledEffect,row.settledEffect);assert.equal(restored.recoveryGrant,undefined);
- const a=JSON.parse(restored.checkpoint!).assessment;assert.match(a.reply,dashboard==='integration'?/HERMES-ADAPTER.md/:dashboard?/Central dashboard origin/:/plugin_session_query/);assert.match(a.reply,/STEP-STATUS: progress:/);assert.equal(a.session,row.recoverySession);
+ const a=JSON.parse(restored.checkpoint!).assessment;assert.ok(a.reply.startsWith(row.settledEffect!.result));assert.match(a.reply,/STEP-STATUS: progress:/);assert.equal(a.session,row.recoverySession);
  await store.recover(map);assert.equal(store.list()[0]!.checkpoint,restored.checkpoint);
 });
 test('corrected waiting report stays answerable in its own workspace, not a model migration',async t=>{
