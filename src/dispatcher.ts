@@ -5,7 +5,7 @@ import {interactionPlan,scopedFollowThrough,type InteractionJudge,type DialogTur
 import {heldStepNotice} from './worker-continuity.js';
 import {swarmRevisionRef} from './dispatcher-swarm.js';
 import { isDeepStrictEqual } from 'node:util';
-import { canReassessStall,pendingReviewStep,settledReviewStep } from './dispatcher-sequential.js';
+import { internalVerification, canReassessStall,pendingReviewStep,settledReviewStep } from './dispatcher-sequential.js';
 import { recoveryBlock, type ExecutionRecoveryPolicy } from "./execution-recovery.js";
 import { validateWorkerPin } from "./model-roles.js";
 import { ciKey, ciWaits, ciResult, ciPage } from './ci-wait.js';
@@ -653,11 +653,20 @@ export class Dispatcher {
     resolve();
     return plan;
   }
+  async reviewPendingQuestions(judge:import('./correction-scope.js').ScopeJudge){
+    for(const task of this.store.list()){
+      const q=task.question;
+      if(task.strategy!=='sequential' || !q?.worker || !this.pendingQuestions(task.parent).some(p=>p.id===task.id))continue;
+      const strategy=this.strategyFor(task);
+      if(strategy?.reconcile && await internalVerification(q.text,task,judge,undefined,task.settledEffect?.result) &&
+         await this.store.reviewBoundDiscussion(task,{kind:'internal'},strategy,this.recoveryPolicy))await this.kick();
+    }
+  }
   async reviewDiscussion(parent:string,id:string,ref:string,body:string){
     const task=this.store.findExecution(row=>row.id===id,parent);
     if(!task || !scopedFollowThrough(task,body) || !this.pendingQuestions(parent).some(q=>q.id===id&&q.ref===ref))return false;
     const strategy=this.strategyFor(task);
-    if(!strategy?.reconcile || !await this.store.reviewBoundDiscussion(task,body,strategy,this.recoveryPolicy))return false;
+    if(!strategy?.reconcile || !await this.store.reviewBoundDiscussion(task,{kind:'discussion',body},strategy,this.recoveryPolicy))return false;
     await this.kick();return true;
   }
   async answerDecision(parent:string,id:string,ref:string,text:string) {
