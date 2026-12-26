@@ -42,6 +42,25 @@ test('an answered worker question cannot suppress a later Main handoff; restart 
  assert.equal(fresh.list()[0]!.question!.answer,'staging');
 });
 
+test('a full applied steering window notifies the coordinator once without granting a worker replay',async t=>{
+ const home=await mkdtemp(path.join(os.tmpdir(),'decision-window-'));
+ t.after(()=>rm(home,{recursive:true,force:true}));
+ const store=new ExecutionStore(path.join(home,'ledger.json'));await store.load();
+ const {id}=await store.submit('parent','request','integration','sequential',1,{taskId:'turn:rollout',depth:0,original:'roll out'});
+ const {token}=await store.claim(id);
+ for(let i=0;i<3;i++)await store.recordDecision('parent',id,'receipt'+i,'a'.repeat(4000));
+ await store.applyDecisions(id,token!);
+ await store.intent(id,token!,'merge','unsafe');
+ await store.checkpoint(id,token!,JSON.stringify({outcomes:[],assessment:{index:0,reply:'merged; verify',receipt:{gap:'verify'}}}));
+ await store.fail(id,token!,'assessment-stalled');
+ await store.ack(store.events().find(e=>e.type==='assessment-stalled')!.id);
+ await store.recover(new Map());
+ const notice=store.events().find(e=>e.type==='assessment-stalled')!;
+ assert.ok(notice);assert.match(store.assessmentStalledText(store.list()[0]!),/plugin_dispatch_decisions/);
+ await store.ack(notice.id);await store.recover(new Map());
+ assert.ok(!store.events().some(e=>e.type==='assessment-stalled'));
+ assert.equal(store.list()[0]!.status,'blocked');assert.equal(store.list()[0]!.intent?.key,'merge');
+});
 test("a stalled sequential assessment without a question reaches its parent once, without replay", async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), "stalled-no-question-"));
   t.after(() => rm(home, { recursive: true, force: true }));

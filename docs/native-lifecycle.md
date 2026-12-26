@@ -187,9 +187,13 @@ approved update prefers to restart once no turn is
 running, no input is waiting to start and that idle state has held for 5 s. If no
 such moment occurs within the maximum idle wait (default 5 min), it restarts with the
 usual bounded drain. If the dispatcher still owns work at the deadline, it first stops
-claiming queued work. Active steps yield at a committed checkpoint or a settled assessment;
-unknown effects retain ownership until settlement. The replacement process reclaims ready
-work under normal admission. No entire-job idle window is required by default.
+claiming queued work. Active steps get up to 60 additional seconds (plus polling latency)
+for a cooperative checkpoint. A handoff ends this grace early. Otherwise the gate requests
+the same bounded, durable shutdown as an explicit restart, even if a worker is still busy.
+This is not a forced activation: the launcher still requires the restart receipt and old
+process exit. Normal recovery applies; an unknown effect is not permission to replay it.
+Raising the wait beyond elapsed time or enabling idle-only during grace releases the claim
+fence. Repeated prepared notices do not reset either deadline.
 Explicit `/restart` stays immediate.
 
 For long-running hosts set `updates: { requireIdle: true }` in `settings.local.yaml`.

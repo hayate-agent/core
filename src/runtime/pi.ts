@@ -21,7 +21,7 @@ import { coordinatorTools } from "../capability-context.js";
 import { modelInputEstimate, modelInputLimit } from "../model-input-budget.js";
 import { currentRunContext, retireRunContexts, runContextPressure } from "../run-context.js";
 import { reasoningEffortNoneModels as reasoningEffortNoneModelsFromEnv } from "../product-paths.js";
-import type { AdaptiveSkills } from "../adaptive-skills.js";
+import { skillReceipt, type AdaptiveSkills } from "../adaptive-skills.js";
 import { toolGuardDenialReason } from "../tool-guard-error.js";
 import { NativeTurnEndedError, PreDeliveryError } from "./pre-delivery-error.js";
 import { childDeniedTools } from "../child-tools.js";
@@ -403,9 +403,22 @@ export function exactToolDigest(value: unknown): string | undefined {
   try { return visit(value, 0) ? hash.digest("hex") : undefined; } catch { return undefined; }
 }
 
-function withDetail<T extends object>(event: T, value: unknown, evidence = false): T {
-  if (value !== undefined) Object.defineProperty(event, "detail", { enumerable: true, get: () => toolDetail(value) });
-  if (evidence && value !== undefined) Object.defineProperty(event, "evidence", { enumerable: false, get: () => toolEvidence(value) });
+function withDetail<T extends {callId?:string;name:string}>(event: T, value: unknown, evidence = false): T {
+  // Keep the host learning reminder on the model transcript and exact digest,
+  // not in tool displays or their secret scan. Never inspect payload getters.
+  const display = () => {
+    const blocks = evidence && event.callId && own(value, 'content');
+    if (!Array.isArray(blocks) || !blocks.length || blocks.length > 32 || !event.callId) return value;
+    const last = own(blocks, blocks.length - 1), text = own(last, 'text');
+    if (own(last, 'type') !== 'text' || typeof text !== 'string') return value;
+    const receipt = skillReceipt(event.callId, event.name);
+    if (!text.endsWith(receipt)) return value;
+    const content = Array.from({length: blocks.length - 1}, (_,i) => own(blocks,i));
+    if (text !== receipt) content.push({type:'text', text:text.slice(0,-receipt.length)});
+    return {content};
+  };
+  if (value !== undefined) Object.defineProperty(event, "detail", { enumerable: true, get: () => toolDetail(display()) });
+  if (evidence && value !== undefined) Object.defineProperty(event, "evidence", { enumerable: false, get: () => toolEvidence(display()) });
   let fingerprint: string | undefined | null = null;
   Object.defineProperty(event, "fingerprint", { enumerable: false, get: () => fingerprint === null ? fingerprint = exactToolDigest(value) : fingerprint });
   return event;

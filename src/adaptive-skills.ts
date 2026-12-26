@@ -7,6 +7,9 @@ import type { SkillCatalog } from "./skill-catalog.js";
 import type { PluginModule } from "./plugins.js";
 
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
+export function skillReceipt(id:string, tool:string) {
+  return `\nHost skill evidence receipt: ${digest(id).slice(0,24)} (${tool} succeeded). Save only a genuinely reusable verified procedure, never secrets or tool output. At most two saves per run.`;
+}
 const NAME = /^[a-z][a-z0-9-]{0,47}$/;
 const MAX_BYTES = 8192; // managed recipe schema, not catalog skill autoload
 const AUTOLOAD_BYTES = 16 * 1024; // bounded excerpt; larger skills remain readable by path
@@ -187,7 +190,7 @@ export class AdaptiveSkills {
     if (error || !["read", "bash", "edit", "write", "grep", "find", "ls"].includes(tool) || run.receipts.size >= 32) return "";
     const receipt = digest(id).slice(0, 24);
     run.receipts.set(receipt, { tool });
-    return `\nHost skill evidence receipt: ${receipt} (${tool} succeeded). Save only a genuinely reusable verified procedure, never secrets or tool output. At most two saves per run.`;
+    return skillReceipt(id,tool);
   }
   /** Host receipts of this run cited by the model. Models routinely wrap receipt ids in prose
    * ("Host receipts a1…, b2…: 16 branches verified") or describe the evidence without ids. The

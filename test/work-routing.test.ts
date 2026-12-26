@@ -394,6 +394,11 @@ test('coordinator can clarify and inspect its execution without taking over or r
   const owned = (tool: string, action: string, id = 'mine') => guard.guard({ ...current, source: 'host' }, tool, { action, id }, true, { id: 'mine', plannedRoute });
   assert.throws(() => guard.guard({ ...current, source: 'host' }, 'plugin_dispatch', { action: 'decide', id: 'fixed' }, true, { id: 'fixed' }));
   owned('plugin_dispatch', 'decide');
+  for(const action of ['status','read','consolidate']) {
+    owned('plugin_dispatch_decisions',action);
+    assert.throws(()=>owned('plugin_dispatch_decisions',action,'other'));
+  }
+  assert.throws(()=>owned('plugin_dispatch_decisions','retry'));
   owned('plugin_dispatch_recovery', 'evidence');
   assert.throws(() => owned('plugin_dispatch', 'decide', 'other'));
   assert.throws(() => owned('plugin_dispatch_recovery', 'evidence', 'other'));
