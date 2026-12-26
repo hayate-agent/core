@@ -2,7 +2,7 @@ import type { Harness } from "./harness.js";
 import { ToolGuardError } from "./tool-guard-error.js";
 import { repetitions } from "./repetition-budget.js";
 
-const orchestration = new Set(["plugin_work", "plugin_worker_tasks", "plugin_dispatch", "plugin_subagent", "plugin_loop", "plugin_task_continuation", "plugin_improvement_evaluate"]);
+const orchestration = new Set(["plugin_dispatch_decisions", "plugin_work", "plugin_worker_tasks", "plugin_dispatch", "plugin_subagent", "plugin_loop", "plugin_task_continuation", "plugin_improvement_evaluate"]);
 
 /** Validate stored provenance, not natural-language scope. Main reasons within
  * the original mandate; permissions, approvals, review and worker gates remain. */
@@ -25,8 +25,12 @@ export function guardResultOrchestration(harness: Harness, key: string, tool: st
   // assessor can recognize a novel milestone. Keep effects fenced until that
   // assessment settles and renews the parent's semantic allowance. Never exempt
   // arbitrary shell or recovery/control tools merely because they claim to read.
-  if (task && input.hostEvent?.assessmentStalled && tool==='plugin_dispatch' && plan?.action==='decide' &&
-      (args as {id?:string}).id===input.hostEvent.executionId && harness.settledChildDecision(key,task,args)) return;
+  // Maintenance uses the same bound execution and authority as ordinary steering.
+  const decision = tool==='plugin_dispatch' && plan?.action==='decide' ||
+    tool==='plugin_dispatch_decisions' && ['status','read','consolidate'].includes(String(plan?.action));
+  if (task && input.hostEvent?.assessmentStalled && decision &&
+      (args as {id?:string}).id===input.hostEvent.executionId &&
+      harness.settledChildDecision(key,task,input.hostEvent.executionId)) return;
   if (task && input.hostEvent?.assessmentStalled && tool==='plugin_dispatch_recovery' &&
       (plan?.action==='evidence' || plan?.action==='continue') && (args as {id?:string}).id===input.hostEvent.executionId &&
       harness.stalledRecoveryAllowed(input)) return;

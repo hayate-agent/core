@@ -435,6 +435,20 @@ test("PiSession: provider content-filter refusal surfaces as a typed refusal", a
   await assert.rejects(session.prompt("x"), (error: unknown) => error instanceof ModelRefusalError && error.explanation === "claude refusal (cyber)");
 });
 
+test('display excludes only the bound host receipt and preserves actual sensitive output', async () => {
+  const {skillReceipt}=await import('../src/adaptive-skills.js');
+  const receipt=skillReceipt('abc','bash');
+  for(const parts of [['ok',receipt],['ok'+receipt],['secret=example',receipt],['ok',skillReceipt('other','bash')],['',receipt]]){
+    const result={content:parts.map(text=>({type:'text',text}))};
+    const event=toTurnEvent({type:'tool_execution_end',toolCallId:'abc',toolName:'bash',result,isError:false} as any)!;
+    assert.ok(event.type==='tool');
+    if(parts.at(-1)!.endsWith(receipt)){
+      assert.equal(event.evidence,parts[0]!.replace(receipt,''));
+      assert.doesNotMatch(event.detail!,/Host skill evidence receipt/);
+    } else assert.match(event.evidence!,/Host skill evidence receipt/);
+    assert.deepEqual(result.content.map(x=>x.text),parts);
+  }
+});
 test("tool details are lazy, bounded and do not invoke payload getters", () => {
   let inspected = false;
   const payload = { body: "x".repeat(1_000_000), get secret() { inspected = true; throw new Error("getter"); } };

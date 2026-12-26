@@ -338,6 +338,7 @@ export class CoordinationGuard {
     // again themselves. Host events still belong to just their own execution.
     if (!input.hostEvent && input.source === 'channel' && input.operatorSurface && !input.literal &&
         typeof request?.id === 'string' && request.id && typeof action === 'string') {
+      if (tool === 'plugin_dispatch_decisions' && ['status','read','consolidate'].includes(action)) return;
       if (tool === 'plugin_dispatch' && ['decide', 'answer', 'pause', 'resume', 'cancel'].includes(action)) return;
       if (tool === 'plugin_dispatch_recovery' && ['evidence', 'continue', 'resume-paused'].includes(action)) return;
     }
@@ -350,6 +351,8 @@ export class CoordinationGuard {
            (owner.status === 'paused' && owner.diagnosticCode === 'assessment-blocked')) &&
           (input.hostEvent ? input.hostEvent.executionId === owner.id && !!input.hostEvent.assessmentStalled :
             input.taskId?.startsWith('turn:') && input.taskId === owner.dependency?.taskId)) return;
+      if (tool === 'plugin_dispatch_decisions' && (action==='status' || action==='read' || action==='consolidate' && (owner.plannedRoute || input.hostEvent?.assessmentStalled)) &&
+          (!input.hostEvent || input.hostEvent.executionId===owner.id)) return;
       if (tool === 'plugin_dispatch' && action === 'decide' && (owner.plannedRoute || input.hostEvent?.assessmentStalled)) return;
       if (tool === 'plugin_dispatch' && action === 'answer' && input.hostEvent?.question) return;
     }

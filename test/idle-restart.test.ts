@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { IdleRestartGate, IDLE_RESTART_MAX_WAIT_MS } from "../src/idle-restart.js";
+import { IdleRestartGate, IDLE_RESTART_MAX_WAIT_MS, UPDATE_DRAIN_GRACE_MS } from "../src/idle-restart.js";
 import { SettingsService, runtimeSettingsDefaults } from "../src/settings.js";
 import { defaultConfig } from "../src/config.js";
 import { type CommandContext, installCommands } from "../src/commands.js";
@@ -51,6 +51,39 @@ test('deadline drains once and activates after dispatcher handoff without waitin
   try { await gate.request(); } finally { clearInterval(keepAlive); }
   assert.equal(drains,1);
   assert.deepEqual(restarts,['max-wait:4']);
+});
+
+test("permanently busy dispatcher gets one bounded grace and one durable restart", async () => {
+  const deadline = IDLE_RESTART_MAX_WAIT_MS;
+  const end = deadline + UPDATE_DRAIN_GRACE_MS;
+  const times = [deadline - 1, deadline, end - 1, end];
+  const events: string[] = [];
+  let at = 0;
+  const gate = new IdleRestartGate({ pollMs: 1, now: () => at, isIdle: () => true,
+    dispatcherBusy: () => true,
+    beforeCheck: async () => { at = times.shift() ?? end; },
+    beginDrain: () => { events.push("drain:" + at); void gate.request(); },
+    restart: reason => { events.push(reason + ":" + at); } });
+  const limit = setTimeout(() => gate.cancel(), 1000);
+  try { await gate.request(); } finally { clearTimeout(limit); }
+  assert.deepEqual(events, ["drain:" + deadline, "max-wait:" + end]);
+});
+
+test("live idle-only or a longer wait releases dispatcher claims during grace", async () => {
+  for (const idleOnly of [true, false]) {
+    let at = 0;
+    const events: string[] = [];
+    const gate = new IdleRestartGate({ pollMs: 1, settleMs: 0, now: () => at,
+      beforeCheck: async () => { at += UPDATE_DRAIN_GRACE_MS; },
+      requireIdle: () => idleOnly && at > UPDATE_DRAIN_GRACE_MS,
+      maxWaitMs: () => !idleOnly && at > UPDATE_DRAIN_GRACE_MS ? 600000 : 0,
+      dispatcherBusy: () => at <= 2 * UPDATE_DRAIN_GRACE_MS, isIdle: () => true,
+      beginDrain: () => { events.push("begin"); }, endDrain: () => { events.push("end"); },
+      restart: reason => { events.push(reason); } });
+    const limit = setTimeout(() => gate.cancel(), 1000);
+    try { await gate.request(); } finally { clearTimeout(limit); }
+    assert.deepEqual(events, ["begin", "end", "idle"]);
+  }
 });
 
 test("idle-only timeout does not drain a busy dispatcher and waits for natural idle", async () => {

@@ -68,6 +68,10 @@ export class Dispatcher {
   private drainingUpdate = false;
   /** Queue submissions durably, but do not claim new work before process replacement. */
   drainForUpdate(): void { this.drainingUpdate = true; }
+  endUpdateDrain(): void {
+    this.drainingUpdate = false;
+    void this.kick().catch(this.report);
+  }
   private readonly priorities = new PriorityScheduler();
   private delivering?: Promise<void>;
   private stopped = false;
@@ -227,10 +231,14 @@ export class Dispatcher {
     // Repair legacy decisions stranded by the parent takeover fence. Only
     // the retained assessment may run; never clear the worker intent.
     for (const task of this.store.list()) {
-      if(!task.decisions?.some(d=>d.state==='pending') || !canReassessStall(task) || !this.parentEnabled(task.parent))continue;
+      if(!task.decisions?.some(d=>d.state==='pending') || !this.parentEnabled(task.parent))continue;
+      const eligible=(row:Readonly<Execution>)=>canReassessStall(row) ||
+        !!row.graph && row.graph.group!==row.id && row.status==='paused' && row.diagnosticCode==='assessment-blocked' &&
+        !row.intent && !row.question && !!row.settledEffect && row.recoveryEnrollment==='current';
+      if(!eligible(task))continue;
       const strategy=this.strategyFor(task);
       if(strategy?.reconcile && strategy.decisionBoundary && !recoveryBlock(task,strategy,this.recoveryPolicy))
-        await this.store.reconcilePendingDecision(task,row=>canReassessStall(row)&&!!strategy.decisionBoundary?.(row));
+        await this.store.reconcilePendingDecision(task,row=>eligible(row)&&!!strategy.decisionBoundary?.(row));
     }
     this.recovered = true;
     if (options.schedule !== false) await this.kick();

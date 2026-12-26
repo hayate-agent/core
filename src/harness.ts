@@ -1636,7 +1636,7 @@ export class Harness {
     const store = this.opts.executionStore;
     const s = this.sessions.get(key);
     const task = taskId && s ? this.tasks(s).find(t => t.id === taskId) : undefined;
-    const pending = store?.list(key).filter(e => !["completed", "cancelled"].includes(e.status) &&
+    const pending = store?.list(key, { taskId, preexistingUnscoped: task?.preexistingUnscoped }).filter(e => !["completed", "cancelled"].includes(e.status) &&
       (e.status === "running" || !e.dependency?.taskId || e.parentStopped || e.ownershipHold || e.recoveryEnrollment === "held-legacy" ||
         e.diagnosticCode === "manual-pause" || !!e.question && !e.question.answer || !!e.intent && !!e.assessmentHold) &&
       (!taskId || this.mayDependOn(e, taskId, task))) ?? [];
@@ -1678,11 +1678,9 @@ export class Harness {
   /** A settled semantic hold has no running writer. Delivering fresh scoped parent
    * evidence is not resume/retry authority: the strategy must independently assess
    * the retained result before admitting any further effect. */
-  settledChildDecision(key: string, task: DurableTask, args: unknown): boolean {
-    if (!args || typeof args !== "object") return false;
-    const input = args as { action?: unknown; id?: unknown };
-    if (input.action !== "decide" || typeof input.id !== "string") return false;
-    return !!this.opts.executionStore?.list(key).some(e => e.id === input.id &&
+  settledChildDecision(key: string, task: DurableTask, id: unknown): boolean {
+    if (typeof id !== 'string') return false;
+    return !!this.opts.executionStore?.list(key).some(e => e.id === id &&
       e.dependency?.taskId === task.id && e.dependency.original === task.original &&
       (!task.taskRef || e.dependency.taskRef?.id === task.taskRef.id && e.dependency.taskRef.generation === task.taskRef.generation) &&
       this.opts.executionStore!.executionTaskAllowed(e) &&
@@ -1860,7 +1858,7 @@ export class Harness {
         plugin_subagent: ["start", "list", "result"],
         plugin_loop: ["status"],
       };
-      const scopedDecision = tool === "plugin_dispatch" && this.settledChildDecision(key, independentTask, args);
+      const scopedDecision = tool === "plugin_dispatch" && action==='decide' && this.settledChildDecision(key, independentTask, (args as {id?:unknown}).id);
       if (tool in allowed && !scopedDecision && (typeof action !== "string" || !allowed[tool].includes(action)))
         throw new ToolGuardError("worker_orchestration_denied", "Independent parent step may delegate new work or inspect status, but cannot replay or control retained workers");
     }
@@ -4343,7 +4341,7 @@ export class Harness {
    * the one-shot claim before inference, then admission before queue release.
    */
   private async reconcileBlockedDependency(s: SessionState, task: DurableTask, betweenTurns = false): Promise<void> {
-    const children = () => this.opts.executionStore?.list(s.key).filter(e =>
+    const children = () => this.opts.executionStore?.list(s.key, { taskId: task.id, preexistingUnscoped: task.preexistingUnscoped }).filter(e =>
       !["completed", "cancelled"].includes(e.status) && this.mayDependOn(e, task.id, task)) ?? [];
     const snapshot = () => JSON.stringify(children());
     const eligible = () => this.taskAllowed(task) && this.tasks(s).includes(task) && task.recoveryEnrollment !== "held-legacy" && ["active", "waiting", "blocked"].includes(task.state) &&
@@ -7119,13 +7117,14 @@ export class Harness {
       // Scoped live workers already have a deterministic scheduler and durable
       // result/question events. A timer is not a reason to prompt Main to poll.
       // Authentic task expiry remains enforced by the original path below.
-      const eventOwned = this.opts.executionStore?.list(s.key).filter(e => this.mayDependOn(e, task.id, task) &&
+      const liveScope = { taskId: task.id, preexistingUnscoped: task.preexistingUnscoped, liveOnly: true };
+      const eventOwned = task.state === "waiting" && this.opts.executionStore?.list(s.key, liveScope).filter(e => this.mayDependOn(e, task.id, task) &&
         !e.parentStopped && !e.ownershipHold && ["ready", "running"].includes(e.status));
-      if (task.state === "waiting" && (eventOwned?.length || this.opts.pendingNativeSubagent?.(s.key, task.id)) &&
+      if (task.state === "waiting" && ((eventOwned && eventOwned.length) || this.opts.pendingNativeSubagent?.(s.key, task.id)) &&
           (task.expiresAt === undefined || at < task.expiresAt)) continue;
       if (this.hasPendingDependency(s.key, task.id) &&
           !(task.state === "waiting" && task.expiresAt !== undefined && at >= task.expiresAt) &&
-          (task.state !== "waiting" || !this.opts.executionStore?.list(s.key).some(e =>
+          (task.state !== "waiting" || !this.opts.executionStore?.list(s.key, liveScope).some(e =>
             this.mayDependOn(e, task.id, task) && e.status === "running"))) continue;
       if (task?.state === "waiting" && task.wait && (!Number.isSafeInteger(task.wait.nextAt) || !Number.isSafeInteger(task.wait.deadline) || at >= task.wait.nextAt || at >= task.wait.deadline || (task.expiresAt !== undefined && at >= task.expiresAt)) && this.onStateChange &&
           s.key !== "improvement:nightly" && !this.opts.externallyRecoveredSession?.(s.key)) {
@@ -7139,7 +7138,7 @@ export class Harness {
         if (valid && !expired && at >= wait.deadline) {
           // A running child remains monitored beyond the model's polling
           // window. Renew only this nonproductive timer, never task authority.
-          const runningChild = this.opts.executionStore?.list(s.key).some(e =>
+          const runningChild = this.opts.executionStore?.list(s.key, liveScope).some(e =>
             this.mayDependOn(e, task.id, task) && e.status === "running");
           if (runningChild) {
             task.wait = { ...wait, nextAt: at + 60000,

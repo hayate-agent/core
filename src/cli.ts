@@ -1604,6 +1604,7 @@ async function main(argv: string[]): Promise<void> {
     isIdle: () => harness.restartIdle(),
     dispatcherBusy: () => dispatcher?.restartBusy === true,
     beginDrain: () => dispatcher?.drainForUpdate(),
+    endDrain: () => dispatcher?.endUpdateDrain(),
     // Live: re-reads settings.local.yaml, so a manual edit or /update idle-wait applies to a waiting restart.
     beforeCheck: reloadRuntimeSettings,
     maxWaitMs: () => (settings.effective().updates?.idleWaitSeconds ?? IDLE_RESTART_MAX_WAIT_MS / 1000) * 1000,
@@ -1612,7 +1613,7 @@ async function main(argv: string[]): Promise<void> {
     const event = message as { type?: unknown; event?: unknown; detail?: unknown };
     if (event?.type !== "hayate-software-event" || !["available", "prepared"].includes(event.event as string) || typeof event.detail !== "string") return;
     const target = harness.home ?? config.home_address;
-    const text = event.event === "prepared" ? `♻️ Software prepared; restarting once no turn is running: ${event.detail}` :
+    const text = event.event === "prepared" ? `♻️ Software prepared; restart pending under the configured idle policy: ${event.detail}` :
       `Software update available: ${event.detail}. ${config.softwareUpdates?.autoInstall === false ? "Use /update install to install and restart." : "Automatic download and validation enabled."}`;
     log(`[lifecycle] ${text}`);
     if (target) harness.post({ source: "host", sessionKey: `${target.channel}:${target.target}`, text: "Software lifecycle notice", replyTo: target }, text);

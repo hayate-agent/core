@@ -72,9 +72,16 @@ test('stalled result may only submit scoped evidence to its own settled child at
  const h={sessions:new Map([['main',{current,task:{id:'task',depth:20,repetition:{version:1,repetitions:20,attempts:20,evidence:[]}}}]]),resultMandate:()=>({taskId:'task'}),resultReconciliationAllowed:()=>false,settledChildDecision:()=>true} as unknown as Harness;
  const check=(id:string,action:string)=>guardResultOrchestration(h,'main','plugin_dispatch',{id,action});
  assert.doesNotThrow(()=>check('child','decide'));
+ const maintain=(id:string,action:string)=>guardResultOrchestration(h,'main','plugin_dispatch_decisions',{id,action});
+ for(const action of ['status','read','consolidate']){
+  assert.doesNotThrow(()=>maintain('child',action));
+  assert.throws(()=>maintain('other',action),/independent assessment/);
+ }
+ assert.throws(()=>maintain('child','resume'),/independent assessment/);
  for(const action of ['submit','resume','cancel'])assert.throws(()=>check('child',action),/independent assessment/);
  assert.throws(()=>check('other','decide'),/independent assessment/);
  h.settledChildDecision=()=>false;assert.throws(()=>check('child','decide'),/independent assessment/);
+ assert.throws(()=>maintain('child','consolidate'),/independent assessment/);
 });
 test('at the repetition limit only the current stalled owner reaches recovery checks',()=>{
  const current={source:'host',hostEvent:{executionId:'child',assessmentStalled:{eventId:'event'}}};

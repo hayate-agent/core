@@ -475,7 +475,16 @@ for (const dependent of [false, true]) test("scope clarification of an independe
   const root = await f.dispatcher.submitScheduled("parent","graph",original,{ taskId:"t",depth:0,original });
   const branch = () => f.store.list().find(row => row.graph?.index === 1)!;
   await t.waitFor(() => assert.equal(branch()?.status, "paused"), {timeout: 5000});
-  await f.dispatcher.decide("parent",branch().id,"scope","The entire save preference step is excluded. No storage was requested.");
+  const decision='The entire save preference step is excluded. No storage was requested.';
+  if(dependent){
+    // Legacy delivery recorded the decision but lost its wake during parent takeover.
+    await f.store.recordDecision('parent',branch().id,'scope',decision);
+    assert.equal(branch().status,'paused');
+    const held=branch();
+    await f.store.reconcilePendingDecision(held,row=>row.id===held.id);
+    assert.equal(branch().status,'ready');assert.equal(branch().recoveryGrant,undefined);
+    await f.dispatcher.kick();
+  } else await f.dispatcher.decide('parent',branch().id,'scope',decision);
   await f.dispatcher.waitForExecution(branch().id);
   if (dependent) {
     assert.equal(branch().status,"paused");

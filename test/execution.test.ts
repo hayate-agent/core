@@ -39,6 +39,21 @@ test('cross-turn duplicate guard scopes references and leaves independent work a
   assert.equal(existingAssignment([{...row,status:'completed'}],'chat',row.input,row.id),undefined);
 });
 
+test("tick reads only applicable children and returns detached, current snapshots", async t => {
+  const { store } = await fixture(t);
+  const legacy = await store.submit("p", "legacy", "legacy", "direct");
+  const child = await store.submit("p", "a", "one", "direct", 1, { taskId: "a", depth: 1, original: "one" });
+  await store.submit("p", "b", "two", "direct", 1, { taskId: "b", depth: 1, original: "two" });
+  await store.submit("q", "other", "other", "direct");
+  const scope = { taskId: "a", preexistingUnscoped: [legacy.id] };
+  assert.deepEqual(store.list("p", { taskId: "a" }).map(e => e.id), [legacy.id, child.id]);
+  const rows = store.list("p", scope);
+  assert.deepEqual(rows.map(e => e.id), [child.id]);
+  rows[0]!.input = "changed";
+  assert.equal(store.list("p", { ...scope, liveOnly: true })[0]?.input, "one");
+  assert.equal(store.list("p").length, 3);
+});
+
 test("submission is durable and deduplicates only identical requests", async t => {
   const f = await fixture(t);
   const first = await f.store.submit("parent", "message", "do work", "direct");
