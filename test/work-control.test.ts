@@ -6,6 +6,7 @@ import path from "node:path";
 import { workControl, workSummary } from "../src/work-control.js";
 import { ExecutionStore, executionRecoveryHash } from "../src/execution.js";
 import { Dispatcher } from "../src/dispatcher.js";
+import { executionControlRequest } from '../src/execution-control.js';
 
 test('an assessment hold identifies its owner without publishing private evidence',()=>{
  for(const owner of ['main','runtime-operator']){
@@ -23,16 +24,15 @@ const operatorTurn = {
     return undefined;
   },
 } as any;
-async function fixture(t: import("node:test").TestContext) {
+async function fixture(t: import("node:test").TestContext, routed = false) {
   const home = await mkdtemp(path.join(os.tmpdir(), "work-control-"));
   const store = new ExecutionStore(path.join(home, "data"));
   await store.load();
-  const task = await store.submit(
-    "chat",
-    "one",
-    "Monitoring ausrollen",
-    "sequential",
-  );
+  const original = 'Monitoring ausrollen', taskId = 'turn:'+'e'.repeat(64);
+  const taskRef = routed ? await store.enrollTask('chat',taskId,original,taskId,'operator',1,true) : undefined;
+  const task = await store.submit('chat','one',original,'sequential',1,
+    routed ? {taskId,taskRef,original,depth:0} : undefined, undefined, undefined, undefined,
+    routed ? {version:1,main:'p/main',planner:'p/disp',validator:'p/review',workers:['p/disp']} : undefined);
   const d = new Dispatcher(
     store,
     {
@@ -76,6 +76,34 @@ async function fixture(t: import("node:test").TestContext) {
     );
   return { task, d, store, tool, run, reads: () => reads };
 }
+for (const mode of ['owner','operator','stale','manual','policy'] as const) test('explicit planning continuation: '+mode, async t => {
+  const { task,d,store,run,reads } = await fixture(t,true);
+  const claim = await store.claim(task.id);
+  const strategy = { version:1,replaySafe:false,reconcile:true };
+  await store.fail(task.id,claim.token!,'runtime-failure',{strategy,planningRetry:{role:'dispatcher',model:'p/disp',thinking:'low'}});
+  await store.control(task.id,'resume');
+  const second = await store.claim(task.id);
+  await store.fail(task.id,second.token!,'runtime-failure',{strategy,assessmentHold:{state:'blocked',step:0}});
+  const scope={parent:'chat',id:task.id};
+  const status=await executionControlRequest(d,{...scope,op:'status'}) as {planningFingerprint:string};
+  assert.ok(status.planningFingerprint);
+  const request = {...scope,op:'resume-planning',planningFingerprint:status.planningFingerprint};
+  assert.equal((await run('status')).workerStarted,false);
+  if(mode==='manual') await store.control(task.id,'pause');
+  if(mode==='stale') await store.recordDecision('chat',task.id,'new','hold for review');
+  if(mode==='policy') {
+    await assert.rejects(store.resumePlanning(store.list()[0]!,strategy,{name:'test',evaluate:()=> 'blocked'}));
+    await store.ack('no-such-event'); // drain the serialized mutation queue after the expected rejection
+  }
+  else if(mode==='operator') assert.equal((await run('continue')).status,'ready');
+  else if(mode==='owner') await executionControlRequest(d,request);
+  if(mode!=='policy') await assert.rejects(executionControlRequest(d,request));
+  const current = store.list()[0]!;
+  assert.equal(current.status,['operator','owner'].includes(mode)?'ready':'paused');
+  assert.equal(current.planningRetry?.model,'p/disp');assert.equal(reads(),0);
+  assert.equal(current.id,task.id);assert.equal(store.list().length,1);
+  if(current.status==='ready') assert.equal(current.assessmentHold,undefined);
+});
 test("Samuel: stale step-0 diagnostic never hides accepted slots or ownership conflict", async (t) => {
   const { task, store, run, reads } = await fixture(t);
   const c = await store.claim(task.id);

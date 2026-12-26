@@ -50,6 +50,8 @@ export interface DispatchView {
     | 'unresolved';
   reason?: import('./execution.js').AdmissionReason;
   automaticResume?: false;
+  planningRetry?: NonNullable<Execution['planningRetry']>;
+  workerStarted?: false;
   assessmentStep?: number;
   assessmentStepId?: number;
   acceptedSteps?: number[];
@@ -95,6 +97,8 @@ export function dispatchView(
   const view = (phase: DispatchView['phase'], nextAt?: number): DispatchView => ({
     phase,
     ...(assignment ? { planAssignment: assignment } : {}),
+    ...(row.planningRetry && !row.intent && !row.checkpoint && !row.lastWorkerReportAt && !row.settledEffect &&
+      { planningRetry: structuredClone(row.planningRetry), workerStarted: false as const }),
     ...revisions,
     ...(row.lastWorkerReportAt !== undefined && { lastWorkerReportAt: row.lastWorkerReportAt }),
     ...(row.lastMilestoneAt !== undefined && { lastMilestoneAt: row.lastMilestoneAt }),
@@ -188,7 +192,9 @@ export function dispatchView(
     return result;
   }
   if (row.assessmentHold && row.status !== 'running' && row.status !== 'ready') return view(row.assessmentHold.state, row.workerRetry?.nextAt);
+  if (row.planningRetry && row.status === 'running') return view('checking');
   if (row.workerRetry || row.assessmentRetryAt) return view('retry', row.workerRetry?.nextAt ?? row.assessmentRetryAt);
+  if (row.status === 'paused' && row.planningRetry) return { ...view('paused'), automaticResume: false };
   if (row.status === 'blocked' || row.status === 'paused') return view(row.status);
   if (row.status !== 'running') return;
   if (row.strategy === 'sequential' && !row.intent && !row.checkpoint && !row.lastWorkerReportAt) return view('checking');

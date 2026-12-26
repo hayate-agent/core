@@ -1837,6 +1837,58 @@ test('routed planner retries in the same execution with no reclassification or w
   assert.equal(f.store.list()[0]!.planningRetry,undefined);
 });
 
+test('planner accepts one complete JSON fence without relaxing bounds or schema', () => {
+  const plan = steps(['inspect', 'simple']);
+  const wrap = (s: string) => '```json\n' + s + '\n```';
+  assert.deepEqual(parsePlanned(wrap(plan)), parsePlanned(plan));
+  for (const bad of [wrap(plan) + ' text', 'prose ' + wrap(plan), wrap(plan) + wrap(plan),
+    wrap(plan).slice(0,-1), wrap(steps(['x','reviewer'])), wrap(' '.repeat(32000) + plan), wrap(plan).replace('json','js')])
+    assert.equal(parsePlanned(bad), undefined);
+});
+
+for (const exhausted of [false,true]) test('routed HTTP planner: transport then invalid format, bounded same-owner recovery; exhausted='+exhausted, async t => {
+  let count = 0;
+  const f = await setup(t, {}, { backgroundJobs:true, http:async request => {
+    request.observe?.(request.requested);
+    if (++count === 1) return {status:'failed'};
+    return {status:'ok',text: count === 2 || exhausted ? 'invalid private data' : '```json\n' + steps(['inspect','simple']) + '\n```'};
+  }});
+  const original = 'Inspect the monitoring chart, read only';
+  const taskId = 'turn:'+'e'.repeat(64), taskRef = await f.store.enrollTask('parent',taskId,original,taskId,'operator',1,true);
+  const route = {version:1 as const,main:'p/main',planner:'p/disp',validator:'p/review',workers:['p/disp','p/cheap'],roleModels:{simple:'p/cheap'}};
+  f.bridge.planAllowed = () => true;
+  const task = await f.store.submit('parent','only',original,'sequential',1,{taskId,taskRef,original,depth:0},undefined,{channel:'workspaces',target:'room'},undefined,route);
+  await f.dispatcher.start();
+  for (let attempt=1; attempt<=2; attempt++) {
+    await f.dispatcher.waitForExecution(task.id); await f.dispatcher.flushEvents();
+    const held = f.store.list()[0]!;
+    assert.equal(held.workerRetry?.attempts,attempt); assert.equal(held.assessmentHold,undefined);
+    assert.equal(held.planningRetry?.model,'p/disp'); assert.equal(held.checkpoint,undefined);
+    assert.equal(f.calls.worker.length,0);
+    if (attempt === 2) {
+      const reopened = new ExecutionStore(f.file); await reopened.load();
+      const view = reopened.dispatchViews('parent',[task.id])[task.id]!;
+      assert.equal(view.planningRetry?.failure,'invalid-plan');assert.equal(view.workerStarted,false);
+      assert.equal(view.phase,'retry');assert.ok(view.nextAt);
+    }
+    await f.tickAt(held.workerRetry!.nextAt);
+  }
+  await f.dispatcher.waitForExecution(task.id); await f.dispatcher.flushEvents();
+  assert.equal(f.store.list().length,1); assert.equal(f.store.list()[0]!.id,task.id);
+  assert.equal(f.http.length,3);assert.ok(f.http.every(r=>r.requested.model==='p/disp' && r.requested.thinking==='low'));
+  assert.match(f.http[2]!.prompt,/failed plan validation/);
+  assert.ok(f.http[2]!.prompt.includes(original));assert.doesNotMatch(f.http[2]!.prompt,/invalid private data/);
+  assert.ok(f.events.some(e => e.checkpointProgress && e.text.includes('p/disp') && e.text.includes('kein Worker')));
+  assert.doesNotMatch(JSON.stringify(f.events),/invalid private data/);
+  const final=f.store.list()[0]!;
+  assert.equal(final.status,exhausted?'paused':'completed');assert.equal(final.workerRetry,undefined);
+  assert.equal(f.calls.worker.length,exhausted?0:1);
+  if(exhausted) {
+    assert.equal(final.diagnosticCode,'retry-exhausted');
+    await f.tickAt(Date.now()+1_000_000);assert.equal(count,3);
+  } else assert.equal(final.planningRetry,undefined);
+});
+
 test("technical planner failure does not upgrade the model", async t => {
   const env = await setup(t, { plan: () => { throw Error("provider 500"); } });
   const task = await env.run("read");

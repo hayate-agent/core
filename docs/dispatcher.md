@@ -263,10 +263,19 @@ scheduler, ledger and worker bridge. It requires enabled [model roles](model-rol
    read-only checks can be `simple`. Existing authorization, safety and verification
    gates still apply at every role; routing grants no permission or gate bypass.
    One coherent change with its tests is one step. This is a model judgement, not a
-   guarantee. Malformed output is a visible block, never repaired.
-   When the runtime offers the HTTP planner capability (PI runtime), planning is
+   guarantee. The host accepts plain JSON or one complete optional JSON fence,
+   never prose, partial plans or guessed fields. `ready` means queued, not working.
+   Workspace progress identifies the requested planner, not a worker start.
+   Before a checkpoint, routed transport failures and invalid output on a confirmed
+   planner share a durable budget (at most three attempts, respecting lower limits).
+   Only planning is retried, on the same execution, role, model and thinking setting.
+   Exhaustion stops automatic work. An explicit operator `continue` can request
+   planning again without a nonexistent worker transcript. For maintenance, the
+   owner socket accepts `resume-planning` with exact `parent`, `id` and the current
+   `planningFingerprint` from `status`. No blanket reactivation of old holds.
+   When the runtime offers the HTTP planner capability (PI runtime), each attempt is
    one tool-free SDK request through the existing authenticated assessment
-   transport (no retries, no redirects, exactly one send) with the same prompt,
+   transport (no internal retries, no redirects, exactly one send) with the same prompt,
    system prompt and strict plan validation. If the exact `dispatcher` role cannot
    be served over HTTP (unsupported API, thinking level or missing auth), planning
    blocks visibly; there is no session, default-model or complexity fallback.

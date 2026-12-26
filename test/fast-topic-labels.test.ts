@@ -36,6 +36,19 @@ test('plugin failure falls back to exact chain; no unknown provider or output ex
  const label=fastTopicLabeler({review:async()=>valid},()=>['main'],{get:()=>({version:1,implementation:{label:async()=>{throw Error('private provider failure');}}})});
  assert.deepEqual(await label('test',[]),['local-performance']);
 });
+test('neutral labels neither teach nor cache an unrelated topic', async () => {
+  const candidates = [{id:'old',text:'unrelated',tags:['topic-clarification']},
+    {id:'mixed',text:'old subject',tags:['topic-clarification','storage']}];
+  let calls = 0;
+  const label = fastTopicLabeler({review:async prompt => {
+    assert.doesNotMatch(prompt,/topic-clarification|unrelated/);
+    assert.deepEqual(JSON.parse(prompt.split('\n').at(-1)!).candidates,[{id:'mixed',text:'old subject',tags:['storage']}]);
+    return ++calls === 1 ? '{"topic":null,"inherit":false,"tags":["topic-clarification"]}' : valid;
+  }},()=>['main']);
+  assert.deepEqual(await label('Why is the local service slow?',candidates),['topic-clarification']);
+  assert.deepEqual(await label('Why is the local service slow?',candidates),['local-performance']);
+  assert.equal(calls,2);
+});
 test('classifier context stays small and does not inherit hidden bundles',()=>{
  const data=boundedTopicInput('x'.repeat(100000),Array.from({length:100},(_,i)=>({id:'topic-'+i,text:'x'.repeat(100000),tags:Array.from({length:20},(_,j)=>'topic-'+i+'-'+j)})),Array.from({length:50},()=>({role:'assistant' as const,text:'r'.repeat(100000)})));
  assert.ok(JSON.stringify(data).length<=3000);assert.ok(data.candidates.length<=16);assert.ok(data.recent.length<=8);
