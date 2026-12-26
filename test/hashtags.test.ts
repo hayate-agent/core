@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { parseHashtags, hashtagReferences } from "../src/hashtags.js";
+import { parseHashtags, hashtagReferences, selectHashtagContext, hashtagContext } from "../src/hashtags.js";
 
 import { Harness } from '../src/harness.js';
 import { FakeRuntime, MemoryChannel, msg } from './fakes.js';
@@ -30,6 +30,14 @@ test('untagged chat exports history only for completion; tagged chat still index
   assert.deepEqual(host.state('mem:room1').hashtags?.map(r => [r.tag, r.messageId]), [['tag','1']]);
 });
 
+test('failure sentinel cannot collect or recall unrelated historical messages',async () => {
+  const tag='topic-clarification', old={tag,sessionId:'s',messageId:'old',date:'today'};
+  assert.deepEqual(hashtagReferences('s','text',[{id:'new',role:'user',text:'text'}],'today',new Set(),[tag]),[]);
+  assert.equal(selectHashtagContext('room',[tag],[old]),undefined);
+  let calls=0;
+  await hashtagContext({conversation:'room',tags:[tag],references:[old]},async()=>{calls++;return [];});
+  assert.equal(calls,0);
+});
 test("minimal hashtag parsing excludes quoted/code/linked/untrusted material", () => {
   assert.deepEqual(parseHashtags(`#One #two-3 #ONE\n> #quote\n    #indent\n\t#tab\n\`#inline\` "#quoted" '#single' [#link](https://x/#x)\n\`\`\`ts\n#code\n\`\`\`\n~~~\n#code\n~~~\n<untrusted>\n#injection\n</untrusted>\n#real, C#lang https://x/#fragment ##heading #bad--slug`), ["one", "real", "two-3"]);
   assert.deepEqual(hashtagReferences("s", "#tag", [{ id: "tool", role: "toolResult", text: "#tag" }], "date", new Set()), []);

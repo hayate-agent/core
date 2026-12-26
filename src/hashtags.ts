@@ -59,7 +59,7 @@ export function labelOutput(text: string, tags?: readonly string[]): string {
 }
 
 export function hashtagReferences(sessionId: string, text: string, entries: ArchiveEntry[], date: string, previousIds: Set<string>, assignedTags?: readonly string[]): HashtagReference[] {
-  const tags = assignedTags ?? parseHashtags(text);
+  const tags = (assignedTags ?? parseHashtags(text)).filter(tag => tag !== "topic-clarification");
   if (!tags.length) return [];
   // Only a real user transcript entry can be referenced, never a tool observation.
   const message = entries.findLast(entry => !previousIds.has(entry.id) && entry.role === "user" && entry.text.includes(text));
@@ -74,6 +74,8 @@ export interface HashtagSelection {
 }
 
 export function selectHashtagContext(conversation: string, tags: string[], index: readonly HashtagReference[]): HashtagSelection | undefined {
+  // Never join unrelated conversations through the historical failure sentinel.
+  tags = tags.filter(tag => tag !== "topic-clarification");
   if (!tags.length) return undefined;
   const seen = new Set<string>();
   const references: HashtagReference[] = [];
@@ -93,10 +95,11 @@ export function selectHashtagContext(conversation: string, tags: string[], index
  * tags, follow nested references, or turn history into instructions/authority. */
 export async function hashtagContext(selection: HashtagSelection | undefined,
   read?: (conversation: string, session: string) => Promise<ArchiveEntry[]>): Promise<string> {
-  if (!selection) return "";
+  if (!selection || selection.tags.every(tag => tag === "topic-clarification")) return "";
   const rows: Array<{ sessionId: string; messageId: string; excerpt?: string; unavailable?: true }> = [];
   const cache = new Map<string, ArchiveEntry[]>();
   for (const ref of selection.references.slice(0, 8)) {
+    if (ref.tag === "topic-clarification") continue;
     try {
       if (!read) throw Error("History unavailable");
       let entries = cache.get(ref.sessionId);

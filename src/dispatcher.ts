@@ -24,6 +24,7 @@ export interface DispatchContext {
   yieldStep?(): Promise<void>;
   /** Optional only for source compatibility with existing strategy test adapters. */
   status?(text: string): Promise<void>;
+  planning?(model: string, thinking?: string): Promise<void>;
   /** Host observation only; does not change execution authority or ownership. */
   workerDiagnostic?(text: string): Promise<void>;
   /** Persists a question and suspends this execution; never returns normally. */
@@ -415,6 +416,12 @@ export class Dispatcher {
       if (task.restarts) routeTrace()?.mark('gap', task.id);
       const execute = () => strategy.execute(task, {
         signal: abort.signal,
+        planning: async (model, thinking) => {
+          check();
+          await this.store.report(task.id, token,
+            'Planung angefordert: ' + model + (thinking ? ' · ' + thinking : '') + ' · noch kein Worker gestartet.', true);
+          void this.flushEvents().catch(this.report);
+        },
         status: async text => {
           check();
           await this.store.report(task.id, token, text);
@@ -701,6 +708,13 @@ export class Dispatcher {
     if (!task?.question?.swarm || task.question.answer !== undefined) throw Error("No pending swarm proposal for this execution");
     // Revision, hold, authority and deadline are re-checked inside the store mutation.
     await this.store.answer(parent, id, task.question.id, text, true, revision);
+    await this.kick();
+  }
+  async resumePlanning(task: Execution) {
+    const strategy = this.strategyFor(task);
+    if (!strategy || !this.ready || this.drainingUpdate || this.admissionFenced() ||
+        this.active.has(task.id) || !this.parentEnabled(task.parent)) throw Error('Planner unavailable');
+    await this.store.resumePlanning(task, strategy, this.recoveryPolicy);
     await this.kick();
   }
   async control(parent: string, id: string, action: "pause" | "resume" | "cancel", expectedHash?:string): Promise<void> {

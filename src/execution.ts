@@ -143,9 +143,22 @@ export class ExecutionAssessmentStalled extends Error {
 export class PlanRevisionFailure extends Error {
   constructor(readonly revision:number) { super('Plan revision unavailable'); }
 }
+export function canResumePlanning(row: Readonly<Execution>): boolean {
+  const retry = row.planningRetry;
+  return preWorkerHold(row) && row.status === 'paused' && row.recoveryEnrollment === 'current' &&
+    !!row.plannedRoute && !!row.dependency?.taskRef && !!retry &&
+    retry.model === (retry.role === 'medium' ? row.plannedRoute.roleModels?.medium : row.plannedRoute.planner) &&
+    !row.token && !row.graph && !row.execution && !row.recoveryGrant && !row.recoveryReason &&
+    !row.workerRetry && !row.assessmentRetryAt && !row.classifierReceipt && !row.lastMilestoneAt &&
+    !row.parentContinuation && !row.rebind && !row.planRetryRevision &&
+    (row.diagnosticCode === 'retry-exhausted' && !row.assessmentHold ||
+      row.diagnosticCode === 'assessment-blocked' && row.assessmentHold?.state === 'blocked' &&
+      row.assessmentHold.step === 0 && !row.assessmentHold.cause);
+}
+
 export class PlanningFailure extends Error {
-  constructor(readonly route: {role:'dispatcher'|'medium';model:string;thinking?:string}) {
-    super('Planer technisch fehlgeschlagen; kein Modellwechsel.');
+  constructor(readonly route: {role:'dispatcher'|'medium';model:string;thinking?:string;failure?:'invalid-plan'}) {
+    super(route.failure === 'invalid-plan' ? 'Planer lieferte keinen gültigen begrenzten Plan.' : 'Planer technisch fehlgeschlagen; kein Modellwechsel.');
   }
 }
 
@@ -553,7 +566,7 @@ export class ExecutionStore {
             item.checkpointNotices.some(k => typeof k !== "string" || !k || k.length > 100))) throw Error("Invalid checkpoint notice receipts");
         if (item.planningRetry !== undefined && (!item.planningRetry || item.strategy !== 'sequential' ||
             !['medium','dispatcher'].includes(item.planningRetry.role) || typeof item.planningRetry.model !== 'string' ||
-            !item.planningRetry.model || item.intent || item.checkpoint)) throw Error('Invalid planner retry');
+            !item.planningRetry.model || (item.planningRetry.failure !== undefined && item.planningRetry.failure !== 'invalid-plan') || item.intent || item.checkpoint)) throw Error('Invalid planner retry');
         if (item.workerRetry !== undefined && (!item.workerRetry || !Number.isSafeInteger(item.workerRetry.attempts) ||
             item.workerRetry.attempts < 1 || !Number.isSafeInteger(item.workerRetry.nextAt) || item.workerRetry.nextAt < 0))
           throw Error("Invalid worker retry");
@@ -2154,12 +2167,12 @@ export class ExecutionStore {
       this.event(draft, task, "status", text);
     });
   }
-  report(id: string, token: string, text: string): Promise<void> {
+  report(id: string, token: string, text: string, workspaceProgress = false): Promise<void> {
     return this.mutate(draft => {
       const task = this.owned(draft, id, token);
       if (typeof text !== "string" || !text.trim() || text.length > 8000) throw Error("Invalid status message");
       if (draft.events.filter(event => event.executionId === id).length >= 100) throw Error("Pending event limit reached");
-      this.event(draft, task, "status", text);
+      this.event(draft, task, "status", text, false, workspaceProgress && executionTarget(task, undefined)?.channel === 'workspaces');
     });
   }
   ask(id: string, token: string, text: string, retainedAssessment = false, swarm = false,
@@ -2641,7 +2654,9 @@ export class ExecutionStore {
       const notice = heldStepNotice(task);
       const planning = recovery?.planningRetry && preWorkerHold(task);
       this.event(draft, task, "status", recovery?.planRetryRevision ?
-        'Planabgleich für Revision '+recovery.planRetryRevision+' ausstehend. '+(scheduled?'Automatischer neuer Versuch im selben Auftrag.':'Kein weiterer automatischer Versuch. Bestehende Nachweise erhalten.') : planning ? 'Planer technisch fehlgeschlagen; kein Modellwechsel. Kein Worker gestartet. ' +
+        'Planabgleich für Revision '+recovery.planRetryRevision+' ausstehend. '+(scheduled?'Automatischer neuer Versuch im selben Auftrag.':'Kein weiterer automatischer Versuch. Bestehende Nachweise erhalten.') : planning ?
+        (recovery.planningRetry!.failure === 'invalid-plan' ? 'Planer lieferte keinen gültigen begrenzten Plan.' : 'Planer technisch fehlgeschlagen; kein Modellwechsel.') +
+        ' Modell: ' + recovery.planningRetry!.model + '. Kein Worker gestartet. ' +
         (scheduled ? 'Automatische Neuplanung im selben Auftrag.' : 'Kein automatischer Versuch mehr geplant; technische Prüfung erforderlich.') : ci ? 'Forgejo CI #'+ci.run+' ('+ci.sha.slice(0,8)+') ausstehend. Ergebnis wird automatisch geprüft.' : scheduled
         ? "Interne Ausführungsunterbrechung; automatischer Wiederanlauf nach Backoff, keine Nutzeraktion erforderlich."
         : this.technicalBlocker(task) ? 'Technische Prüfung erschöpft; Runtime-Operator muss den erhaltenen Bericht prüfen.'
@@ -2747,7 +2762,8 @@ export class ExecutionStore {
     const prior = task.workerRetry?.attempts ?? 0;
     // Cap bounds total worker attempts (initial run + retries): once the next
     // attempt would exceed the budget, hold the task for manual intervention.
-    if (prior + 1 >= this.workerRecoveryLimit()) {
+    const limit = task.plannedRoute && task.planningRetry ? Math.min(3, this.workerRecoveryLimit()) : this.workerRecoveryLimit();
+    if (prior + 1 >= limit) {
       task.status = task.intent ? "blocked" : "paused";
       task.diagnosticCode = "retry-exhausted";
       delete task.workerRetry;
@@ -2759,6 +2775,25 @@ export class ExecutionStore {
     // pauses have a durable wake-up owner. Worker transport retries keep ready.
     task.status = task.diagnosticCode === "runtime-failure" ? (task.intent ? "blocked" : "paused") : "ready";
     return true;
+  }
+  /** An explicit operator continuation after a planner failure has no worker
+   * transcript to reconcile. Never infer permission from a legacy hold alone. */
+  resumePlanning(snapshot: Execution, strategy: RecoveryStrategy, policy?: ExecutionRecoveryPolicy): Promise<void> {
+    const expected = executionRecoveryHash(snapshot);
+    return this.mutate(draft => {
+      const task = this.find(draft, snapshot.id);
+      if (executionRecoveryHash(task) !== expected || !canResumePlanning(task) || !strategy.reconcile ||
+          recoveryBlock(task, strategy, policy) || this.authority(task.dependency?.taskRef, draft) ||
+          (task.dependency?.expiresAt ?? Infinity) <= this.now() || this.technicalBlocker(task))
+        throw Error('Stale or ineligible planning continuation');
+      // Queue only. Parent ownership, current route and every claim fence still apply.
+      task.status = 'ready';
+      delete task.assessmentHold;
+      delete task.diagnosticCode;
+      task.controlRevision = (task.controlRevision ?? 0) + 1;
+      if (!Number.isSafeInteger(task.controlRevision)) throw Error('Execution control revision exhausted');
+      this.event(draft, task, 'status', 'Neuplanung im selben Auftrag angefordert. Kein Worker gestartet.');
+    });
   }
   control(id: string, action: "pause" | "resume" | "cancel", expectedHash?:string): Promise<void> {
     return this.mutate(draft => {

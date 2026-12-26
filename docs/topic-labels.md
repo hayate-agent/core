@@ -14,8 +14,8 @@ hashtag:
 ```
 
 `hashtag.model` is the single metadata model override. When absent, classification
-uses the effective instance Main model (`model`), **not** the current conversation's
-model, reviewer, dispatcher or a role chain. If Main is also unset, the runtime's
+uses the enabled Basic role, then the active conversation Main or instance Main,
+not the reviewer or dispatcher. If Main is also unset, the runtime's
 configured default resolves it. Model references must be full `provider/model`
 identifiers; use the configured runtime catalog rather than inventing a model name.
 An explicit unavailable model produces neutral metadata, not a silent switch to
@@ -46,10 +46,11 @@ umbrella bundles must fit. An oversized bundle is omitted, never inherited unsee
 The in-memory cache holds at most 128 exact bounded-context/model results; plugin
 results and execution authority are not cached.
 
-The default model attempt has a two-second budget with cancellation. Metadata
+The default model attempt has a ten-second budget with cancellation. Metadata
 inference always uses thinking `off`, independent of Main's thinking setting. Failure or an
 invalid response yields `topic-clarification`, so the real user turn can proceed
-without requesting a resend. This neutral label is not a completion/checker bypass.
+without requesting a resend. This sentinel is not a topic candidate, cacheable success or history lookup key.
+It grants no completion/checker bypass.
 The semantic protocol selects an included candidate id and explicitly opts into
 umbrella inheritance; unrelated/interleaved topics stay independent and candidates
 are scoped to the Harness conversation.

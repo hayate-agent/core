@@ -6,7 +6,7 @@ import {
   type Execution,
 } from "./execution.js";
 import { recoveryFingerprint } from "./dispatch-recovery-plugin.js";
-import { preWorkerHold } from './execution.js';
+import { canResumePlanning, preWorkerHold } from './execution.js';
 import { ciWaits } from './ci-wait.js';
 import { holdMessages, rolloutConflict } from "./worker-continuity.js";
 import type { PluginModule, PluginTool } from "./plugins.js";
@@ -82,6 +82,8 @@ export function workSummary(t: Execution) {
       remaining: p.remaining,
     }),
     ...(held && { automaticResume: !!nextAt || !!ci }),
+    ...(t.strategy === 'sequential' && !t.checkpoint && !t.intent && !t.settledEffect && !t.lastWorkerReportAt &&
+      { workerStarted: false, ...(t.planningRetry && { planningRetry: t.planningRetry }) }),
     ...(stalled && {owner:technical?'runtime-operator':'main',operatorInputRequired:false}),
     ...(nextAt && { nextAt }),
     ...(question
@@ -323,7 +325,8 @@ export function workControl(
             ...view,
             next: "Modellbindung geändert. Bestehende Ausführung abgleichen, nicht neu einreichen.",
           });
-        if (
+        if (canResumePlanning(t)) await d.resumePlanning(t);
+        else if (
           t.diagnosticCode === "manual-pause" &&
           !t.intent &&
           t.status === "paused"

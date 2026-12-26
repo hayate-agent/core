@@ -4,7 +4,7 @@ import { constants } from "node:fs";
 import path from "node:path";
 import { randomUUID, createHash } from "node:crypto";
 import { writeFileDurable } from "./durable.js";
-import { validExecutionFollowUp, executionDecisionRevision } from "./execution.js";
+import { canResumePlanning, executionRecoveryHash, validExecutionFollowUp, executionDecisionRevision } from "./execution.js";
 import { hasRetirableAssessment } from "./dispatcher-sequential.js";
 import type { Dispatcher } from "./dispatcher.js";
 import type { PluginModule } from "./plugins.js";
@@ -137,9 +137,15 @@ export async function executionControlRequest(dispatcher: Dispatcher | undefined
   if (!task) throw Error("Execution not in exact parent scope");
   if (frame.op === "status" && Object.keys(frame).length === 3) return {
     id: task.id, parent: task.parent, status: task.status, revision: executionDecisionRevision(task.decisions), diagnostic: task.diagnosticCode,
+    ...(canResumePlanning(task) && { planningFingerprint: executionRecoveryHash(task), planner: task.planningRetry?.model }),
     checkpointHash: task.checkpoint ? createHash("sha256").update(task.checkpoint).digest("hex") : undefined,
     expiresAt: task.dependency?.expiresAt, parentStopped: !!task.parentStopped, ownershipHold: !!task.ownershipHold,
   };
+  if (frame.op === 'resume-planning' && Object.keys(frame).length === 4 && canResumePlanning(task) &&
+      frame.planningFingerprint === executionRecoveryHash(task)) {
+    await dispatcher.resumePlanning(task);
+    return { id: task.id, planningRequested: true };
+  }
   if(frame.op==='inspect-review-route' && Object.keys(frame).length===3)return dispatcher.migrateReview(task);
   if(frame.op==='migrate-review-route' && Object.keys(frame).length===5 && typeof frame.fingerprint==='string' && /^[a-f0-9]{64}$/.test(frame.fingerprint) && typeof frame.requestId==='string' && /^[a-zA-Z0-9_.:-]{1,160}$/.test(frame.requestId))
     return dispatcher.migrateReview(task,{fingerprint:frame.fingerprint,requestId:frame.requestId});
