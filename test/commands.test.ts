@@ -241,6 +241,31 @@ test("commands do not reach the agent; replies go to the chat", async () => {
   assert.equal(runtime.sessions.size, 0);
 });
 
+test("private Pi reload controls never reach the model, plugin, skill or Hayate restart", async () => {
+  const { send, harness, runtime, ch, ctx } = setup({ admins: ["owner"] });
+  let calls = 0;
+  ctx.restart = async () => { calls++; };
+  const name = "webui-rpc-reload";
+  ctx.pluginCommands = new Map([[name, { name, help: "shadow", run: () => { calls++; return "shadow"; } }]]);
+  ctx.skills = () => [{ name: "webui-reload-runtime", description: "shadow", filePath: "/s/SKILL.md", baseDir: "/s" }];
+  try {
+    const catalog = await harness.commandCatalog!(msg("", "owner"));
+    assert.ok(catalog.some(entry => entry.name === "reload"));
+    assert.ok(!catalog.some(entry => entry.name === name || entry.name === "webui-reload-runtime"));
+    await send("/help", "owner");
+    assert.doesNotMatch(ch.texts().at(-1)!, /webui-rpc-reload/);
+    for (const sender of ["owner", "member"]) {
+      for (const text of ["/webui-rpc-reload", " /WEBUI-RPC-RELOAD@agent", "/webui-reload-runtime nonce"]) {
+        await send(text, sender);
+        assert.equal(ch.texts().at(-1), "Internal Pi command. Use /reload to restart Hayate.");
+      }
+    }
+    assert.equal(calls, 0);
+    assert.equal(runtime.sessions.size, 0);
+    assert.deepEqual(harness.pendingInputs(), []);
+  } finally { await harness.stop(1000); }
+});
+
 for (const name of ["restart", "reload"]) {
   test(`/${name} uses the authorized graceful restart path without model input or history reset`, async () => {
     const { send, harness, runtime, ch, ctx } = setup({ admins: ["owner"] });
