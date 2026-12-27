@@ -1,5 +1,5 @@
 {
-  "contentDigest": "a582fdb25931699e13630c34c0169d3f0f68fd6cfc507793f60c962500e81b8f",
+  "contentDigest": "74aa9a236054ee6a093d7a964d8190d9804d5fe364af9d6002845e2cd9b7d829",
   "files": [
     {
       "mode": "100644",
@@ -819,7 +819,7 @@
     {
       "mode": "100644",
       "path": "src/commands.ts",
-      "sha256": "c83b49d4fd13c9b0173fb0a87015e80ddb9da8508a6885a8957aea1bba226448"
+      "sha256": "365251d32e520a6bfa1a129bdbd0597fee94364126ac30d6e8f221be6a85e9c1"
     },
     {
       "mode": "100644",
@@ -1219,22 +1219,22 @@
     {
       "mode": "100644",
       "path": "src/locales/de.json",
-      "sha256": "bb039420cf7956fdd474d09fe52f1207846a597b92097bd489d4eecd2bfa67d2"
+      "sha256": "f563e95571df3e31f5c905a412407bbfe5433a653daa8406895acb1dceae3c2e"
     },
     {
       "mode": "100644",
       "path": "src/locales/en.json",
-      "sha256": "f80ff0eb6f054ecc2ff37dc088efbff6acf751d852747cc4e30d7715124dbc8a"
+      "sha256": "053bb6e697dd3dcd7a1e56d120f67108735e4441a2ed973a1c1be9f45c4be133"
     },
     {
       "mode": "100644",
       "path": "src/locales/es.json",
-      "sha256": "a5f47b8a29be0eba0617ae1948fac88a0c65f33137ad50bc9294323d6afc1c70"
+      "sha256": "b97212f8a98f7b813ce56327c8415ca6b3adae944e642adcb93b6b31b8a2088d"
     },
     {
       "mode": "100644",
       "path": "src/locales/ru.json",
-      "sha256": "3206ab3b29b1bfc2bb35890fe5692ae2fab5de2926124d5e7445229d8929acc5"
+      "sha256": "efc2516187c674f9c46446f522d832d33b66fdb03e310f27934c1ea3f84baa85"
     },
     {
       "mode": "100644",
@@ -2309,7 +2309,7 @@
     {
       "mode": "100644",
       "path": "test/commands.test.ts",
-      "sha256": "c33a9b00df2a13696095c38369cc4aec67a6fb3b6d2be348928976becaec1e15"
+      "sha256": "1c8fff63ba00ea53b1b1018691bf83584555fe4ae7475a9cbbd856b336a9c7cd"
     },
     {
       "mode": "100644",
@@ -6035,5 +6035,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "bbb5cca38ae25c018d80e9fd689e8b464fa2a85e",
   "schema": 1,
-  "sourceSHA": "0775a42e64cd13f5d572eec15dc67a0bb0860455"
+  "sourceSHA": "6e651e4666a772f33f9a9145a38d7b64d056d4dc"
 }

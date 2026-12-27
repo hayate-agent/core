@@ -982,7 +982,7 @@ export const COMMANDS: Command[] = [
     run: async (_args, _input, ctx) => {
       const commands = [
         ...COMMANDS.map((c) => ({ ...c, origin: "Hayate Agent" })),
-        ...[...(ctx.pluginCommands?.values() ?? [])].map((c) => ({ ...c, aliases: undefined, origin: "Plugin" })),
+        ...[...(ctx.pluginCommands?.values() ?? [])].filter(c => !piReloadHelpers.has(c.name)).map((c) => ({ ...c, aliases: undefined, origin: "Plugin" })),
       ].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
       const group = (admin: boolean) => commands.filter((c) => Boolean(c.admin) === admin)
         .map((c) => `/${c.name}${c.aliases?.length ? ` (${c.aliases.map((a) => `/${a}`).join(" ")})` : ""}${c.admin ? " [admin]" : ""} [${c.origin}]: ${c.name === "language" && c.origin === "Hayate Agent" ? message(resolveLanguage(ctx.language?.get(), { kind: "system" }), "language.listing") : c.help}`).join("\n");
@@ -1027,6 +1027,9 @@ export function parseCommand(text: string): { name: string; args: string } | und
   return m ? { name: m[1].toLowerCase(), args: m[2] ?? "" } : undefined;
 }
 
+// Private Pi transport controls are neither model input nor authority to restart Hayate.
+const piReloadHelpers = new Set(["webui-rpc-reload", "webui-reload-runtime"]);
+
 function registeredCommand(ctx: CommandContext, name: string) {
   const builtin = BY_NAME.get(name);
   return builtin ? { builtin, plugin: undefined } : { builtin: undefined, plugin: ctx.pluginCommands?.get(name) };
@@ -1040,6 +1043,7 @@ export function installCommands(ctx: CommandContext): void {
     const admin = isAdmin(ctx, input);
     const entries: Awaited<ReturnType<NonNullable<typeof ctx.harness.commandCatalog>>> = [];
     for (const name of names) {
+      if (piReloadHelpers.has(name)) continue;
       const { builtin, plugin } = registeredCommand(ctx, name);
       const command = builtin ?? plugin;
       if (command && (!command.admin || admin) && parseCommand(`/${name}`)?.name === name) {
@@ -1048,7 +1052,7 @@ export function installCommands(ctx: CommandContext): void {
     }
     await ctx.reloadSkills();
     for (const skill of ctx.skills()) {
-      if (names.has(skill.name) || parseCommand(`/${skill.name}`)?.name !== skill.name) continue;
+      if (piReloadHelpers.has(skill.name) || names.has(skill.name) || parseCommand(`/${skill.name}`)?.name !== skill.name) continue;
       names.add(skill.name);
       entries.push({ name: skill.name, description: skill.description, kind: "skill" });
     }
@@ -1074,6 +1078,10 @@ export function installCommands(ctx: CommandContext): void {
     }
     const parsed = parseCommand(input.text);
     if (!parsed) return false;
+    if (piReloadHelpers.has(parsed.name)) {
+      reply(ctx, input, message(resolveLanguage(ctx.language?.get(), { kind: "system" }), "command.piReloadHelper"));
+      return true;
+    }
     const { builtin: cmd, plugin } = registeredCommand(ctx, parsed.name);
     const reportProgress = commandReporter(cmd?.name ?? plugin?.name ?? parsed.name, event => {
       if (input.replyTo && input.source === "channel")
