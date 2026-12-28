@@ -321,6 +321,8 @@ export class CoordinationGuard {
     const action = request?.action;
     if (tool === 'plugin_work' && input.source==='channel' && input.operatorSurface && !input.literal && !input.hostEvent && !input.continuationDepth && !input.waitCheck && !input.waitRecheck) return;
     if (tool === 'plugin_dispatch' && action === 'status') return;
+    // Decisions status enforces parent session ownership and rejects workers in the tool itself.
+    if (tool === 'plugin_dispatch_decisions' && action === 'status') return;
     // The archive reader independently enforces exact parent/worker binding.
     if ((tool === 'plugin_dispatch_plan_history' || tool === 'plugin_dispatch_recovery' && action === 'evidence') &&
         typeof request?.id === 'string' && request.id &&
