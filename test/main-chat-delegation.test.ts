@@ -47,6 +47,43 @@ test('a cross-turn duplicate without work cannot feed a resubmission loop',async
  assert.equal(turns,1);assert.equal(f.store.list(key).length,1);assert.equal(f.executed.length,0);
  assert.equal(f.store.list(key)[0]!.diagnosticCode,'manual-pause');
 });
+// Reproduces an assignment stuck on a CI prerequisite: Main recorded steering, but its own
+// back-to-back continuations kept taking the worker over and the steering never arrived.
+for(const proposal of ['waiting','blocked'] as const) test('steering of a waiting worker reaches it although the validator keeps continuing Main; proposal='+proposal,async t=>{
+ let turns=0,child='';const key=msg('').sessionKey,original='Fix the sidebar and roll it out';
+ const f=await fixture(t,async(_,k)=>{
+  if(++turns===1)await f.d.decide(k,child,'check-ci','CI #1406 can be checked now');
+  f.h.planContinuation(k,proposal==='waiting'?{state:'waiting',next:'Check delivery',wait:{reason:'CI',retryAfterMs:240000,deadline:Date.now()+3600000}}:{state:'blocked',next:'Worker holds the check'});
+  return 'Steering recorded.';
+ },async()=>turns<6?{state:'continue',next:'Compare CI and delivery'}:{state:'blocked'},true);
+ (f.d as any).strategy.decisionBoundary=()=>true;(f.d as any).strategy.reconcile=true;
+ const taskId='turn:'+'a'.repeat(64),ref=await f.store.enrollTask(key,taskId,original,'first','operator',1,true);
+ const owner=await f.store.submit(key,'first',original,'sequential',1,{taskId,taskRef:ref,original,depth:0});child=owner.id;
+ const claim=await f.store.claim(child);await f.store.intent(child,claim.token!,'step:0','unsafe');
+ await f.store.settleIntent(child,claim.token!,'step:0','CI #1406 running',JSON.stringify({outcomes:[],assessment:{index:0,reply:'CI #1406 running'}}));
+ await f.store.fail(child,claim.token!,'assessment-waiting',{strategy:{version:1,replaySafe:false},assessmentHold:{step:0,state:'waiting',cause:'prerequisite'}});
+ f.h.restoreSessions([{key,tasks:[{id:taskId,taskRef:ref,original,state:'active',depth:0,recoveryEnrollment:'current',turnCarrier:true,next:'Reconcile',
+  recoveryAdmission:{id:'task:'+taskId+':1',depth:1,next:'Reconcile',original}}],replyTo:{channel:'mem',target:'room1'}} as any]);
+ await f.h.start();f.h.releaseRestored();await f.h.tick();await f.h.drained();
+ assert.equal(turns,1,'Main yields to the queued steering instead of taking the worker over again');
+ assert.equal(f.store.list(key)[0]!.status,'ready');
+ await f.d.kick();await f.d.waitForExecution(child);
+ assert.deepEqual(f.executed,[original]);
+});
+for(const monitored of [true,false]) test('a CI wait observed by the dispatcher does not start parallel Main turns; monitored='+monitored,async t=>{
+ let turns=0,checks=0;const key=msg('').sessionKey,original='Fix the sidebar and roll it out';
+ const f=await fixture(t,()=>{turns++;return 'Checked.';},async()=>++checks<3?{state:'continue',next:'Compare CI and delivery'}:{state:'blocked'},true);
+ const taskId='turn:'+'a'.repeat(64),ref=await f.store.enrollTask(key,taskId,original,'first','operator',1,true);
+ const owner=await f.store.submit(key,'first',original,'sequential',1,{taskId,taskRef:ref,original,depth:0});
+ const claim=await f.store.claim(owner.id);await f.store.intent(owner.id,claim.token!,'step:0','unsafe');
+ await f.store.settleIntent(owner.id,claim.token!,'step:0','CI #1406 running',JSON.stringify({outcomes:[],assessment:{index:0,reply:'CI #1406 running'}}));
+ await f.store.fail(owner.id,claim.token!,'assessment-waiting',{strategy:{version:1,replaySafe:false},assessmentHold:{step:0,state:'waiting',cause:'prerequisite'}});
+ (f.h as any).opts.ciMonitored=(e:any)=>monitored&&e.id===owner.id;
+ f.h.restoreSessions([{key,tasks:[{id:taskId,taskRef:ref,original,state:'waiting',depth:0,recoveryEnrollment:'current',turnCarrier:true}],replyTo:{channel:'mem',target:'room1'}} as any]);
+ await f.h.start();f.h.releaseRestored();for(let i=0;i<4;i++){await f.h.tick();await f.h.drained();}
+ if(monitored){assert.equal(turns,0);assert.equal(checks,0);}else assert.ok(turns>0,'without a monitor Main keeps supervising');
+ assert.equal(f.store.list(key)[0]!.status,'paused');
+});
 test("Main delegates larger work from a plain chat turn to a Dispatcher worker", async t => {
   let receipt: any; let instructions = "";
   const f = await fixture(t, async (_text, key) => {

@@ -874,6 +874,7 @@ async function main(argv: string[]): Promise<void> {
     reportContext: async input => [await plugins.reportProcessing.context(input),
       config.taskLifecycle?.explicitChatJobs && config.tools?.length !== 0 ? backgroundJobGuidance(input) : ""].filter(Boolean).join("\n"),
     turnCommitted: async (input) => { await improvement?.committed(input); },
+    ciMonitored: execution => !!settings.effective().mcp?.enabled && !!dispatcher?.monitorsCi(execution),
     continuationDeadline: input => config.completionCheck?.authorizations?.[input.sessionKey]?.expiresAt,
     topicLabeler: hashtag.topicLabeler,
     assessmentPolicy: () => assessmentPolicyStamp(plugins.validators, validatorSettings(), completionTimeout(config.completionCheck?.timeoutMs)),

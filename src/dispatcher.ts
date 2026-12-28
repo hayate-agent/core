@@ -9,7 +9,7 @@ import { internalVerification, canReassessStall,pendingReviewStep,settledReviewS
 import { recoveryBlock, type ExecutionRecoveryPolicy } from "./execution-recovery.js";
 import { validateWorkerPin } from "./model-roles.js";
 import { ciKey, ciWaits, ciResult, ciPage } from './ci-wait.js';
-import { ExistingAssignmentError, PlanRevisionFailure, PlanningFailure, executionRecoveryHash, executionDecisionRevision, ExecutionClaimConflict, ExecutionDecisionConflict, ExecutionDeadlineExpired, ExecutionWorkerFailure, ExecutionAssessmentHold, ExecutionAssessmentStalled, type Execution, type ExecutionEvent, type ExecutionStore } from "./execution.js";
+import { settledAssessmentHold, ExistingAssignmentError, PlanRevisionFailure, PlanningFailure, executionRecoveryHash, executionDecisionRevision, ExecutionClaimConflict, ExecutionDecisionConflict, ExecutionDeadlineExpired, ExecutionWorkerFailure, ExecutionAssessmentHold, ExecutionAssessmentStalled, type Execution, type ExecutionEvent, type ExecutionStore } from "./execution.js";
 import { toolGuardDenialReason } from "./tool-guard-error.js";
 import { PriorityScheduler, type TaskPriority } from "./task-priority.js";
 
@@ -129,6 +129,14 @@ export class Dispatcher {
   }
   private checkingCi = false;
   private nextCiCheck = 0;
+  private readonly ciUnavailable = new Map<string, number>();
+  /** False once the provider has been unreadable for ten minutes: supervision must
+   * not stay silent behind a monitor that cannot observe anything. */
+  monitorsCi(task: Readonly<Execution>): boolean {
+    if (!this.ready || !ciWaits(task)) return false;
+    const since = this.ciUnavailable.get(task.id);
+    return since === undefined || Date.now() - since < 600000;
+  }
   /** The retained report is the durable subscription. Read-only until an
    * exact run terminates; a compare-and-swap prevents racing manual control. */
   async checkCi(read: (server:string,repo:string,signal:AbortSignal,page:number)=>Promise<unknown>, enabled:()=>boolean) {
@@ -173,13 +181,18 @@ export class Dispatcher {
           if(text)reports.push(text);
           if(text && /: (failure|error|cancelled|canceled)\./.test(text))break;
           }
+          this.ciUnavailable.delete(task.id);
           if(!reports.length || !allowed() || !ciWaits(task) || reports.length<waits.length && !reports.some(r=>/: (failure|error|cancelled|canceled)\./.test(r)))continue;
           const key=ciKey(waits);
           await this.store.recordDecision(task.parent,task.id,key,reports.join('\n'),row=>strategy!.decisionBoundary!(row),
             executionDecisionRevision(task.decisions),executionRecoveryHash(task));
           await this.kick();
-        } catch { this.report(Error('CI check unavailable or execution changed: '+task.id)); }
+        } catch {
+          if (!this.ciUnavailable.has(task.id)) this.ciUnavailable.set(task.id, Date.now());
+          this.report(Error('CI check unavailable or execution changed: '+task.id));
+        }
       }
+      for (const id of this.ciUnavailable.keys()) if (!visited.has(id)) this.ciUnavailable.delete(id);
     } finally { this.checkingCi=false; }
   }
   get ready(): boolean { return this.recovered && !this.stopped; }
@@ -233,8 +246,8 @@ export class Dispatcher {
     for (const task of this.store.list()) {
       if(!task.decisions?.some(d=>d.state==='pending') || !this.parentEnabled(task.parent))continue;
       const eligible=(row:Readonly<Execution>)=>canReassessStall(row) ||
-        !!row.graph && row.graph.group!==row.id && row.status==='paused' && row.diagnosticCode==='assessment-blocked' &&
-        !row.intent && !row.question && !!row.settledEffect && row.recoveryEnrollment==='current';
+        settledAssessmentHold(row) && !row.question && row.recoveryEnrollment==='current' &&
+        (row.diagnosticCode==='assessment-waiting' || !!row.graph && row.graph.group!==row.id);
       if(!eligible(task))continue;
       const strategy=this.strategyFor(task);
       if(strategy?.reconcile && strategy.decisionBoundary && !recoveryBlock(task,strategy,this.recoveryPolicy))

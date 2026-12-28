@@ -831,3 +831,16 @@ turn id, never from worker text, and grant nothing. Work views show a dispatch a
 one checklist: what each sub-task does, which role and model it uses, and which
 steps are still pending. A chat turn's durable carrier (`turn:<sha256>`) is the
 chat turn itself and never appears as a job or order.
+
+## Steering a worker that waits for an external prerequisite
+
+A settled report held as `assessment-waiting` (for example an unfinished CI run)
+accepts parent steering exactly like an `assessment-blocked` one. Steering recorded
+during the parent's own turn is queued and consumed after that turn. The parent does
+not start another continuation while the scheduler holds this steering or while the
+dispatcher observes the exact CI run; otherwise back-to-back parent turns would take
+the worker over again and the steering would never arrive. Both waits are bounded to
+ten minutes without an admission or without a readable CI provider, after which
+ordinary parent supervision applies. Operator messages are never delayed. Steering
+stranded by an older version is reconciled once at startup. None of this lifts a
+manual pause, answers a question, or permits replaying an effect.

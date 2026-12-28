@@ -165,3 +165,18 @@ test('same dispatcher checks once and only forwards exact terminal evidence to i
   await Promise.all([dispatcher.checkCi(read,()=>true),dispatcher.checkCi(read,()=>true)]);
   assert.deepEqual(pages,[1,18]);assert.equal(writes,1);
 });
+test('an observable CI wait belongs to the dispatcher; a persistently unreadable provider returns it to supervision',async t=>{
+  let now=Date.now();t.mock.method(Date,'now',()=>now);
+  const task=fixture();
+  const d=new Dispatcher({findExecution:(predicate:Function)=>predicate(task)?task:undefined,executionTaskAllowed:()=>true} as any,
+    {name:'sequential',version:1,decisionBoundary:()=>true} as any,1,async()=>{},()=>{});
+  assert.equal(d.monitorsCi(task),false,'not before startup recovery');
+  Object.assign(d,{recovered:true,kick:async()=>{}});
+  assert.equal(d.monitorsCi(task),true);
+  assert.equal(d.monitorsCi({...task,decisions:[{requestId:'x',text:'x',recordedAt:now,state:'pending',revision:1}]}),false);
+  assert.equal(d.monitorsCi({...task,diagnosticCode:'manual-pause'}),false);
+  const down=async()=>{throw Error('offline')};
+  await d.checkCi(down,()=>true);assert.equal(d.monitorsCi(task),true,'one failed poll is not an outage');
+  now+=600000;await d.checkCi(down,()=>true);assert.equal(d.monitorsCi(task),false);
+  now+=60000;await d.checkCi(async()=>({items:[item]}),()=>true);assert.equal(d.monitorsCi(task),true,'recovered');
+});

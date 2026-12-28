@@ -20,6 +20,39 @@ test('a decision recorded by Main is claimable only after its own takeover settl
  await store.settleTurn('turn','room',{outbox:[],consumed:[]});
  const next=await store.claim(child.id,strategy);assert.equal((await store.applyDecisions(child.id,next.token!))[0]!.state,'applied');
 });
+// A worker waiting on an external prerequisite (e.g. a CI run) used to keep the
+// recorded steering pending forever: not queued at the takeover, never revisited.
+async function waitingChild(t: import("node:test").TestContext, cause: 'prerequisite'|'ownership' = 'prerequisite') {
+ const dir=await mkdtemp(path.join(os.tmpdir(),'waiting-takeover-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const store=new ExecutionStore(path.join(dir,'ledger'));await store.load();
+ const child=await store.submit('room','job','inspect','sequential',1,{taskId:'task',original:'inspect',depth:0});
+ const claim=await store.claim(child.id);await store.intent(child.id,claim.token!,'step:0','unsafe');
+ await store.settleIntent(child.id,claim.token!,'step:0','CI #1406 running',JSON.stringify({outcomes:[],assessment:{index:0,reply:'CI #1406 running'}}));
+ await store.fail(child.id,claim.token!,'assessment-waiting',{strategy:{version:1,replaySafe:false},assessmentHold:{step:0,state:'waiting',cause}});
+ assert.equal(store.list()[0]!.diagnosticCode,'assessment-waiting');assert.equal(store.list()[0]!.status,'paused');
+ return {store,child};
+}
+for(const cause of ['prerequisite','ownership'] as const) test('steering of a waiting worker during the parent turn is queued and consumed after it; cause='+cause,async t=>{
+ const {store,child}=await waitingChild(t,cause);
+ await store.beginTurn('turn','room',undefined,'task');
+ await store.recordDecision('room',child.id,'check-ci','check the run now',()=>true);
+ assert.equal(store.list()[0]!.status,'ready');
+ await assert.rejects(store.claim(child.id),/Parent is executing/);
+ await store.settleTurn('turn','room',{outbox:[],consumed:[]});
+ const next=await store.claim(child.id);
+ assert.equal((await store.applyDecisions(child.id,next.token!))[0]!.state,'applied');
+ assert.equal(next.settledEffect?.result,'CI #1406 running','the settled report is retained, not replayed');
+});
+test('stranded steering of a waiting worker is reconciled, but never past a manual pause or an untrusted boundary',async t=>{
+ const {store,child}=await waitingChild(t);
+ await store.recordDecision('room',child.id,'check-ci','check the run now'); // legacy strand: recorded without a wake
+ const held=store.list()[0]!;assert.equal(held.status,'paused');
+ await store.reconcilePendingDecision(held,()=>false);assert.equal(store.list()[0]!.status,'paused');
+ await store.reconcilePendingDecision(held,()=>true);assert.equal(store.list()[0]!.status,'ready');
+ await store.control(child.id,'pause');
+ await store.reconcilePendingDecision(store.list()[0]!,()=>true);
+ assert.equal(store.list()[0]!.status,'paused');assert.equal(store.list()[0]!.diagnosticCode,'manual-pause');
+});
 test("parent takeover and worker claims are serialized and release on turn settlement", async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "takeover-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
