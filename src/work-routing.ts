@@ -321,6 +321,8 @@ export class CoordinationGuard {
     const action = request?.action;
     if (tool === 'plugin_work' && input.source==='channel' && input.operatorSurface && !input.literal && !input.hostEvent && !input.continuationDepth && !input.waitCheck && !input.waitRecheck) return;
     if (tool === 'plugin_dispatch' && action === 'status') return;
+    // Read-only and bound to the current chat by the tool itself. Refusing it only taught Main to poll by other means.
+    if (tool === 'plugin_work' && (action === 'status' || action === 'result')) return;
     // Decisions status enforces parent session ownership and rejects workers in the tool itself.
     if (tool === 'plugin_dispatch_decisions' && action === 'status') return;
     // The archive reader independently enforces exact parent/worker binding.
@@ -344,6 +346,11 @@ export class CoordinationGuard {
       if (tool === 'plugin_dispatch' && ['decide', 'answer', 'pause', 'resume', 'cancel'].includes(action)) return;
       if (tool === 'plugin_dispatch_recovery' && ['evidence', 'continue', 'resume-paused'].includes(action)) return;
     }
+    // An automatic continuation carries the operator's follow-up order, often about a worker that belongs to an
+    // earlier message of the same chat. It may correct that worker: the tool checks the chat's ownership itself and
+    // a decision grants no authority. Answering an operator question and stopping work need the operator's own message.
+    if (tool === 'plugin_dispatch' && action === 'decide' && !input.hostEvent && input.source === 'cron' &&
+        input.taskId?.startsWith('turn:') && typeof request?.id === 'string' && request.id) return;
     if (owner && request?.id === owner.id) {
       if (tool === 'plugin_dispatch_recovery' && action === 'evidence') return;
       // Let the recovery plugin validate the complete transcript, fingerprint,

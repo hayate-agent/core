@@ -248,15 +248,16 @@ export function workControl(
         cancel: /^(?:bitte )?(?:abbrechen|brich ab|cancel|cancel it)[.! ]*$/i,
       };
       const text = operator.text.trim();
-      const needsTarget = open.length !== 1 || !!term || !!focus;
+      // A single open assignment permits a generic reference, not a conflicting name.
+      const needsName = open.length !== 1;
       const verbatim = action === "steer" && text === "Steer: " + input.message;
-      if (needsTarget || !(verbatim || simple[action]?.test(text))) {
+      if (needsName || !(verbatim || simple[action]?.test(text))) {
         const fields: Record<string, string> = {
           verb: "Exact directive verb for this action",
+          target: needsName
+            ? "Distinctive assignment name from the operator, not a pronoun"
+            : "Exact assignment name or ID if given; only if unnamed, the generic assignment phrase or pronoun. Never drop a name or qualifier.",
         };
-        if (needsTarget)
-          fields.target =
-            "Distinctive assignment name from the operator, not a pronoun";
         if (action === "steer") fields.message = "Exact steering instruction";
         const intent = await operator.readIntent(
           { action: action + " existing work in current chat", fields },
@@ -264,10 +265,13 @@ export function workControl(
         );
         check();
         const target = intent?.target?.toLowerCase();
+        // Articles, state words and swearing name nothing; any other word may be the name of a different assignment.
+        const generic = !needsName && !!target && /^(?:it|es|das|this|that|run|task|assignment|lauf|auftrag)$/.test(target.split(/\s+/).filter((word, i, all) => all.length === 1 ||
+          !/^(?:the|this|that|den|der|diesen|dieser|planned|current|running|old|geplanten?|laufenden?|aktuellen?|alten?|fucking|damn|verdammten?|blöden?)$/.test(word)).join(" "));
         if (
           !intent?.verb ||
           (action === "steer" && intent.message !== input.message) ||
-          (needsTarget &&
+          (!generic &&
             (!target ||
               !(
                 (focus === t &&

@@ -1470,6 +1470,14 @@ test("a reporting preference does not instruct planner, worker or validator to p
   }
 });
 
+test("the planner gets the resolved assignment, not Main's own run management, as the deliverable", async () => {
+  const original = "Cancel that planned run and plan it again!", assignment = "Deliver the tested send fix. Old run already cancelled.";
+  const prompt = planPrompt(assignment, "", 0, "dispatcher");
+  assert.match(prompt, /never emit a step whose result is only another plan/);
+  let asked = "";
+  await internalVerification("Which run shall I cancel?", { input: assignment, dependency: { original } } as any, async text => { asked = text; return '{"decision":"yes"}'; });
+  assert.match(asked, /Old run already cancelled/); assert.match(asked, /Cancel that planned run/);
+});
 test("planner-derived invariants are corrected in the same worker without repeating publication", async t => {
   let effects = 0;
   const env = await setup(t, {

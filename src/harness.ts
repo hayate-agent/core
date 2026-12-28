@@ -1,3 +1,4 @@
+import { withMatrixOrigin } from './model-matrix.js';
 import { trace as routeTrace } from './benchmark/route-trace.js';
 import { PARKED_JOB_MS, renderTask, isChatOrder, mergePlanUpdate, mergeChatPlan, commitTaskOutcome, type TaskRef, type TaskTodo, type TaskOutcome } from "./task-lifecycle.js";
 import { completionFailureDetail } from "./validator.js";
@@ -739,7 +740,10 @@ export class Harness {
   /** Apply already-admitted maintenance without creating a working/model turn.
    * Busy/paused owners leave durable intent pending for a later boundary.
    */
-  async maintainIdle(key: string): Promise<"deferred" | "processed"> {
+  maintainIdle(key: string): Promise<"deferred" | "processed"> {
+    return withMatrixOrigin(key, () => this.maintainIdleScoped(key));
+  }
+  private async maintainIdleScoped(key: string): Promise<"deferred" | "processed"> {
     const s = this.sessions.get(key), maintenance = this.opts.contextMaintenance;
     const releasing = this.releasing.get(key); if (releasing) await releasing;
     if (s && !s.session && !s.opening && maintenance && !s.running && !s.current && !s.queue.length) await this.sessionFor(key);
@@ -788,7 +792,10 @@ export class Harness {
   }
 
   /** Operator-only idle boundary, reserved synchronously against queued pumps. */
-  async handover(key: string, resume: string): Promise<string> {
+  handover(key: string, resume: string): Promise<string> {
+    return withMatrixOrigin(key, () => this.handoverScoped(key,resume));
+  }
+  private async handoverScoped(key: string, resume: string): Promise<string> {
     const s = this.state(key);
     const maintenance = this.opts.contextMaintenance;
     if (!maintenance?.request || !maintenance.beforeTurn) throw Error("Handover maintenance unavailable");
@@ -1654,9 +1661,23 @@ export class Harness {
    * bounded, after which ordinary parent supervision applies. Operator input is separate. */
   private dispatcherOwnsNext(key: string, taskId?: string): boolean {
     const store = this.opts.executionStore;
-    return !!taskId && !!store && (store.decisionQueued?.(key, taskId, this.now() - 600000) ||
+    return !!taskId && !!store && (this.followsOpenWorker(key, taskId) || store.decisionQueued?.(key, taskId, this.now() - 600000) ||
       store.assessmentDeferred?.(key, taskId, this.now() - 600000) ||
       !!this.opts.ciMonitored && store.list(key, { taskId }).some(e => e.dependency?.taskId === taskId && this.opts.ciMonitored!(e)));
+  }
+
+  /** A follow-up such as "status?" or "faster!" has no worker of its own; the work it is about belongs to an earlier
+   * message. Once a continuation of it did nothing but look, the next useful event is that worker's report or answer,
+   * not another look. The first continuation still runs, so a follow-up that needs its own work can start it. */
+  private followsOpenWorker(key: string, taskId: string): boolean {
+    const store = this.opts.executionStore, s = this.sessions.get(key);
+    const task = s && taskId.startsWith("turn:") ? this.tasks(s).find(t => t.id === taskId) : undefined;
+    if (!store || !task?.idleTurns) return false;
+    const rows = store.list(key).filter(e => !e.parentStopped && !e.ownershipHold && !!e.dependency?.taskId &&
+      (e.dependency.expiresAt === undefined || e.dependency.expiresAt > this.now()));
+    if (rows.some(e => e.dependency!.taskId === taskId && !["completed", "cancelled"].includes(e.status))) return false;
+    return rows.some(e => e.status === "running" || e.status === "ready" && e.diagnosticCode !== "assessment-stalled" ||
+      e.status === "paused" && !!e.question && e.question.answer === undefined);
   }
 
   private independentSnapshotMatches(key: string, task: DurableTask, pending = this.opts.executionStore?.list(key).filter(e =>
@@ -4356,7 +4377,11 @@ export class Harness {
    * exact child snapshot. This does not grant worker replay permission. Persist
    * the one-shot claim before inference, then admission before queue release.
    */
-  private async reconcileBlockedDependency(s: SessionState, task: DurableTask, betweenTurns = false): Promise<void> {
+  private reconcileBlockedDependency(s: SessionState, task: DurableTask, betweenTurns = false): Promise<void> {
+    // Also reached from startup recovery and ticks, outside the pump's scope.
+    return withMatrixOrigin(s.key, () => this.reconcileBlockedDependencyScoped(s, task, betweenTurns));
+  }
+  private async reconcileBlockedDependencyScoped(s: SessionState, task: DurableTask, betweenTurns: boolean): Promise<void> {
     const children = () => this.opts.executionStore?.list(s.key, { taskId: task.id, preexistingUnscoped: task.preexistingUnscoped }).filter(e =>
       !["completed", "cancelled"].includes(e.status) && this.mayDependOn(e, task.id, task)) ?? [];
     const snapshot = () => JSON.stringify(children());
@@ -4567,7 +4592,7 @@ export class Harness {
   private async assessStartupTask(s: SessionState, task: DurableTask, betweenTurns = false, startup = false): Promise<void> {
     if (this.recoveringTasks.has(task)) return;
     this.recoveringTasks.add(task);
-    try { await this.assessRetainedTask(s, task, betweenTurns, startup); }
+    try { await withMatrixOrigin(s.key, () => this.assessRetainedTask(s, task, betweenTurns, startup)); }
     finally { this.recoveringTasks.delete(task); }
   }
 
@@ -5073,7 +5098,11 @@ export class Harness {
     });
   }
 
-  private async pump(s: SessionState): Promise<void> {
+  /** Everything a conversation's pump starts (topic labels, assessments, turns) obeys that chat's mode. */
+  private pump(s: SessionState): Promise<void> {
+    return withMatrixOrigin(s.key, () => this.pumpScoped(s));
+  }
+  private async pumpScoped(s: SessionState): Promise<void> {
     // An already-accepted dispatcher worker is part of its current durable step.
     // Let it produce its receipt; never start ordinary queued continuations.
     const heldForUpdate = () => this.updateFenced && !(this.maintenancePreparing && this.opts.externallyRecoveredSession?.(s.key));
@@ -5777,6 +5806,7 @@ export class Harness {
           // Count consecutive silent no-work turns durably: a reassessment between them (which keeps no per-turn
           // recheck state) must not reopen an endless sequence of identical empty turns.
           task.silentTurns = this.silentNoWork.get(input) ? (task.silentTurns ?? 0) + 1 : undefined;
+          task.idleTurns = this.idleLook.get(input) ? 1 : undefined;
           const silentExhausted = this.supervisorDecisions.get(input)?.silentCompletionRecheck === "exhausted" || (task.silentTurns ?? 0) >= 2;
           // The stall replaces this turn's continue proposal: no further turn is queued for it below.
           if (silentExhausted && plan?.state === "continue") input.continuation = { ...plan, state: "blocked" };
@@ -5967,6 +5997,8 @@ export class Harness {
   private readonly supervisorDecisions = new WeakMap<Inbound, NonNullable<DurableTask["supervisorDecision"]>>();
   /** This settled host-continued turn ended silently without any (new) work. */
   private readonly silentNoWork = new WeakMap<Inbound, boolean>();
+  /** Automatic continuations that only looked at existing work, whatever they said about it. */
+  private readonly idleLook = new WeakMap<Inbound, boolean>();
   /** Process-local exact tool receipts per session+task (bounded). Restart forgets them: at most one extra recheck. */
   private readonly exactToolReceipts = new Map<string, string[]>();
   private readonly assessedProgress = new WeakMap<Inbound, { fingerprint?: string; advanced?: boolean; normal?: boolean; receipt?: string }>();
@@ -5977,7 +6009,10 @@ export class Harness {
   private readonly mainTurnToolResult = new WeakMap<Inbound, NonNullable<PromptOptions["afterToolExecution"]>>();
 
   /** Diagnose silence; only escalate when no unresolved tool owns an effect. */
-  private async runMonitoredMainTurn(s: SessionState, input: Inbound, selectedHistory: string, baseline?: Promise<string | undefined>): Promise<void> {
+  private runMonitoredMainTurn(s: SessionState, input: Inbound, selectedHistory: string, baseline?: Promise<string | undefined>): Promise<void> {
+    return withMatrixOrigin(s.key, () => this.runScopedTurn(s,input,selectedHistory,baseline));
+  }
+  private async runScopedTurn(s: SessionState, input: Inbound, selectedHistory: string, baseline?: Promise<string | undefined>): Promise<void> {
     if (s.key.startsWith("dispatch:")) return this.runTurn(s, input, selectedHistory);
     const turnId = input.executionTurnId ?? input.id ?? randomUUID();
     const delay = this.opts.mainTurnInactivityMs ?? 10 * 60_000;
@@ -6144,7 +6179,7 @@ export class Harness {
           }
           // Control-plane nudges are not work results; keep bounded assessor context below.
           if (event.type === 'tool' && !event.name.startsWith('plugin_dispatch') &&
-              !['plugin_task_continuation', 'plugin_context_maintenance', 'plugin_worker_tasks', 'plugin_task_priority', 'plugin_tasks'].includes(event.name)) {
+              !['plugin_task_continuation', 'plugin_context_maintenance', 'plugin_worker_tasks', 'plugin_task_priority', 'plugin_tasks', 'plugin_work'].includes(event.name)) {
             routeTrace()?.mark(event.phase === 'start' ? 'tool-start' : 'tool-end', input.id + ':' + event.callId);
             let fingerprint: string | undefined;
             try { fingerprint = event.fingerprint; } catch { /* not provable */ }
@@ -6757,6 +6792,8 @@ export class Harness {
       const deferred = independentlyResolved ? undefined : s.queue.length ? "queued-input" :
         assessmentAbort.signal.aborted ? "interrupted" : this.paused ? "paused" : this.stopping ? "stopping" :
         !this.opts.completionCheck ? undefined : !diagnostic ? "no-verdict" : undefined;
+      if (input.taskId) this.idleLook.set(input, input.source === "cron" && outcome === undefined && workTools === 0 && pendingWorkTools === 0 &&
+        !input.continuation?.progress?.advanced && !this.assessedProgress.get(input)?.advanced && !input.waitCheck && !input.waitRecheck);
       if (input.taskId) this.silentNoWork.set(input, autonomous && outcome === undefined && reply === NO_REPLY && pendingWorkTools === 0 &&
       !input.continuation?.progress?.advanced && !this.assessedProgress.get(input)?.advanced &&
       (workTools === 0 || (exactComplete && !!this.exactToolReceipts.get(`${s.key}\0${input.taskId}`)?.includes(exactReceipts.copy().digest('hex')))) &&

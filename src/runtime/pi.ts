@@ -1,3 +1,4 @@
+import { matrixOrigin } from '../model-matrix.js';
 import { workerRequest, payloadSize, type RequestMetric } from '../worker-request.js';
 import { workerCheckpoint } from '../worker-continuity.js';
 import { guardGlimmer, nativeOnly, coordinatorEvidence, coordinatorExcerpt } from './glimmer-tools.js';
@@ -119,6 +120,7 @@ export function installAdaptiveSkillHooks(pi: ExtensionAPI, adaptive: AdaptiveSk
 }
 
 export interface PiRuntimeOptions {
+  matrix?: import("../model-matrix.js").ModelMatrix;
   /** Optional private Ed25519 key, dedicated exclusively to local scheduling metadata. */
   modelWorkKeyFile?: string;
   localModelScheduling?: LocalModelScheduling[];
@@ -195,6 +197,9 @@ function safeKey(key: string): string {
 
 /** Per-run host context, read by the session's inline extension (one run at a time). */
 interface TurnSlot {
+  matrixPinned?: boolean;
+  matrixAnalysis?: boolean;
+  matrixImage?: boolean;
   active?: boolean;
   operatorTurn?: PromptOptions["operatorTurn"];
   beforeExecution?: () => void;
@@ -225,7 +230,8 @@ export const RECOVERY_RUN_START_EVENTS = ["input", "before_agent_start", "agent_
  * - `<inline:hayate-agent-turn>`: run-context snapshot (read-only working-memory and
  *   operator-preference recall, resource telemetry, a fresh harness-run-context
  *   message that supersedes the prior one) and adaptive skill match (in-memory run
- *   state, read-only skill reads, content-addressed catalog file).
+ *   state, read-only skill reads, content-addressed catalog file). The latter handler
+ *   also routes the main model for user runs; it skips recovery continuations.
  * `<inline:hayate-agent-plugin-tools>` and `<inline:hayate-agent-approvals>` register none. */
 export const RECOVERY_INLINE_RUN_START_HANDLERS: Readonly<Record<string, Readonly<Partial<Record<typeof RECOVERY_RUN_START_EVENTS[number], number>>>>> = {
   "<inline:1>": { before_agent_start: 1, turn_start: 1 },
@@ -628,6 +634,7 @@ export class PiSession implements RuntimeSession {
         });
         await this.setThinking("off");
       }
+      this.slot.matrixPinned = !!model || !!continuation;
       this.slot.active = true;
       this.slot.recoveryContinuation = continuation;
       this.slot.operatorTurn = continuation ? undefined : options.operatorTurn;
@@ -1054,6 +1061,8 @@ export class PiRuntime implements AgentRuntime {
   private async admitModel(model: import("@earendil-works/pi-ai").Model<import("@earendil-works/pi-ai").Api>,
     interactive: boolean, signal?: AbortSignal, waiting?: () => void): Promise<() => void> {
     signal?.throwIfAborted();
+    const origin=matrixOrigin();
+    if(origin) this.opts.matrix?.check(origin,`${model.provider}/${model.id}`);
     if (!this.opts.localModelScheduling?.length) return () => {};
     const identity = (m: typeof model) => `${m.baseUrl.replace(/\/+$/, "")}\0${m.id}`;
     const key = identity(model), models = await this.modelRuntime();
@@ -1066,7 +1075,11 @@ export class PiRuntime implements AgentRuntime {
       if (concurrency !== undefined && concurrency !== rule.concurrency) throw Error("Conflicting physical local model scheduling limits");
       concurrency = rule.concurrency;
     }
-    return concurrency === undefined ? () => {} : this.admission.acquire(key, concurrency, interactive, signal, waiting);
+    const release = concurrency === undefined ? () => {} : await this.admission.acquire(key, concurrency, interactive, signal, waiting);
+    try {
+      if(origin) this.opts.matrix?.check(origin,`${model.provider}/${model.id}`);
+      return release;
+    } catch (error) { release(); throw error; }
   }
 
   private async modelRuntime(): Promise<ModelRuntime> {
@@ -1425,6 +1438,8 @@ export class PiRuntime implements AgentRuntime {
     const approvals = this.opts.approvals;
     const requestApproval = this.opts.requestApproval;
     const slot: TurnSlot = {};
+    const matrix=this.opts.matrix;
+    const eligibleMain=!childSession&&!options.ephemeral&&!sessionKey.startsWith('cron:');
     const settingsManager = SettingsManager.create(cwd, getAgentDir(), {
       projectTrusted: !options.ephemeral && new ProjectTrustStore(getAgentDir()).get(cwd) === true,
     });
@@ -1536,6 +1551,33 @@ export class PiRuntime implements AgentRuntime {
             });
             // A genuine response supersedes snapshot-retirement debt before the
             // SDK's post-run check, not only before the next host prompt.
+            // Called from the inspected before_agent_start handler below: an additional
+            // run-start handler would leave the recovery hook boundary unproven.
+            let routeMain:((prompt:string,image:boolean,ctx:import('@earendil-works/pi-coding-agent').ExtensionContext)=>Promise<void>)|undefined;
+            if(matrix&&eligibleMain){
+              const switchMain=async (ctx:import('@earendil-works/pi-coding-agent').ExtensionContext,retry:boolean)=>{
+                if(!matrix.enabled()||slot.matrixPinned||selection.model||this.opts.operatorSelection?.get().model||!ctx.model||ctx.signal?.aborted)return;
+                const usage=ctx.getContextUsage(),used=usage?.tokens;
+                const available=new Set(ctx.modelRegistry.getAvailable().filter(m=>used==null?m.contextWindow>=ctx.model!.contextWindow||!ctx.sessionManager.getBranch().some(e=>e.type==='message'&&e.message.role==='assistant'):used*1.25+32768<m.contextWindow).map(m=>m.provider+'/'+m.id));
+                const current=ctx.model.provider+'/'+ctx.model.id;
+                const next=matrix.choose(sessionKey,current,available,!!slot.matrixAnalysis,!!slot.matrixImage,retry);
+                if(!next||next===current)return;
+                const target=ctx.modelRegistry.getAvailable().find(m=>m.provider+'/'+m.id===next);
+                if(!target||ctx.signal?.aborted||!await pi.setModel(target))return;
+                pi.appendEntry('matrix-route',{from:current,to:next,retry});
+                slot.onEvent?.({type:'execution',selection:executionMetadata({model:next,thinking:pi.getThinkingLevel()})});
+              };
+              routeMain=async(prompt,image,ctx)=>{
+                slot.matrixAnalysis=/\b(?:not working|broken|analysis|analyze|analyse|plan|diagnose|analysiere|funktioniert nicht|fehleranalyse|ursache|planung)\b/i.test(prompt);
+                slot.matrixImage=image;
+                await switchMain(ctx,false);
+              };
+              pi.on('message_end',async(e,ctx)=>{
+                const m=e.message;
+                if(m.role!=='assistant'||m.stopReason!=='error'||ctx.signal?.aborted||m.content.some(c=>c.type==='toolCall'))return;
+                if(matrix.failed(m.provider+'/'+m.model,m.errorMessage??''))await switchMain(ctx,true);
+              });
+            }
             pi.on("turn_end", () => { prepareWorkerCompaction(); });
             let failedSummary=false;
             if (sessionKey.startsWith('dispatch:') && !options.ephemeral) {
@@ -1604,7 +1646,15 @@ export class PiRuntime implements AgentRuntime {
               });
               return messages.length !== event.messages.length || messages.some((message, index) => message !== event.messages[index]) ? { messages } : undefined;
             });
-            pi.on("before_agent_start", async (event) => {
+            pi.on("before_agent_start", async (event, ctx) => {
+              // Route first: skill and catalog selection below depend on the final model.
+              if (routeMain && !slot.recoveryContinuation && event.messageType === "user") {
+                try { await routeMain(event.prompt, !!event.images?.length, ctx); }
+                catch (error) {
+                  // Prompt preparation must still run; the stream guard enforces eligibility.
+                  console.error(`Model matrix routing failed: ${error instanceof Error ? error.message : "unknown error"}`);
+                }
+              }
               let reference = "";
               if (adaptive) {
                 // Per-process run state for tool hooks; the continuation keeps the
@@ -1715,6 +1765,7 @@ export class PiRuntime implements AgentRuntime {
     const stream = session.agent.streamFunction;
     session.agent.streamFunction = async (model, context, requestOptions) => {
       assertDurableResultFence(slot);
+      matrix?.check(sessionKey,model.provider+"/"+model.id);
       const local = localModel(this.opts.contextBudgets?.(), `${model.provider}/${model.id}`);
       const background = !!options.ephemeral || !slot.active || requestOptions?.sessionId !== session.sessionManager.getSessionId();
       let queued = false, release: (() => void) | undefined;
@@ -1755,6 +1806,7 @@ export class PiRuntime implements AgentRuntime {
           requestOptions={...requestOptions,reasoning:undefined};
         const glimmer = model.id === 'muse-glimmer-1.5-30b' || model.id === 'muse-glimmer-1.5-30b-coding';
         const invoke = async (input: typeof context) => {
+          matrix?.check(sessionKey,model.provider+'/'+model.id);
           let opts = requestOptions;
           if(childSession && !options.ephemeral){
             const policy=this.opts.contextBudgets?.();
@@ -1774,6 +1826,7 @@ export class PiRuntime implements AgentRuntime {
               return result;
             }};
             requestOptions?.signal?.throwIfAborted();assertDurableResultFence(slot);slot.beforeExecution?.();
+            matrix?.check(sessionKey,model.provider+'/'+model.id);
             const response=await stream(model,input,local && (model.api==='openai-completions'||model.api==='openai-responses')
               ? {...opts,fetch:modelWorkFetch(opts.fetch??globalThis.fetch,this.workProof,sessionKey,background,slot.modelWork)}:opts);
             void response.result().then(({usage:u})=>emit('usage',{input:u.input,cacheRead:u.cacheRead,cacheWrite:u.cacheWrite,output:u.output}),()=>{});

@@ -24,6 +24,7 @@ import { renderBenchmarkReport } from "./benchmark/report.js";
 export const VERSION = BUILD_INFO.version;
 
 export interface CommandContext {
+  matrix?: import("./model-matrix.js").ModelMatrix;
   language?: LanguageSettings;
   harness: Harness;
   mcp?: import("./mcp-management.js").McpManagement;
@@ -652,7 +653,15 @@ export const COMMANDS: Command[] = [
       return result.reason === "locked" ? message(locale, "sudo.locked", { until: time(result.until ?? Date.now()) }) : message(locale, "sudo.invalid");
     },
   },
-  { name: "profile", help: "Show the active agent", run: async (_a, _i, ctx) => `agent: ${ctx.agent}` },
+  { name: "profile", help: "Show agent or select a chat routing profile: list | use NAME | reset", run: async (args, input, ctx) => {
+    if (!args.trim()) return 'agent: '+ctx.agent+(ctx.matrix?.enabled()?' · '+ctx.matrix.command(input.sessionKey,'profile',''):'');
+    if (!isOperatorInput(input,ctx.admins)||!ctx.matrix) return 'Operator profile management unavailable';
+    return ctx.matrix.command(input.sessionKey,'profile',args);
+  } },
+  { name:'mode', help:'Chat inference: auto | confidential | frontier', run:async(args,input,ctx)=>{
+    if (!isOperatorInput(input,ctx.admins)||!ctx.matrix)return 'Operator mode selection unavailable';
+    return ctx.matrix.command(input.sessionKey,'mode',args);
+  } },
   {
     name: "sethome",
     aliases: ["set-home"],

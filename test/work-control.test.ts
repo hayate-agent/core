@@ -261,3 +261,43 @@ test("completed result is returned without creating another task", async (t) => 
   assert.equal((await run("continue")).status, "completed");
   assert.equal(store.list().length, 1);
 });
+
+test("a plain order to cancel works on the only open assignment, without naming its title", async (t) => {
+  const { run, store } = await fixture(t);
+  const order = (intent: any) => ({ ...operatorTurn, text: "You can cancel the planned run and plan it again!", readIntent: async () => intent });
+  for (const intent of [undefined, { target: "planned run" }])
+    assert.match((await run("cancel", { task: "Monitoring" }, order(intent))).next, /Keine Änderung/, "the directive itself must be there");
+  assert.equal(store.list()[0]!.status, "ready");
+  assert.equal((await run("cancel", { task: "Monitoring" }, order({ verb: "cancel", target: "planned run" }))).status, "cancelled");
+});
+test("a conflicting operator target cannot cancel the only open assignment", async (t) => {
+  const { run, store } = await fixture(t);
+  const before = store.list();
+  for (const extra of [{ task: "Monitoring" }, {}]) {
+    const result = await run("cancel", extra, {
+      ...operatorTurn,
+      text: "Cancel Mail",
+      readIntent: async ({ fields }: { fields: Record<string, string> }) => {
+        assert.ok(fields.target);
+        return { verb: "Cancel", target: "Mail" };
+      },
+    });
+    assert.match(result.next, /Keine Änderung/);
+    assert.deepEqual(store.list(), before);
+  }
+});
+test("with several open assignments the operator still has to say which one", async (t) => {
+  const { run, store } = await fixture(t);
+  await store.submit("chat", "two", "Mail prüfen", "sequential", 1);
+  const turn = { ...operatorTurn, text: "Cancel the run", readIntent: async () => ({ verb: "Cancel", target: "the run" }) };
+  assert.match((await run("cancel", { task: "Mail" }, turn)).next, /Keine Änderung/);
+  assert.ok(store.list().every(e => e.status === "ready"));
+});
+
+test("state words and swearing do not turn the only open assignment into a different one", async (t) => {
+  for (const [target, status] of [["DEN FUCKING GEPLANTEN LAUF", "cancelled"], ["that running task", "cancelled"], ["den geplanten Mail Lauf", "ready"], ["the old mail run", "ready"]] as const) {
+    const { run, store } = await fixture(t);
+    await run("cancel", {}, { ...operatorTurn, text: target, readIntent: async () => ({ verb: "ABBRECHEN", target }) });
+    assert.equal(store.list()[0]!.status, status, target);
+  }
+});

@@ -391,7 +391,15 @@ test('automatic continuation can inspect decisions status without a matching tur
   for (const action of ['read', 'consolidate']) {
     assert.throws(() => new CoordinationGuard().guard(continuation, 'plugin_dispatch_decisions', { action, id: 'mine' }, true));
   }
-  assert.throws(() => new CoordinationGuard().guard(continuation, 'plugin_dispatch', { action: 'decide', id: 'mine' }, true));
+  // A follow-up order may correct the chat's worker; stopping it or answering for the operator needs the operator's message.
+  for (const owner of [undefined, { id: 'other' }]) {
+    guard.guard(continuation, 'plugin_dispatch', { action: 'decide', id: 'mine' }, true, owner);
+    for (const action of ['status', 'result']) guard.guard(continuation, 'plugin_work', { action }, true, owner);
+    for (const action of ['answer', 'cancel', 'pause', 'resume']) assert.throws(() => new CoordinationGuard().guard(continuation, 'plugin_dispatch', { action, id: 'mine' }, true, owner));
+    for (const action of ['steer', 'cancel']) assert.throws(() => new CoordinationGuard().guard(continuation, 'plugin_work', { action }, true, owner));
+  }
+  assert.throws(() => new CoordinationGuard().guard(continuation, 'plugin_dispatch', { action: 'decide' }, true));
+  assert.throws(() => new CoordinationGuard().guard({ ...continuation, taskId: undefined }, 'plugin_dispatch', { action: 'decide', id: 'mine' }, true));
 });
 test('coordinator can clarify and inspect its execution without taking over or replacing it', () => {
   const guard = new CoordinationGuard();

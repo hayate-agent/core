@@ -572,7 +572,9 @@ async function main(argv: string[]): Promise<void> {
   };
   const skipMemory = (key: string) => routing?.mode === 'active' &&
     (!!dispatchRuntime?.profiledWorker(key) || !!chatProfile(harness.sessions.get(key)?.current));
+  const matrix = new (await import('./model-matrix.js')).ModelMatrix(config.home,Date.now,key=>contextParent(key));
   const runtime = new PiRuntime({
+    matrix,
     historyOperator,
     modelWorkKeyFile: path.join(config.home, "model-work-key.pem"),
     localModelScheduling: config.localModelScheduling,
@@ -1628,6 +1630,7 @@ async function main(argv: string[]): Promise<void> {
   installCommands({
     harness,
     nightlyProposals: args => nightlyProposals(config.home, args),
+    matrix,
     operatorModelSelection: {
       get: () => operatorSelection.get(), set: update => operatorSelection.set(update),
       validateModel: ref => runtime.validateOperatorModel(ref),

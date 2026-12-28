@@ -1,4 +1,5 @@
 import { auxiliaryAdmission } from "./parallel-admission.js";
+import { withMatrixOrigin } from './model-matrix.js';
 import { randomUUID } from "node:crypto";
 import { types } from "node:util";
 import type { AgentRuntime } from "./types.js";
@@ -163,7 +164,7 @@ export function memoryConsolidationHost(config: ConsolidationConfig, runtime: Ag
         catch (error) { return Promise.reject(error); }
         const controller = new AbortController(); controllers.add(controller);
         const timer = setTimeout(() => controller.abort(), config.timeoutMs ?? 120000);
-        const work = auxiliaryAdmission(runtime, async () => {
+        const work = withMatrixOrigin(request.sessionKey,()=>auxiliaryAdmission(runtime, async () => {
           let session: Awaited<ReturnType<AgentRuntime["open"]>> | undefined;
           const abort = () => { void session?.abort().catch(() => {}); };
           controller.signal.addEventListener("abort", abort, { once: true });
@@ -179,7 +180,7 @@ export function memoryConsolidationHost(config: ConsolidationConfig, runtime: Ag
             controller.signal.removeEventListener("abort", abort);
             await session?.dispose();
           }
-        }, controller.signal);
+        }, controller.signal));
         pending.add(work);
         void work.finally(() => { clearTimeout(timer); pending.delete(work); controllers.delete(controller); }).catch(() => {});
         return work;

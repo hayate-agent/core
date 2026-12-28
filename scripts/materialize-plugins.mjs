@@ -28,6 +28,12 @@ for (const [name, digest, asset] of [...Object.entries(lock.files).map(pair => [
   const source = !asset && localSource
     ? await readFile(path.join(path.resolve(localSource), relative), 'utf8')
     : await (async () => {
+      // Reuse an already materialized asset only when its bytes match the immutable lock.
+      // A clean checkout still downloads and verifies every asset.
+      if (asset && localSource) {
+        const cached = await readFile(path.join(output, 'locked-assets', name), 'utf8').catch(() => undefined);
+        if (cached !== undefined && createHash('sha256').update(cached).digest('hex') === digest) return cached;
+      }
       const url = pin.repository === 'https://github.com/hayate-agent/plugins'
         ? `https://raw.githubusercontent.com/hayate-agent/plugins/${pin.revision}/${relative}`
         : `${pin.repository}/raw/commit/${pin.revision}/${relative}`;
