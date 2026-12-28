@@ -349,6 +349,9 @@ export class SettingsService {
     const active = structuredClone(this.overlay);
     const before = mergeSettings(this.defaults, active);
     const after = mergeSettings(this.defaults, candidate);
+    // Roles and the models they may use form one unit: new roles against an old
+    // allowlist would deny every plan. Switching routing on or off still needs a restart.
+    const liveRouting = !!before.dispatcher?.routing && before.dispatcher.routing.mode === after.dispatcher?.routing?.mode;
     for (const key of new Set([...Object.keys(before), ...Object.keys(after)]) as Set<keyof LocalSettings>) {
       if (["language", "modelRoles", "model", "thinking", "review", "reasoningEffortNoneModels", "updates"].includes(key)) continue;
       if (key === "hashtag") {
@@ -356,6 +359,7 @@ export class SettingsService {
       } else if (key === "dispatcher") {
         const { rules: _a, ...a } = before.dispatcher ?? {};
         const { rules: _b, ...b } = after.dispatcher ?? {};
+        if (liveRouting) { delete a.routing; delete b.routing; }
         if (!isDeepStrictEqual(a, b)) this.restartPending.push(key);
       } else if (!isDeepStrictEqual(before[key], after[key])) this.restartPending.push(key);
     }
@@ -372,6 +376,11 @@ export class SettingsService {
       active.dispatcher = { ...active.dispatcher };
       if (candidate.dispatcher?.rules === undefined) delete active.dispatcher.rules;
       else active.dispatcher.rules = candidate.dispatcher.rules;
+    }
+    if (liveRouting) {
+      active.dispatcher = { ...active.dispatcher };
+      if (candidate.dispatcher?.routing === undefined) delete active.dispatcher.routing;
+      else active.dispatcher.routing = structuredClone(candidate.dispatcher.routing);
     }
     if (candidate.hashtag?.model === undefined) {
       if (active.hashtag) delete active.hashtag.model;

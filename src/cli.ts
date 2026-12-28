@@ -382,6 +382,9 @@ async function main(argv: string[]): Promise<void> {
       reloadError = message;
     }
     updateReviewDefaults();
+    // Every routing check holds this object; publish new profiles together with the live roles.
+    const nextRouting = settings.effective().dispatcher?.routing;
+    if (dispatchPolicy.routing && nextRouting?.mode === dispatchPolicy.routing.mode) dispatchPolicy.routing.profiles = nextRouting.profiles;
     await runtime.setMcpEnabled(settings.effective().mcp?.enabled ?? false);
   };
   const completion = await completionStrategyHolder(config.home, config.completionStrategy,

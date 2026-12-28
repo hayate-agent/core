@@ -2810,7 +2810,7 @@ export class ExecutionStore {
   }
   /** An explicit operator continuation after a planner failure has no worker
    * transcript to reconcile. Never infer permission from a legacy hold alone. */
-  resumePlanning(snapshot: Execution, strategy: RecoveryStrategy, policy?: ExecutionRecoveryPolicy): Promise<void> {
+  resumePlanning(snapshot: Execution, strategy: RecoveryStrategy, policy?: ExecutionRecoveryPolicy, route?: Execution['plannedRoute']): Promise<void> {
     const expected = executionRecoveryHash(snapshot);
     return this.mutate(draft => {
       const task = this.find(draft, snapshot.id);
@@ -2818,6 +2818,13 @@ export class ExecutionStore {
           recoveryBlock(task, strategy, policy) || this.authority(task.dependency?.taskRef, draft) ||
           (task.dependency?.expiresAt ?? Infinity) <= this.now() || this.technicalBlocker(task))
         throw Error('Stale or ineligible planning continuation');
+      // Nothing ran yet, so a changed model profile can replace the failed route.
+      // Per-task operator overrides are never dropped or added here.
+      if (route && JSON.stringify(route) !== JSON.stringify(task.plannedRoute) &&
+          JSON.stringify(route.overrides) === JSON.stringify(task.plannedRoute!.overrides)) {
+        task.plannedRoute = structuredClone(route);
+        delete task.planningRetry;
+      }
       // Queue only. Parent ownership, current route and every claim fence still apply.
       task.status = 'ready';
       delete task.assessmentHold;

@@ -7,6 +7,7 @@ import { workControl, workSummary } from "../src/work-control.js";
 import { ExecutionStore, executionRecoveryHash } from "../src/execution.js";
 import { Dispatcher } from "../src/dispatcher.js";
 import { executionControlRequest } from '../src/execution-control.js';
+import { dispatchRecoveryPlugin } from '../src/dispatch-recovery-plugin.js';
 
 test('an assessment hold identifies its owner without publishing private evidence',()=>{
  for(const owner of ['main','runtime-operator']){
@@ -103,6 +104,36 @@ for (const mode of ['owner','operator','stale','manual','policy'] as const) test
   assert.equal(current.planningRetry?.model,'p/disp');assert.equal(reads(),0);
   assert.equal(current.id,task.id);assert.equal(store.list().length,1);
   if(current.status==='ready') assert.equal(current.assessmentHold,undefined);
+});
+for (const mode of ['same','profile','overrides','stale'] as const) test('recovery tool replans when no worker ever started: '+mode, async t => {
+  const { task,d,store } = await fixture(t,true);
+  const strategy = { version:1,replaySafe:false,reconcile:true };
+  for (let n=0; n<3; n++) {
+    if (n) await store.control(task.id,'resume');
+    const claim = await store.claim(task.id);
+    await store.fail(task.id,claim.token!,'runtime-failure',{strategy,planningRetry:{role:'dispatcher',model:'p/disp',thinking:'low'}});
+  }
+  assert.equal(store.list()[0]!.diagnosticCode,'retry-exhausted');
+  const next = {version:1 as const,main:'p/new',planner:'p/plan',validator:'p/review',workers:['p/plan'],
+    ...(mode==='overrides' && {overrides:{strategy:'full'} as any})};
+  if (mode!=='same') d.plannedRoute = () => next;
+  let tool: any;
+  await dispatchRecoveryPlugin(() => d, async () => undefined).activate({ registerTool:(value:any) => { tool = value; } } as any);
+  const call = (input:object) => tool.execute({id:task.id,...input},{sessionKey:'chat'});
+  const seen = JSON.parse(await call({action:'evidence'}));
+  assert.equal(seen.workerStarted,false);assert.equal(seen.continuationEvidenceComplete,true);
+  await assert.rejects(call({action:'evidence',field:'transcript'}),/before any worker started/);
+  const request = {action:'continue',fingerprint:seen.fingerprint,requestId:'again',evidence:'No worker started.'};
+  if (mode==='stale') {
+    await store.recordDecision('chat',task.id,'new','changed');
+    await assert.rejects(call(request),/fresh evidence/);
+    assert.equal(store.list()[0]!.status,'paused');return;
+  }
+  assert.equal(JSON.parse(await call(request)).planningRequested,true);
+  const row = store.list()[0]!;
+  assert.equal(row.id,task.id);assert.equal(store.list().length,1);assert.equal(row.status,'ready');
+  assert.equal(row.plannedRoute!.planner,mode==='profile'?'p/plan':'p/disp');
+  assert.equal(row.planningRetry?.model,mode==='profile'?undefined:'p/disp');
 });
 test("Samuel: stale step-0 diagnostic never hides accepted slots or ownership conflict", async (t) => {
   const { task, store, run, reads } = await fixture(t);

@@ -59,7 +59,8 @@ Persona uses the same next-safe-call principle via `SOUL.md.d/` and
 | model/thinking, review model/thinking | live before prompt/review entry; existing explicit session choices preserved | `/settings` recomputes live defaults; session model precedence unchanged |
 | reasoning-effort compatibility | live at provider request | settings validation |
 | dispatcher rules | live before worker selection | existing routing boundary |
-| dispatcher capacity/enabled/strategy | restart pending | startup only |
+| model roles and dispatcher routing profiles | live together, while the routing mode is unchanged | existing routing boundary |
+| dispatcher capacity/enabled/strategy, routing mode | restart pending | startup only |
 | context maintenance, pruning | restart pending | existing context/pruning settings commands publish only explicit fields |
 | context/completion/nightly/compaction strategy | restart pending | existing idle strategy managers, no new loader |
 | memory | restart pending | existing memory settings/provider/orchestration lifecycle |
