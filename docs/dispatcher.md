@@ -832,6 +832,22 @@ one checklist: what each sub-task does, which role and model it uses, and which
 steps are still pending. A chat turn's durable carrier (`turn:<sha256>`) is the
 chat turn itself and never appears as a job or order.
 
+## Follow-up messages about an open worker
+
+A message such as "status?" or "faster!" is an order of its own while the worker belongs to an earlier message.
+Its first automatic continuation runs normally. If that continuation only looked at existing work, no further one
+starts while the chat still has a running, ready or asking worker; the worker's report or answer is the next event.
+An order with an unfinished worker of its own is unaffected, and operator messages are never delayed.
+
+Reading `plugin_work` status or result is allowed in every turn of the chat. An automatic continuation may also record
+`plugin_dispatch decide` for a worker of the same chat. Cancelling, pausing, resuming and answering an operator
+question still need the operator's own message. `plugin_work cancel` needs a clear directive, but a title only when
+several assignments are open.
+
+The planner receives the resolved assignment as the deliverable: cancelling or replanning runs is Main's own work and
+never a worker step. The step validator judges the deliverable. Missing process paperwork is reported, not demanded
+in another round; explicit operator requirements, open required checks and approvals remain binding.
+
 ## A finished report that awaits its timed reassessment
 
 When an assessment is deferred, the worker is `ready` with a retry time and belongs to

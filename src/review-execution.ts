@@ -1,3 +1,4 @@
+import { withMatrixOrigin } from './model-matrix.js';
 import { randomUUID } from "node:crypto";
 import type { AgentRuntime } from "./types.js";
 import { Dispatcher } from "./dispatcher.js";
@@ -23,6 +24,9 @@ export interface DedicatedReviewExecution {
 
 /** Separate tool-free runtime session: no Harness working-turn/policy recursion. */
 export async function isolatedReview(runtime: AgentRuntime, key: string, request: ReviewExecutionRequest, signal?: AbortSignal, executionId = key): Promise<string> {
+  return withMatrixOrigin(request.sessionKey,()=>scopedReview(runtime,key,request,signal,executionId));
+}
+async function scopedReview(runtime: AgentRuntime, key:string, request:ReviewExecutionRequest, signal:AbortSignal|undefined,executionId:string):Promise<string>{
   if (signal?.aborted) throw Error("Review cancelled");
   if (request.httpAssessment) {
     if (!runtime.reviewCodeHttp) throw Error("Dedicated HTTP review unavailable");

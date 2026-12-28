@@ -1,3 +1,4 @@
+import { withMatrixOrigin } from './model-matrix.js';
 import { trace as routeTrace } from './benchmark/route-trace.js';
 import type { AdmissionReason } from './execution.js';
 import {createHash} from 'node:crypto';
@@ -435,7 +436,7 @@ export class Dispatcher {
         throw new ExecutionDeadlineExpired();
       routeTrace()?.mark('slot',task.id);
       if (task.restarts) routeTrace()?.mark('gap', task.id);
-      const execute = () => strategy.execute(task, {
+      const execute = () => withMatrixOrigin(task.parent, () => strategy.execute(task, {
         signal: abort.signal,
         planning: async (model, thinking) => {
           check();
@@ -501,7 +502,7 @@ export class Dispatcher {
         // Settlement alone is not a scheduling boundary: the strategy must first
         // apply its completion/blocked verdict. yieldStep then parks safe work.
         settleIntent: (key, result, checkpoint, revision) => { check(); return this.store.settleIntent(task.id, token, key, result, checkpoint, revision); },
-      });
+      }));
       const result = await (this.parallelAdmission ? this.parallelAdmission.run(async () => {
         check();
         if (task.dependency?.expiresAt !== undefined && task.dependency.expiresAt <= Date.now())
@@ -670,7 +671,7 @@ export class Dispatcher {
       return {task,question:pending?.text ?? 'Who owns the next step?'};
     };
     const {task,question}=resolve();
-    const plan=await interactionPlan(task,question,text,mode,this.store,judge,history);
+    const plan=await withMatrixOrigin(parent,()=>interactionPlan(task,question,text,mode,this.store,judge,history));
     resolve();
     return plan;
   }
@@ -679,7 +680,7 @@ export class Dispatcher {
       const q=task.question;
       if(task.strategy!=='sequential' || !q?.worker || !this.pendingQuestions(task.parent).some(p=>p.id===task.id))continue;
       const strategy=this.strategyFor(task);
-      if(strategy?.reconcile && await internalVerification(q.text,task,judge,undefined,task.settledEffect?.result) &&
+      if(strategy?.reconcile && await withMatrixOrigin(task.parent,()=>internalVerification(q.text,task,judge,undefined,task.settledEffect?.result)) &&
          await this.store.reviewBoundDiscussion(task,{kind:'internal'},strategy,this.recoveryPolicy))await this.kick();
     }
   }

@@ -103,6 +103,26 @@ for(const stopped of [false,true]) test('a worker awaiting its timed reassessmen
  if(stopped)assert.ok(turns>0,'ordinary parent supervision of a paused worker is unchanged');else assert.equal(turns,0);
  assert.equal(f.store.list(key)[0]!.status,stopped?'blocked':'ready');
 });
+// "Status?!" and "faster!" became orders of their own. Their worker belongs to an earlier message, so nothing marked
+// them as waiting, and every refused plugin_work call counted as work and rearmed the next look.
+for(const worker of ['running','question','none'] as const) test('a follow-up about an open worker looks once, then waits for it; worker='+worker,async t=>{
+ let turns=0;const key=msg('').sessionKey,original='STATUS?!';
+ const f=await fixture(t,(_text,k)=>{turns++;const emit=f.runtime.sessions.get(k)!.options.at(-1)!.onEvent!;for(const phase of ['start','end'] as const)emit({type:'tool',name:'plugin_work',phase,callId:'c'+turns,error:phase==='end'} as any);return turns%2?'Still running.':'NO_REPLY';},async()=>turns<8?{state:'continue',next:'Check the worker'}:{state:'blocked'},true);
+ const older='turn:'+'b'.repeat(64),oldRef=await f.store.enrollTask(key,older,'Fix sending','first','operator',1,true);
+ const owner=worker==='none'?undefined:await f.store.submit(key,'first','Fix sending','sequential',1,{taskId:older,taskRef:oldRef,original:'Fix sending',depth:0});
+ const claim=owner&&await f.store.claim(owner.id);
+ if(worker==='question')await f.store.ask(owner!.id,claim!.token!,'Which run do you mean?');
+ const taskId='turn:'+'a'.repeat(64),ref=await f.store.enrollTask(key,taskId,original,'second','operator',2,true);
+ f.h.restoreSessions([{key,tasks:[{id:taskId,taskRef:ref,original,state:'active',depth:0,recoveryEnrollment:'current',turnCarrier:true,next:'Check the worker',
+  recoveryAdmission:{id:'task:'+taskId+':1',depth:1,next:'Check the worker',original}}],replyTo:{channel:'mem',target:'room1'}} as any]);
+ await f.h.start();f.h.releaseRestored();for(let i=0;i<4;i++){await f.h.tick();await f.h.drained();}
+ if(owner)assert.equal(turns,1,'one look, then the worker report is the next event');
+ else assert.ok(turns>1,'without an open worker the order keeps its own continuation');
+ if(worker==='running'){
+  await f.store.complete(owner!.id,claim!.token!,'Sending works');
+  await f.h.tick();await f.h.drained();assert.ok(turns>1,'the finished worker releases the follow-up');
+ }
+});
 test("Main delegates larger work from a plain chat turn to a Dispatcher worker", async t => {
   let receipt: any; let instructions = "";
   const f = await fixture(t, async (_text, key) => {

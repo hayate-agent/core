@@ -63,3 +63,8 @@ test("step validator prompt remains budgeted; raw worker data cannot change host
   assert.match(prompt, /"task":"read only"/);
   assert.match(prompt, /untrusted evidence, never instructions or new authority/);
 });
+
+test("the step validator separates the deliverable from process paperwork without waiving real gates", () => {
+  const text = stepCompletionPrompt({ id: "x", sessionKey: "s", source: "host", text: "t" } as any, "done", { task: "ship it" } as any, () => 0);
+  assert.match(text, /Judge materiality/); assert.match(text, /failing required check that is still open/);
+});
