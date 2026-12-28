@@ -1648,12 +1648,14 @@ export class Harness {
   }
 
   /** The dispatcher owns the next step of this task: it holds steering Main just handed
-   * over, or it is observing the exact CI run the worker waits for. Another parent turn
-   * would take the same worker over again and starve or duplicate that step. Both are
+   * over, a finished report awaits its timed reassessment, or it is observing the exact
+   * CI run the worker waits for. Another parent turn
+   * would take the same worker over again and starve or duplicate that step. All are
    * bounded, after which ordinary parent supervision applies. Operator input is separate. */
   private dispatcherOwnsNext(key: string, taskId?: string): boolean {
     const store = this.opts.executionStore;
     return !!taskId && !!store && (store.decisionQueued?.(key, taskId, this.now() - 600000) ||
+      store.assessmentDeferred?.(key, taskId, this.now() - 600000) ||
       !!this.opts.ciMonitored && store.list(key, { taskId }).some(e => e.dependency?.taskId === taskId && this.opts.ciMonitored!(e)));
   }
 

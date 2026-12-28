@@ -2283,6 +2283,17 @@ export class ExecutionStore {
       return !reason || reason === 'backoff';
     });
   }
+  /** A settled worker report waits for its timed reassessment. That retry belongs to the
+   * scheduler; a parent turn starting meanwhile would take the worker over and fence it.
+   * Bounded by `since`, and never true for a stopped, expired or held worker. */
+  assessmentDeferred(parent: string, taskId: string, since: number): boolean {
+    return this.data.executions.some(task => {
+      if (task.parent !== parent || task.dependency?.taskId !== taskId || task.status !== 'ready' ||
+          task.assessmentRetryAt === undefined || task.assessmentRetryAt < since) return false;
+      const reason = this.admission({...task,intent:undefined},undefined,undefined,true,{...this.data,turns:[]});
+      return !reason || reason === 'backoff';
+    });
+  }
   async reconcilePendingDecision(snapshot: Execution, eligible:(task:Readonly<Execution>)=>boolean):Promise<void>{
     await this.mutate(draft=>{
       const task=this.find(draft,snapshot.id);

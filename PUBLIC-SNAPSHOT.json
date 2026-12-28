@@ -1,5 +1,5 @@
 {
-  "contentDigest": "7a088f9154c3bc5a9fdb5ef552f3e3ce6bfdfa4f84e8bbebc5ffc9425255cc2b",
+  "contentDigest": "2fd3bc8d0ab2e63d14356b184529e06a10508046c1198538b71ef5ff946a5124",
   "files": [
     {
       "mode": "100644",
@@ -154,7 +154,7 @@
     {
       "mode": "100644",
       "path": "docs/dispatcher.md",
-      "sha256": "b8a1590b3fe1753cfc0282fff8aac3f987072ac56b24603b0bd280b2dd36d99b"
+      "sha256": "c49c3beaa3a91b3be8847e1164b9c80ecdf0500fea1f90477b7c82877ccf3ecc"
     },
     {
       "mode": "100644",
@@ -574,7 +574,7 @@
     {
       "mode": "100644",
       "path": "plugins.lock.json",
-      "sha256": "0d4565bd8109bc05ea57744093fdb11188dbbc35c9d48faaf309b01789f157a1"
+      "sha256": "d758d9ccb23243b386c5be5e1b908e88d65e222e2c5ee7f88e9de7e65fa619e5"
     },
     {
       "mode": "100644",
@@ -979,7 +979,7 @@
     {
       "mode": "100644",
       "path": "src/dispatch-plan-history-plugin.ts",
-      "sha256": "3a5366349468215a3547929c4c7f1a58c78e15ddce4b724091b4a32fb6ec0f21"
+      "sha256": "3ec526b0473e1f5c7ebce85199ccd32bf8c9625808c2570735b381735f9781fc"
     },
     {
       "mode": "100644",
@@ -1064,7 +1064,7 @@
     {
       "mode": "100644",
       "path": "src/execution.ts",
-      "sha256": "008313a3291a25170a88da378c70bfc22e02c68b8e39f6274c9f7c796b6d7b8d"
+      "sha256": "c0a054dd393b6c67eff0479c567a701e2a533dc931e0a4e1473a8e4c431fa8a2"
     },
     {
       "mode": "100644",
@@ -1104,7 +1104,7 @@
     {
       "mode": "100644",
       "path": "src/harness.ts",
-      "sha256": "f67703342ac306762d60ff000974aaf09e723d38e506c570070a29a77042e25f"
+      "sha256": "c4e151a853159ebff911fb3129ad818f6c9b789a46f3ca3affdfb843e6986f1f"
     },
     {
       "mode": "100644",
@@ -2769,7 +2769,7 @@
     {
       "mode": "100644",
       "path": "test/dispatch-plan-history-plugin.test.ts",
-      "sha256": "f7f6cf805dbdfab77b811fcfefb79c5a21376d7520dbc212645ebf30be3a004d"
+      "sha256": "981ac6700d3c1d06e042431f0ed68e3977c13d1e5e6d42079f18092f0c68c879"
     },
     {
       "mode": "100644",
@@ -3624,7 +3624,7 @@
     {
       "mode": "100644",
       "path": "test/main-chat-delegation.test.ts",
-      "sha256": "4c20b52ce93eda2f5b85cfe0bbeb79ddf822decac1c9d73ca365a15d751ed47a"
+      "sha256": "d272d61f40aea5ec8b431fb837efa69933665549e2280f52db6faffff6633af4"
     },
     {
       "mode": "100644",
@@ -6038,7 +6038,7 @@
     }
   ],
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
-  "pluginSHA": "0b98a31d5d40a91badeae40ca2ea240637747e1b",
+  "pluginSHA": "3fbdf173bb1e4ad07c1430eaa55f555bbc3f879a",
   "schema": 1,
-  "sourceSHA": "28d304e08de57050255d344bda4c1a212f96e90c"
+  "sourceSHA": "a12f0071bfb69a50865daa769cbf5577d93cc495"
 }

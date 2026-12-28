@@ -84,6 +84,25 @@ for(const monitored of [true,false]) test('a CI wait observed by the dispatcher 
  if(monitored){assert.equal(turns,0);assert.equal(checks,0);}else assert.ok(turns>0,'without a monitor Main keeps supervising');
  assert.equal(f.store.list(key)[0]!.status,'paused');
 });
+// Reproduces a finished worker locked out of its own reassessment: Main woke during the 60 s
+// deferral, took the worker over and kept it fenced with back-to-back continuations.
+for(const stopped of [false,true]) test('a worker awaiting its timed reassessment is not taken over by Main; stopped='+stopped,async t=>{
+ let turns=0,checks=0;const key=msg('').sessionKey,original='Remove the sentence from the prompt';
+ const f=await fixture(t,()=>{turns++;return 'NO_REPLY';},async()=>++checks<4?{state:'continue',next:'Check the worker'}:{state:'blocked'},true);
+ const taskId='turn:'+'a'.repeat(64),ref=await f.store.enrollTask(key,taskId,original,'first','operator',1,true);
+ const owner=await f.store.submit(key,'first',original,'sequential',1,{taskId,taskRef:ref,original,depth:0});
+ const claim=await f.store.claim(owner.id);await f.store.intent(owner.id,claim.token!,'step:0','unsafe');
+ await f.store.checkpoint(owner.id,claim.token!,JSON.stringify({outcomes:[],assessment:{index:0,reply:'Changed and tested'}}));
+ await f.store.deferAssessment(owner.id,claim.token!,Date.now()+60000);
+ if(stopped)await f.store.control(owner.id,'pause');
+ f.h.restoreSessions([{key,tasks:[{id:taskId,taskRef:ref,original,state:'active',depth:0,recoveryEnrollment:'current',turnCarrier:true,next:'Check the worker',
+  recoveryAdmission:{id:'task:'+taskId+':1',depth:1,next:'Check the worker',original}}],replyTo:{channel:'mem',target:'room1'}} as any]);
+ await f.h.start();f.h.releaseRestored();for(let i=0;i<4;i++){await f.h.tick();await f.h.drained();}
+ assert.equal(f.store.assessmentDeferred(key,taskId,Date.now()-600000),!stopped,'a manual pause never counts as scheduler work');
+ assert.equal(f.store.assessmentDeferred(key,taskId,Date.now()+120000),false,'an overdue reassessment returns to parent supervision');
+ if(stopped)assert.ok(turns>0,'ordinary parent supervision of a paused worker is unchanged');else assert.equal(turns,0);
+ assert.equal(f.store.list(key)[0]!.status,stopped?'blocked':'ready');
+});
 test("Main delegates larger work from a plain chat turn to a Dispatcher worker", async t => {
   let receipt: any; let instructions = "";
   const f = await fixture(t, async (_text, key) => {

@@ -26,3 +26,22 @@ test("history retrieval is bounded and scoped to parent or exact currently owned
   await assert.rejects(tool.execute({ id: "owner", head, charOffset: -1 }, { sessionKey: "parent" }));
   assert.equal(calls.length, 2, "unauthorized or malformed reads never reach the archive");
 });
+
+test("an unfinished prerequisite is reported as pending, not as a failed call", async () => {
+  let tool!: PluginTool;
+  const rows = [
+    { id: "join", parent: "parent", status: "ready", graph: { group: "join", index: 2, after: ["open", "done", "gone"] } },
+    { id: "open", parent: "parent", status: "running", graph: { group: "join", index: 0, after: [] } },
+    { id: "done", parent: "parent", status: "completed", result: "report", graph: { group: "join", index: 1, after: [] } },
+    { id: "foreign", parent: "parent", status: "completed", result: "secret", graph: { group: "other", index: 0, after: [] } },
+  ];
+  const dispatcher = { store: { historySummary: () => undefined, findExecution: (match: (row: any) => boolean, parent?: string) => rows.find(row => (!parent || row.parent === parent) && match(row)) } } as unknown as Dispatcher;
+  await dispatchPlanHistoryPlugin(() => dispatcher).activate({ registerTool: value => { tool = value; } } as PluginAPI);
+  const read = async (input: object) => JSON.parse(await tool.execute({ id: "join", ...input }, { sessionKey: "parent" }) as string);
+  assert.deepEqual((await read({})).prerequisiteStatus, { open: "running", done: "completed", gone: "missing" });
+  const open = await read({ prerequisite: "open" });
+  assert.equal(open.status, "running"); assert.equal(open.reportAvailable, false); assert.match(open.note, /not a failure/);
+  assert.equal((await read({ prerequisite: "done" })).untrustedEvidence, "report");
+  await assert.rejects(read({ prerequisite: "gone" }), /unavailable/);
+  await assert.rejects(read({ prerequisite: "foreign" }), /Invalid graph reference/);
+});
