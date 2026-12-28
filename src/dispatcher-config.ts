@@ -92,7 +92,7 @@ export function dispatcherConfig(value?: Partial<DispatcherConfig>): DispatcherC
       const rule = config.rules[i];
       if (!rule || typeof rule !== "object" || Array.isArray(rule) ||
           Object.keys(rule).some(key => !["match", "model", "thinking"].includes(key)) ||
-          typeof rule.model !== "string" || !rule.model || rule.model.length > 200 || !/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(rule.model) ||
+          typeof rule.model !== "string" || !rule.model || rule.model.length > 200 || !/^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)+$/.test(rule.model) ||
           (rule.thinking !== undefined && (typeof rule.thinking !== "string" || !THINKING.includes(rule.thinking)))) throw Error("Invalid dispatcher configuration");
       if (isFallback(rule)) {
         // At most one fallback rule, and only as the last rule.

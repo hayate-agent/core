@@ -744,7 +744,7 @@ export class Dispatcher {
     const strategy = this.strategyFor(task);
     if (!strategy || !this.ready || this.drainingUpdate || this.admissionFenced() ||
         this.active.has(task.id) || !this.parentEnabled(task.parent)) throw Error('Planner unavailable');
-    await this.store.resumePlanning(task, strategy, this.recoveryPolicy);
+    await this.store.resumePlanning(task, strategy, this.recoveryPolicy, this.plannedRoute?.(task.parent));
     await this.kick();
   }
   async control(parent: string, id: string, action: "pause" | "resume" | "cancel", expectedHash?:string): Promise<void> {

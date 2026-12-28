@@ -42,7 +42,7 @@ type Decision =
   | { kind: 'worker'; file: string; role: Complexity; worker: FixedRead['worker'] };
 
 const modelRef = (s: unknown): s is string =>
-  typeof s === 'string' && s.length <= 200 && /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(s);
+  typeof s === 'string' && s.length <= 200 && /^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)+$/.test(s);
 export function validateRouting(policy: RoutingPolicy): void {
   if (
     !policy ||

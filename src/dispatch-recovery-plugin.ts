@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { executionRecoveryHash } from "./execution.js";
+import { canResumePlanning, executionRecoveryHash } from "./execution.js";
 import type { Dispatcher } from "./dispatcher.js";
 import type { PluginModule } from "./plugins.js";
 import type { ArchiveEntry } from "./session-archive.js";
@@ -49,6 +49,13 @@ export function dispatchRecoveryPlugin(get: () => Dispatcher | undefined, read: 
         const current = dispatcher.store.findExecution(row => row.id === task.id, parent);
         if (!current || executionRecoveryHash(current) !== executionHash || context.signal?.aborted) throw Error("Execution changed while reading evidence");
         const {fingerprint,canContinue,complete,pending}=recoveryFingerprint(executionHash,session,history);
+        // A failed planner never started a worker: there is no transcript to reconcile.
+        const planning = canResumePlanning(task);
+        if (continuing && planning) {
+          if (input.fingerprint !== fingerprint || typeof input.requestId !== "string" || typeof input.evidence !== "string") throw Error("Execution changed; inspect fresh evidence and use its fingerprint");
+          await dispatcher.resumePlanning(task);
+          return JSON.stringify({ id: task.id, planningRequested: true, sameExecution: true, effectReplayGranted: false });
+        }
         if (continuing) {
           if (typeof input.fingerprint !== "string" || input.fingerprint !== fingerprint || !canContinue || typeof input.requestId !== "string" || typeof input.evidence !== "string") throw Error("Fresh complete reconciled evidence required; unknown effects remain fenced");
           await dispatcher.continueReconciled(parent, task.id, input.requestId, executionHash, input.evidence, fingerprint, resumePaused);
@@ -59,12 +66,15 @@ export function dispatchRecoveryPlugin(get: () => Dispatcher | undefined, read: 
         const index = integer(input.entry), offset = integer(input.charOffset), field = input.field ?? "execution";
         if (!["execution", "transcript"].includes(String(field))) throw Error("Invalid evidence field");
         const entries = history?.entries ?? [];
-        if (field === "transcript" && index >= entries.length) throw Error("Transcript entry unavailable");
+        if (field === "transcript" && index >= entries.length) throw Error(planning
+          ? "No transcript exists: planning failed before any worker started. Read field execution, then use action continue with its fingerprint"
+          : "Transcript entry unavailable");
         const text = JSON.stringify(field === "execution" ? task : entries[index]);
         return JSON.stringify({ id: task.id, fingerprint, field, entry: index, charOffset: offset, text: text.slice(offset, offset + 8000), totalChars: text.length,
           nextCharOffset: offset + 8000 < text.length ? offset + 8000 : null, nextEntry: field === "transcript" && index + 1 < entries.length ? index + 1 : null,
           transcriptEntries: entries.length, transcriptIncomplete: !complete, unresolvedToolCalls: pending.size,
-          continuationEvidenceComplete: canContinue, note: "Evidence completeness is not authorization, proof of no effects or a completion verdict. Reconcile actual state within original scope." });
+          continuationEvidenceComplete: canContinue || planning,
+          ...(planning && { workerStarted: false, next: "Planning failed before any worker started. No transcript is needed. Use action continue with this fingerprint to plan the same execution again." }), note: "Evidence completeness is not authorization, proof of no effects or a completion verdict. Reconcile actual state within original scope." });
       },
     });
   } };

@@ -320,7 +320,7 @@ export function workControl(
             ...view,
             next: "Voraussetzung noch offen. Neue Information mit steer übermitteln.",
           });
-        if (!allowed(t))
+        if (!canResumePlanning(t) && !allowed(t))
           return reply({
             ...view,
             next: "Modellbindung geändert. Bestehende Ausführung abgleichen, nicht neu einreichen.",
