@@ -124,6 +124,13 @@ function nextDecisionRevision(receipts: readonly ExecutionDecision[]): number {
   return next;
 }
 
+/** A worker report is settled and only its assessment is held, whether the verdict
+ * was `blocked` or `waiting` (external prerequisite such as a CI run). Both accept
+ * steering without replaying an effect; treat them alike wherever steering is queued. */
+export function settledAssessmentHold(task: Readonly<Execution>): boolean {
+  return task.status === 'paused' && !task.intent && !!task.settledEffect &&
+    (task.diagnosticCode === 'assessment-blocked' || task.diagnosticCode === 'assessment-waiting');
+}
 /** Closed host-owned causes; exception/worker text is never persisted here. */
 export type ExecutionDiagnosticCode = "worker-stalled" | "runtime-failure" | "worker-failed" | "worker-cancelled" | "maintenance-blocked" | "manual-pause" | "deadline-expired" | "retry-exhausted" | "empty-result" | "assessment-blocked" | "assessment-waiting" | "assessment-stalled";
 export class ExecutionDeadlineExpired extends Error {
@@ -2259,19 +2266,28 @@ export class ExecutionStore {
     // Recording evidence during a parent turn must survive that turn. Queue
     // only: admission() still fences the real claim until takeover settles.
     const reason=this.admission(candidate,undefined,undefined,true,draft);
-    if (reason && !(reason==='parent_active' && (task.diagnosticCode==='assessment-stalled' ||
-        task.status==='paused' && task.diagnosticCode==='assessment-blocked' && !task.intent && task.settledEffect) &&
+    if (reason && !(reason==='parent_active' && (task.diagnosticCode==='assessment-stalled' || settledAssessmentHold(task)) &&
         !this.admission(candidate,undefined,undefined,true,{...draft,turns:[]}))) return;
     task.status = 'ready';
     delete task.assessmentRetryAt;
     if (task.workerRetry) task.workerRetry.nextAt = this.now();
   }
+  /** Steering recorded by the parent now belongs to the scheduler. True only while
+   * the worker could be claimed apart from transient fences (parent turn, capacity,
+   * backoff), so a revoked, expired or manually held worker never detains its parent. */
+  decisionQueued(parent: string, taskId: string, since: number): boolean {
+    return this.data.executions.some(task => {
+      if (task.parent !== parent || task.dependency?.taskId !== taskId || task.status !== 'ready' ||
+          !task.decisions?.some(d => d.state === 'pending' && d.recordedAt >= since)) return false;
+      const reason = this.admission({...task,intent:undefined},undefined,undefined,true,{...this.data,turns:[]});
+      return !reason || reason === 'backoff';
+    });
+  }
   async reconcilePendingDecision(snapshot: Execution, eligible:(task:Readonly<Execution>)=>boolean):Promise<void>{
     await this.mutate(draft=>{
       const task=this.find(draft,snapshot.id);
       const held=task.status==='blocked' && task.diagnosticCode==='assessment-stalled' && task.intent;
-      const settled=task.status==='paused' && task.diagnosticCode==='assessment-blocked' && !task.intent && task.settledEffect && !task.question;
-      if(!(held || settled) || task.workerRetry || task.recoveryGrant ||
+      if(!(held || settledAssessmentHold(task) && !task.question) || task.workerRetry || task.recoveryGrant ||
         !task.decisions?.some(d=>d.state==='pending')||executionRecoveryHash(task)!==executionRecoveryHash(snapshot))return;
       this.wakeDecision(draft,task,eligible);
     });

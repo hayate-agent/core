@@ -139,6 +139,8 @@ export interface HarnessOptions {
   operatorNotices?: (deliver: (notice: { id: string; sessionKey: string; to?: Address; text: string }) => Promise<void>) => Promise<void>;
   /** Invoked after the completion snapshot is durable; must not recursively prompt. */
   turnCommitted?: (input: Inbound) => Promise<void>;
+  /** The dispatcher is currently able to observe the CI run this settled worker waits for. */
+  ciMonitored?: (execution: import("./execution.js").Execution) => boolean;
   /** May feed review findings back into the same serialized working turn. */
   afterTurn?: (input: Inbound, reply: string, session: RuntimeSession, promptOptions: PromptOptions, signal: AbortSignal) => Promise<string>;
   /** Trusted ingress metadata classifier; never changes task authority. */
@@ -1645,6 +1647,16 @@ export class Harness {
     return !(task && this.independentSnapshotMatches(key, task, pending));
   }
 
+  /** The dispatcher owns the next step of this task: it holds steering Main just handed
+   * over, or it is observing the exact CI run the worker waits for. Another parent turn
+   * would take the same worker over again and starve or duplicate that step. Both are
+   * bounded, after which ordinary parent supervision applies. Operator input is separate. */
+  private dispatcherOwnsNext(key: string, taskId?: string): boolean {
+    const store = this.opts.executionStore;
+    return !!taskId && !!store && (store.decisionQueued?.(key, taskId, this.now() - 600000) ||
+      !!this.opts.ciMonitored && store.list(key, { taskId }).some(e => e.dependency?.taskId === taskId && this.opts.ciMonitored!(e)));
+  }
+
   private independentSnapshotMatches(key: string, task: DurableTask, pending = this.opts.executionStore?.list(key).filter(e =>
     !["completed", "cancelled"].includes(e.status) && this.mayDependOn(e, task.id, task)) ?? []): boolean {
     const receipt = task.recoveryAdmission?.independent;
@@ -1709,6 +1721,8 @@ export class Harness {
    * (e.g. validator-continuation limit). Manual pause, questions, unresolved intents and
    * operator stop stay binding. Assessment is read-only: it neither resumes nor replays the child. */
   private supervisable(e: import("./execution.js").Execution): boolean {
+    // An observed CI run wakes this worker itself, exactly like a timed retry below.
+    if (this.opts.ciMonitored?.(e)) return false;
     // Timed recovery already has a dispatcher owner; never create a competing
     // parent repair/admission while that same child is waiting for its due time.
     const scheduledRetry = e.workerRetry && !e.recoveryReason &&
@@ -1778,7 +1792,7 @@ export class Harness {
     // Closure-only reassessment owners never run work, whichever path proposed an admission.
     for (const task of this.tasks(s)) if (task.closureOnly && task.recoveryAdmission) this.withdrawForRecheck(s, task);
     const candidates = this.tasks(s).filter(task => !task.backgroundPaused && this.taskAllowed(task) && task.recoveryEnrollment !== "held-legacy" && task.state === "active" && !task.closureOnly && task.recoveryAdmission && task.next?.trim() &&
-      !this.supersededByNewerTopic(s, task) && !this.hasPendingDependency(s.key, task.id) &&
+      !this.supersededByNewerTopic(s, task) && !this.hasPendingDependency(s.key, task.id) && !this.dispatcherOwnsNext(s.key, task.id) &&
       Number.isSafeInteger(task.depth) && task.depth >= 0 && (repetitions(task) < 20 || task.recoveryAdmission?.repetitionReviewed) &&
       (task.expiresAt === undefined || (Number.isSafeInteger(task.expiresAt) && task.expiresAt > this.now())));
     const scheduler = this.taskSchedulers.get(s.key) ?? new PriorityScheduler();
@@ -4571,7 +4585,7 @@ export class Harness {
       s.key !== "improvement:nightly" && !this.stoppingHostParents.has(s.key);
     if (!this.onStateChange || !eligible() || this.opts.externallyRecoveredSession?.(s.key) || this.conversationRetired(s.key) ||
         task.explicitBlocked || task.supervisorDecision?.dependencyHold ||
-        this.hasPendingDependency(s.key, task.id)) return;
+        this.hasPendingDependency(s.key, task.id) || this.dispatcherOwnsNext(s.key, task.id)) return;
     // Missing independent assessment never authorizes a working fallback.
     const retry = task.recoveryRetry;
     const invalidRetry = retry && (!Number.isSafeInteger(retry.attempts) || retry.attempts < 1 ||
@@ -5878,7 +5892,7 @@ export class Harness {
           // owns this boundary, but queueRunnableTask may now select another
           // admitted task. The previous task's admission remains intact.
           if (!s.queue.length) this.queueRunnableTask(s, targetId);
-          if ((input.source !== "host" || this.resultMandate(input)) && input.continuation?.state === "continue" && input.continuation.next && (repetitions(task ?? { depth: input.continuationDepth ?? 0 }) < 20 || task?.recoveryAdmission?.repetitionReviewed) && input.source !== "api" && s.key !== "improvement:nightly" && !s.key.startsWith("cron:") && !s.queue.length && !this.stopping && !this.hasPendingDependency(s.key, input.taskId)) {
+          if ((input.source !== "host" || this.resultMandate(input)) && input.continuation?.state === "continue" && input.continuation.next && (repetitions(task ?? { depth: input.continuationDepth ?? 0 }) < 20 || task?.recoveryAdmission?.repetitionReviewed) && input.source !== "api" && s.key !== "improvement:nightly" && !s.key.startsWith("cron:") && !s.queue.length && !this.stopping && !this.hasPendingDependency(s.key, input.taskId) && !this.dispatcherOwnsNext(s.key, targetId)) {
             s.queue.push({ id: task?.recoveryAdmission?.id ?? randomUUID(), sessionKey: s.key, source: "cron", replyTo: input.replyTo ?? s.replyTo,
               text: continuationRequest(task?.original ?? input.completionAnchor?.task ?? input.text, input.continuation.next),
               taskId: targetId,
@@ -6653,7 +6667,7 @@ export class Harness {
         if (plan?.state === "continue" && checkpoint?.state === "waiting" && checkpoint.wait &&
             assessmentEligible() && !this.paused && !this.stopping && !s.queue.length &&
             !assessmentAbort.signal.aborted && s.cancelling !== input &&
-            this.hasPendingDependency(s.key, input.taskId)) {
+            (this.hasPendingDependency(s.key, input.taskId) || this.dispatcherOwnsNext(s.key, input.taskId))) {
           independentlyResolved = true;
           input.continuation = checkpoint;
         }

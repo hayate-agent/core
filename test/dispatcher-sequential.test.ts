@@ -2611,6 +2611,31 @@ test('restart admits pending steering on the exact retained assessment without r
  await restored.dispatcher.start({schedule:false});assert.equal(restored.store.list()[0]!.status,'ready');
  assert.deepEqual(restored.store.list()[0]!.intent,held.intent);assert.equal(restored.calls.worker.length,0);
 });
+for(const restart of [false,true]) test('steering reaches a worker waiting on a CI run, recorded during the parent turn; stranded by an older version='+restart,{timeout:20000},async t=>{
+ let settled=false;
+ const script:Script={worker:()=>settled?'CI finished, delivered\nSTEP-STATUS: complete':'PR open, CI #1406 running\nSTEP-STATUS: progress: wait for CI #1406',
+  verdict:()=>settled?'{"state":"completed"}':'{"state":"waiting"}',ready:'{"state":"continue","next":"0"}'};
+ const f=await setup(t,script);
+ const held=await f.run('deliver the fix',{});
+ assert.equal(held.status,'paused',JSON.stringify(f.errors));assert.equal(held.diagnosticCode,'assessment-waiting');
+ const before=f.calls.worker.length;
+ let env=f;
+ if(restart){
+  await f.store.recordDecision('parent',held.id,'check-ci','CI #1406 finished, verify and deliver'); // no wake: the old behaviour
+  assert.equal(f.store.list()[0]!.status,'paused');
+  await f.dispatcher.stop();await f.harness.stop(1000);settled=true;
+  env=await setup(t,script,{home:f.home,file:f.file});
+  await env.dispatcher.start();
+ }else{
+  await f.store.beginTurn('turn','parent',undefined,'t');
+  await f.dispatcher.decide('parent',held.id,'check-ci','CI #1406 finished, verify and deliver');
+  assert.equal(f.calls.worker.length,before,'fenced while the parent turn runs');
+  settled=true;await f.store.settleTurn('turn','parent',{outbox:[],consumed:[]});await f.dispatcher.kick();
+ }
+ await env.dispatcher.waitForExecution(held.id);
+ const row=env.store.list().find(r=>r.id===held.id)!;
+ assert.equal(row.decisions?.[0]?.state,'applied',JSON.stringify([row.status,row.diagnosticCode,env.errors]));
+});
 test("six technical failures persist a technical blocker even if Main never receives it", async t => {
   let checks = 0;
   const env = await setup(t, { verdict: () => ++checks <= 6 ? 'invalid' : '{"state":"completed"}' });
