@@ -12,7 +12,7 @@ import { NativeSoftwareUpdates, softwareUpdatePolicy, updateCommand, type Update
 import { defaultConfig } from "../src/config.js";
 
 const revisions = { core: "a".repeat(40), plugins: "b".repeat(40), webui: "c".repeat(40) };
-async function fixture(options: { vendored?: boolean; tags?: string; history?: string; metadataFailure?: boolean; webuiRestart?: string[]; webuiEnabled?: boolean; mismatchedPairLock?: boolean; noAgentLink?: boolean; linkBuildFails?: boolean; noLock?: boolean; noWorkspace?: boolean; sharpMissing?: boolean; noWorkspaceLock?: boolean; noDashboard?: boolean; noDashboardLock?: boolean; pgMissing?: boolean } = {}) {
+async function fixture(options: { vendored?: boolean; tags?: string; history?: string; metadataFailure?: boolean; webuiRestart?: string[]; webuiEnabled?: boolean; mismatchedPairLock?: boolean; noAgentLink?: boolean; linkBuildFails?: boolean; noLock?: boolean; noWorkspace?: boolean; sharpMissing?: boolean; noWorkspaceLock?: boolean; noDashboard?: boolean; noDashboardLock?: boolean; pgMissing?: boolean; proc?: string } = {}) {
   const home = await mkdtemp(path.join(os.tmpdir(), "hy-update-"));
   const events: string[] = [], commands: Array<{ command: string; args: string[]; cwd: string; env?: NodeJS.ProcessEnv }> = [];
   let fail = "";
@@ -73,7 +73,7 @@ async function fixture(options: { vendored?: boolean; tags?: string; history?: s
     sources: Object.fromEntries(["core", "plugins", "webui"].map(repo => [repo, { repository: `https://forge.example/harness/${repo}.git` }])),
   } : {};
   const policy = softwareUpdatePolicy({ ...pairPolicy, ...(options.webuiRestart ? { webuiRestart: options.webuiRestart } : {}) });
-  const owner = new NativeSoftwareUpdates(home, policy, (event, detail) => events.push(event + ":" + detail), command, false, undefined, options.webuiEnabled ?? false);
+  const owner = new NativeSoftwareUpdates(home, policy, (event, detail) => events.push(event + ":" + detail), command, false, undefined, options.webuiEnabled ?? false, undefined, undefined, options.proc);
   await owner.open();
   const settled = async (expected: string = "prepared") => {
     for (const deadline = Date.now() + 20_000; Date.now() < deadline;) {
@@ -83,7 +83,7 @@ async function fixture(options: { vendored?: boolean; tags?: string; history?: s
     }
     throw Error("preparation did not settle");
   };
-  return { home, owner, events, commands, command, settled, fail: (value: string) => { fail = value; }, advanceCore: () => { heads.core = "d".repeat(40); }, cleanup: async () => { await owner.close(); await rm(home, { recursive: true, force: true }); } };
+  return { home, owner, events, commands, command, settled, fail: (value: string) => { fail = value; }, advanceCore: () => { heads.core = "d".repeat(40); }, advance: (component: keyof typeof revisions, revision: string) => { heads[component] = revision; }, cleanup: async () => { await owner.close(); await rm(home, { recursive: true, force: true }); } };
 }
 
 test("disabling WebUI next to an invalid unrelated setting is unknown, because the runtime keeps its last active settings", async () => {
@@ -681,5 +681,115 @@ test("a standalone WebUI gateway on an older leased release is restarted by the 
         assert.equal(f.owner.snapshot().phase, "activated");
       } finally { await f.cleanup(); }
     }
+  } finally { holder.kill(); }
+});
+
+/** Drives the owner exactly like production: hourly scheduled check with the default autoInstall policy. */
+async function scheduledOwner(f: Awaited<ReturnType<typeof fixture>>) {
+  let tick: (() => void) | undefined;
+  const original = globalThis.setTimeout;
+  globalThis.setTimeout = ((fn: () => void, ms: number) => { if (ms === 3600_000) { tick = fn; return { unref() {} } as never; } return original(fn, ms); }) as typeof setTimeout;
+  try { f.owner.start(); } finally { globalThis.setTimeout = original; }
+  assert.ok(tick, "scheduled check armed");
+  return async () => {
+    const before = f.owner.snapshot().requestId;
+    globalThis.setTimeout = ((fn: () => void, ms: number) => ms === 3600_000 ? { unref() {} } as never : original(fn, ms)) as typeof setTimeout;
+    try { tick!(); } finally { globalThis.setTimeout = original; }
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline;) {
+      const value = f.owner.snapshot();
+      if (value.requestId !== before && ["prepared", "activated", "failed"].includes(value.phase)) return value;
+      await new Promise(r => original(r, 5));
+    }
+    throw Error("scheduled check did not settle");
+  };
+}
+async function fakeProc(entries: Record<number, string | undefined>) {
+  const proc = await mkdtemp(path.join(os.tmpdir(), "hy-proc-"));
+  for (const [pid, cgroup] of Object.entries(entries)) {
+    if (cgroup === undefined) continue;
+    await mkdir(path.join(proc, pid), { recursive: true }); await writeFile(path.join(proc, pid, "cgroup"), cgroup);
+  }
+  return proc;
+}
+const userUnit = (unit: string, uid = process.getuid!()) => `0::/user.slice/user-${uid}.slice/user@${uid}.service/app.slice/${unit}\n`;
+
+test("the served WebUI unit is derived only from this user's own systemd services", async () => {
+  const { userServiceUnit } = await import("../src/software-updates.js");
+  const uid = process.getuid!();
+  const proc = await fakeProc({
+    10: userUnit("hayate-webui.service"), 11: `12:pids:/x\n1:name=systemd:/user.slice/user-${uid}.slice/user@${uid}.service/hayate-webui.service\n`,
+    12: userUnit("run-u42.scope"), 13: userUnit("hayate-webui.service", uid + 1), 14: "0::/system.slice/hayate-webui.service\n",
+    15: "0::/\n", 16: userUnit("evil;rm -rf.service"),
+  });
+  try {
+    assert.equal(await userServiceUnit(10, proc), "hayate-webui.service");
+    assert.equal(await userServiceUnit(11, proc), "hayate-webui.service", "cgroup v1 name=systemd hierarchy");
+    for (const pid of [12, 13, 14, 15, 16, 17, 1, 0, -3]) assert.equal(await userServiceUnit(pid, proc), undefined, `pid ${pid} is not a restartable user service`);
+  } finally { await rm(proc, { recursive: true, force: true }); }
+});
+
+test("scheduled automatic updates activate Core-only, WebUI-only and Plugin-only changes and restart the served WebUI from its lease; an unchanged check is a no-op", async () => {
+  const holder = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  const proc = await fakeProc({ [holder.pid!]: userUnit("hayate-webui.service"), [process.pid]: userUnit("hayate-agent.service") });
+  const f = await fixture({ webuiEnabled: true, proc });
+  try {
+    assert.equal(f.owner.policy.autoInstall, true); assert.equal(f.owner.policy.webuiRestart, undefined, "no host-specific restart wiring");
+    const leases = path.join(f.home, "software-updates/leases"); await mkdir(leases, { recursive: true });
+    const lease = (release: string) => writeFile(path.join(leases, `webui-${holder.pid}.json`), JSON.stringify({ component: "webui", pid: holder.pid, release }));
+    await lease("00000000-0000-4000-8000-000000000001");
+    const check = await scheduledOwner(f);
+    const restarts = () => f.commands.filter(c => c.command === "systemctl");
+    let expected = { ...revisions };
+    for (const [component, revision] of [[undefined, ""], ["core", "1".repeat(40)], ["webui", "2".repeat(40)], ["plugins", "3".repeat(40)]] as const) {
+      if (component) { f.advance(component, revision); expected = { ...expected, [component]: revision }; }
+      const before = restarts().length;
+      const prepared = await check();
+      assert.equal(prepared.phase, "prepared", `${component ?? "initial"} update is prepared`);
+      assert.equal(prepared.pendingSelection?.installation, "automatic", "activated without /update install");
+      assert.deepEqual(prepared.pendingSelection?.plan.revisions, expected);
+      assert.equal(restarts().length, before, "nothing is restarted before the old runtime exits");
+      await f.owner.afterExit();
+      const selected = JSON.parse(await readFile(path.join(f.home, "software-updates/selected.json"), "utf8"));
+      assert.deepEqual(selected.plan.revisions, expected);
+      assert.equal(await realpath(path.join(f.home, "software-updates/current")), await realpath(path.join(f.home, "software-updates/releases", selected.release)));
+      assert.deepEqual(restarts().slice(before).map(c => c.args), [["--user", "try-restart", "hayate-webui.service"]], "served WebUI restarted exactly once, after selection");
+      assert.match(f.owner.snapshot().detail, /activated WebUI restarted/);
+      await lease(selected.release); // the restarted gateway now serves the selected release
+    }
+    const before = restarts().length, selectedBefore = await readFile(path.join(f.home, "software-updates/selected.json"), "utf8");
+    const unchanged = await check();
+    assert.equal(unchanged.phase, "activated"); assert.equal(unchanged.pendingSelection, undefined);
+    await f.owner.afterExit();
+    assert.equal(await readFile(path.join(f.home, "software-updates/selected.json"), "utf8"), selectedBefore, "no reactivation");
+    assert.equal(restarts().length, before, "a gateway already serving the selection is not restarted");
+  } finally { holder.kill(); await f.cleanup(); await rm(proc, { recursive: true, force: true }); }
+});
+
+test("a derived WebUI restart never targets the owner's own unit, scopes, other users or system units; explicit webuiRestart keeps precedence", async () => {
+  const holder = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  const uid = process.getuid!();
+  try {
+    for (const cgroup of [userUnit("hayate-agent.service"), userUnit("run-u7.scope"), userUnit("hayate-webui.service", uid + 1), "0::/system.slice/hayate-webui.service\n", undefined]) {
+      const proc = await fakeProc({ [holder.pid!]: cgroup, [process.pid]: userUnit("hayate-agent.service") });
+      const f = await fixture({ webuiEnabled: true, proc });
+      try {
+        const leases = path.join(f.home, "software-updates/leases"); await mkdir(leases, { recursive: true });
+        await writeFile(path.join(leases, `webui-${holder.pid}.json`), JSON.stringify({ component: "webui", pid: holder.pid, release: "00000000-0000-4000-8000-000000000001" }));
+        await f.owner.request("update"); assert.equal((await f.settled()).phase, "prepared");
+        await f.owner.afterExit();
+        assert.equal(f.owner.snapshot().phase, "activated");
+        assert.equal(f.commands.filter(c => c.command === "systemctl").length, 0, `no restart for ${cgroup ?? "an unreadable cgroup"}`);
+      } finally { await f.cleanup(); await rm(proc, { recursive: true, force: true }); }
+    }
+    const proc = await fakeProc({ [holder.pid!]: userUnit("hayate-webui.service"), [process.pid]: userUnit("hayate-agent.service") });
+    const f = await fixture({ webuiEnabled: false, webuiRestart: ["launchctl", "kickstart", "-k", "gui/501/net.hayate.pi-webui"], proc });
+    try {
+      const leases = path.join(f.home, "software-updates/leases"); await mkdir(leases, { recursive: true });
+      await writeFile(path.join(leases, `webui-${holder.pid}.json`), JSON.stringify({ component: "webui", pid: holder.pid, release: "00000000-0000-4000-8000-000000000001" }));
+      await f.owner.request("update"); assert.equal((await f.settled()).phase, "prepared");
+      await f.owner.afterExit();
+      assert.equal(f.commands.filter(c => c.command === "launchctl").length, 1);
+      assert.equal(f.commands.filter(c => c.command === "systemctl").length, 0, "the configured command is the only restart");
+    } finally { await f.cleanup(); await rm(proc, { recursive: true, force: true }); }
   } finally { holder.kill(); }
 });

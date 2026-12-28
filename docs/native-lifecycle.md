@@ -231,7 +231,16 @@ naming that release. Pruning never removes a release held by a live lease
 When a live `webui` lease names an older release than the new selection,
 `softwareUpdates.webuiRestart` is also run for that separately supervised
 gateway; it then starts from `current` and its old release becomes prunable once
-no live lease remains. Without such a lease, behaviour is unchanged. Core's bundled plugins are active
+no live lease remains. Without a configured `webuiRestart`, the owner derives the
+restart from that lease itself: when the lease holder runs as a systemd **user**
+service of the same user (read from `/proc/<pid>/cgroup`), it runs
+`systemctl --user try-restart <unit>` once after `selected.json` and `current` are
+committed. The owner's own unit, scopes, system units, other users and processes
+without a supervising service are never touched. So every automatic activation -
+Core-, Plugins- or WebUI-only - reaches the served frontend without host-specific
+restart wiring; a gateway already serving the selected release is not restarted.
+An explicit `webuiRestart` stays the only restart when configured. Without such a
+lease, behaviour is unchanged. Core's bundled plugins are active
 with the replacement Core process.
 
 Preparation/status receipts survive owner restart. Interrupted preparation may be

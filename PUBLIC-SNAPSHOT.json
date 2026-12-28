@@ -1,5 +1,5 @@
 {
-  "contentDigest": "2fd3bc8d0ab2e63d14356b184529e06a10508046c1198538b71ef5ff946a5124",
+  "contentDigest": "b894d3a896d863585ad711455c080a22193ed361eaf45b7b898156b363850dfa",
   "files": [
     {
       "mode": "100644",
@@ -339,7 +339,7 @@
     {
       "mode": "100644",
       "path": "docs/native-lifecycle.md",
-      "sha256": "d647abb25180e793b00f0a186759647160480f8c097cc3b4c3a5d95145d773f7"
+      "sha256": "b67f8689daae773a89c31d88f386e13a8d2b98fa209ca236f279c8dd85c19c8f"
     },
     {
       "mode": "100644",
@@ -574,7 +574,7 @@
     {
       "mode": "100644",
       "path": "plugins.lock.json",
-      "sha256": "d758d9ccb23243b386c5be5e1b908e88d65e222e2c5ee7f88e9de7e65fa619e5"
+      "sha256": "24a8e496e650795eae9ce39cd2974d16996b4bf4eb3a8ef8f132fbdfaa819c0f"
     },
     {
       "mode": "100644",
@@ -1729,7 +1729,7 @@
     {
       "mode": "100644",
       "path": "src/software-updates.ts",
-      "sha256": "7c2d7eb68d705ddb2d68cfc68b4ac42146fc060df3eb613c635925befe38b0e1"
+      "sha256": "3257e3834924b1724350b125a9fc30f001b770d658042caecb9a2d735c8eeeab"
     },
     {
       "mode": "100644",
@@ -5054,7 +5054,7 @@
     {
       "mode": "100644",
       "path": "test/software-updates.test.ts",
-      "sha256": "ee60beaa86e847218f0600d820d32bfb325941012869c7037028983bb3e4bfc4"
+      "sha256": "4d19aecf1ca67a9099316fc03138f68bdd6bb35a06c11d8ecaf17a2efac2a11d"
     },
     {
       "mode": "100644",
@@ -6038,7 +6038,7 @@
     }
   ],
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
-  "pluginSHA": "3fbdf173bb1e4ad07c1430eaa55f555bbc3f879a",
+  "pluginSHA": "1ac4d561f998e35493649d74c57f17842bd9ab0a",
   "schema": 1,
-  "sourceSHA": "a12f0071bfb69a50865daa769cbf5577d93cc495"
+  "sourceSHA": "67138f99912542c2d470e0c511e505564f0b6579"
 }

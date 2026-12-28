@@ -58,6 +58,6 @@
     "wasm-tools-plugin.ts": "438c6ac8899e283e4268f51ef451275bf16a37b584db84ee8302a26200cc70de"
   },
   "repository": "https://git.vanillacore.net/harness/plugins",
-  "revision": "3fbdf173bb1e4ad07c1430eaa55f555bbc3f879a",
+  "revision": "1ac4d561f998e35493649d74c57f17842bd9ab0a",
   "schema": 1
 }
