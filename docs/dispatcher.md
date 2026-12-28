@@ -832,6 +832,19 @@ one checklist: what each sub-task does, which role and model it uses, and which
 steps are still pending. A chat turn's durable carrier (`turn:<sha256>`) is the
 chat turn itself and never appears as a job or order.
 
+## A finished report that awaits its timed reassessment
+
+When an assessment is deferred, the worker is `ready` with a retry time and belongs to
+the scheduler. The parent does not start a continuation for that task meanwhile;
+otherwise its takeover would fence the worker and back-to-back continuations would
+keep it fenced after the retry is due. The wait is bounded to ten minutes past the
+retry time. A stopped, expired or held worker stays under ordinary parent supervision,
+and operator messages are never delayed.
+
+`plugin_dispatch_plan_history` returns the status of each graph prerequisite. Reading
+one that has not completed returns `reportAvailable: false` with its status, not an
+error. Unknown or foreign references are still rejected.
+
 ## Steering a worker that waits for an external prerequisite
 
 A settled report held as `assessment-waiting` (for example an unfinished CI run)
