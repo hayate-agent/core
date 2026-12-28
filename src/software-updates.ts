@@ -71,6 +71,21 @@ export type WebuiActivation = "active" | "inactive" | "unknown";
 export function combineWebuiActivation(a: WebuiActivation, b: WebuiActivation): WebuiActivation {
   return a === "active" || b === "active" ? "active" : a === "unknown" || b === "unknown" ? "unknown" : "inactive";
 }
+/** The systemd user unit that supervises `pid`, from its cgroup (`/user.slice/user-<uid>.slice/user@<uid>.service/<slices>/<unit>.service`).
+ * Only services of this user's own manager qualify: no scopes (terminal/ad-hoc processes), no system units, no other users. */
+export async function userServiceUnit(pid: number, proc = "/proc", uid = process.getuid?.()): Promise<string | undefined> {
+  if (uid === undefined || !Number.isSafeInteger(pid) || pid <= 1) return undefined;
+  const text = await readFile(path.join(proc, String(pid), "cgroup"), "utf8").catch(() => "");
+  for (const line of text.split("\n")) {
+    const match = /^(?:0::|\d+:name=systemd:)(\/.*)$/.exec(line.trim());
+    if (!match) continue;
+    const parts = match[1]!.split("/").filter(Boolean);
+    if (parts[0] !== "user.slice" || parts[1] !== `user-${uid}.slice` || parts[2] !== `user@${uid}.service`) return undefined;
+    const unit = parts.slice(3).find(part => !part.endsWith(".slice"));
+    return unit && /^[A-Za-z0-9:_.@-]{1,200}\.service$/.test(unit) ? unit : undefined;
+  }
+  return undefined;
+}
 export async function webuiActivation(home: string): Promise<WebuiActivation> {
   try {
     const { loadConfig } = await import("./config.js");
@@ -150,7 +165,8 @@ export class NativeSoftwareUpdates {
     private readonly notify: (event: "available" | "prepared", detail: string) => void,
     private readonly runCommand: UpdateCommand = updateCommand, private readonly external = containerRuntime(), readonly baseline?: string,
     readonly webuiEnabled = false, readonly webuiState?: WebuiActivation,
-    private readonly observeWebui: (home: string) => Promise<WebuiActivation> = webuiActivation) {
+    private readonly observeWebui: (home: string) => Promise<WebuiActivation> = webuiActivation,
+    private readonly proc = "/proc") {
     this.directory = path.join(home, "software-updates");
   }
   private command(command: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv): Promise<string> {
@@ -556,8 +572,8 @@ export class NativeSoftwareUpdates {
   }
   /** Live processes started from a release publish `leases/<component>-<pid>.json` (the WebUI gateway and its detached PI
    * brokers keep loading code from it). Only leases of running processes count; a dead holder's lease is removed. */
-  private async liveLeases(): Promise<Array<{ component: string; release: string }>> {
-    const directory = path.join(this.directory, "leases"), live: Array<{ component: string; release: string }> = [];
+  private async liveLeases(): Promise<Array<{ component: string; release: string; pid: number }>> {
+    const directory = path.join(this.directory, "leases"), live: Array<{ component: string; release: string; pid: number }> = [];
     for (const name of await readdir(directory).catch(() => [] as string[])) {
       if (!/^[a-z-]{1,32}-[0-9]{1,10}\.json$/.test(name)) continue;
       const lease = await readFile(path.join(directory, name), "utf8").then(text => JSON.parse(text) as { pid?: unknown; release?: unknown; component?: unknown }, () => undefined);
@@ -565,7 +581,7 @@ export class NativeSoftwareUpdates {
           !name.startsWith(`${String(lease.component)}-${lease.pid}.`)) continue;
       let alive = true;
       try { process.kill(lease.pid as number, 0); } catch (error) { alive = (error as NodeJS.ErrnoException).code === "EPERM"; }
-      if (alive) live.push({ component: String(lease.component), release: lease.release });
+      if (alive) live.push({ component: String(lease.component), release: lease.release, pid: lease.pid as number });
       else await unlink(path.join(directory, name)).catch(() => {});
     }
     return live;
@@ -615,20 +631,35 @@ export class NativeSoftwareUpdates {
   /** The activated agent WebUI follows the new selection via its operator-configured
    * service manager. A separately supervised gateway that runs from an older managed
    * release (it holds a live `webui` lease) is equally restarted through the configured
-   * command. Disabled/unconfigured WebUI without such a lease is never touched; a failure
-   * keeps the committed Core selection and is reported in status. */
+   * command. Without a configured command the served gateway is found through that lease:
+   * its own systemd user service (never this owner's unit, a scope, a system unit or another
+   * user) is try-restarted once, so a WebUI-only update reaches the browser without any
+   * host-specific restart wiring. Disabled/unconfigured WebUI without such a lease is never
+   * touched; a failure keeps the committed Core selection and is reported in status. */
   private async restartWebui(): Promise<void> {
-    const argv = this.policy.webuiRestart;
-    if (!argv || this.stopped) return;
-    if (!this.webuiEnabled) {
-      const target = this.selection?.release;
-      const stale = (await this.liveLeases()).some(lease => lease.component === "webui" && lease.release !== target);
-      if (!stale || this.stopped) return;
+    if (this.stopped) return;
+    const target = this.selection?.release;
+    const stale = (await this.liveLeases()).filter(lease => lease.component === "webui" && lease.release !== target);
+    if (this.stopped) return;
+    let commands: string[][];
+    if (this.policy.webuiRestart) {
+      if (!this.webuiEnabled && !stale.length) return;
+      commands = [this.policy.webuiRestart];
+    } else {
+      const own = await userServiceUnit(process.pid, this.proc);
+      const units = new Set<string>();
+      for (const lease of stale) {
+        const unit = await userServiceUnit(lease.pid, this.proc);
+        if (unit && unit !== own) units.add(unit);
+      }
+      commands = [...units].sort().map(unit => ["systemctl", "--user", "try-restart", unit]);
     }
+    if (!commands.length || this.stopped) return;
     const session = Object.fromEntries(["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]
       .flatMap(name => process.env[name] ? [[name, process.env[name]!]] : []));
     try {
-      await this.runCommand(argv[0]!, argv.slice(1), this.directory, session, AbortSignal.any([this.abort.signal, AbortSignal.timeout(60000)]));
+      for (const argv of commands)
+        await this.runCommand(argv[0]!, argv.slice(1), this.directory, session, AbortSignal.any([this.abort.signal, AbortSignal.timeout(60000)]));
       await this.save({ detail: "Old runtime exited; replacement installation selected; activated WebUI restarted" });
     } catch {
       await this.save({ detail: "Old runtime exited; replacement installation selected; activated WebUI restart failed" });
