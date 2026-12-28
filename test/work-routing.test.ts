@@ -383,6 +383,16 @@ test('coordinator redirects once, denies unknown tools and forbidden changes wit
   assert.ok(!allowsPlan(route, { ...route, roleModels: { simple: 'p/strong' } }, 'p/cheap'));
   assert.ok(!allowsPlan(route, { ...route, decisions: 'a'.repeat(64) }));
 });
+test('automatic continuation can inspect decisions status without a matching turn owner', () => {
+  const guard = new CoordinationGuard();
+  const continuation = { ...msg('continue'), id: 'new-turn', source: 'cron' as const, taskId: 'turn:original' };
+  guard.guard(continuation, 'plugin_dispatch', { action: 'status', id: 'mine' }, true);
+  guard.guard(continuation, 'plugin_dispatch_decisions', { action: 'status', id: 'mine' }, true);
+  for (const action of ['read', 'consolidate']) {
+    assert.throws(() => new CoordinationGuard().guard(continuation, 'plugin_dispatch_decisions', { action, id: 'mine' }, true));
+  }
+  assert.throws(() => new CoordinationGuard().guard(continuation, 'plugin_dispatch', { action: 'decide', id: 'mine' }, true));
+});
 test('coordinator can clarify and inspect its execution without taking over or replacing it', () => {
   const guard = new CoordinationGuard();
   const current = { ...msg('Nochmal!'), id: 'auth', operatorSurface: true as const };
@@ -394,7 +404,10 @@ test('coordinator can clarify and inspect its execution without taking over or r
   const owned = (tool: string, action: string, id = 'mine') => guard.guard({ ...current, source: 'host' }, tool, { action, id }, true, { id: 'mine', plannedRoute });
   assert.throws(() => guard.guard({ ...current, source: 'host' }, 'plugin_dispatch', { action: 'decide', id: 'fixed' }, true, { id: 'fixed' }));
   owned('plugin_dispatch', 'decide');
-  for(const action of ['status','read','consolidate']) {
+  owned('plugin_dispatch_decisions', 'status');
+  // Status checks conversation ownership in the plugin, not the turn owner.
+  owned('plugin_dispatch_decisions', 'status', 'other');
+  for(const action of ['read','consolidate']) {
     owned('plugin_dispatch_decisions',action);
     assert.throws(()=>owned('plugin_dispatch_decisions',action,'other'));
   }

@@ -1,5 +1,5 @@
 {
-  "contentDigest": "b894d3a896d863585ad711455c080a22193ed361eaf45b7b898156b363850dfa",
+  "contentDigest": "b8df083406d998a9e0396282f59c37f2f79b3f7e75ddacfa2861611698cb632d",
   "files": [
     {
       "mode": "100644",
@@ -1894,7 +1894,7 @@
     {
       "mode": "100644",
       "path": "src/work-routing.ts",
-      "sha256": "f59da7d69d1a753592d3942b5ee920166f169f621974d4497dbafb039cac6b7a"
+      "sha256": "d09ddcf4a280ce72ccae0bb8c8ebb83a4bf4c0a87680b670b25b2c9f10123b51"
     },
     {
       "mode": "100644",
@@ -2759,7 +2759,7 @@
     {
       "mode": "100644",
       "path": "test/dispatch-decisions-plugin.test.ts",
-      "sha256": "6d0c1a5d9cf00b88f155ffb81f7cba5b6b64b9dfe654fb97295d1be55c271883"
+      "sha256": "f997a59aa3183f8bb4d4600b5281dcabb9582f6dbefaf582a435c17c5c6a889f"
     },
     {
       "mode": "100644",
@@ -5529,7 +5529,7 @@
     {
       "mode": "100644",
       "path": "test/work-routing.test.ts",
-      "sha256": "720a42d847dec9aef8997317e1ac768c95aa34e6117f0b293916699780bbb031"
+      "sha256": "f24c394181b69a6b13f1b8b7b57da90c33a46888dcf06b3bac2036e91e685e75"
     },
     {
       "mode": "100644",
@@ -6040,5 +6040,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "1ac4d561f998e35493649d74c57f17842bd9ab0a",
   "schema": 1,
-  "sourceSHA": "67138f99912542c2d470e0c511e505564f0b6579"
+  "sourceSHA": "70522670e1f0c4b3e16264b1f1e4e664133db445"
 }
