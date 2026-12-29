@@ -2395,8 +2395,7 @@ test("novel read results remain bounded; explicit parent evidence admits more wo
   let checks = 0, released = false;
   const env = await setup(t, { toolEvents: () => [{ name: "read", detail: "receipt", result: `verified receipt ${checks}` }],
     verdict: () => ++checks > 2 && released ? '{"state":"completed"}' : '{"state":"continue","next":"Inspect the receipt"}' }, { manualProgress: true });
-  let task = await env.run("inspect distinct receipts");
-  task = await env.retry(task.id);
+  const task = await env.run("inspect distinct receipts");
   assert.equal(task.diagnosticCode, "assessment-stalled");
   assert.equal(env.calls.worker.length, 2); assert.equal(task.assessmentRetryAt, undefined);
   const restored = await setup(t, { verdict: () => assert.fail("no assessment without a new admission") }, { home: env.home, file: env.file });
@@ -2510,15 +2509,32 @@ test("novel successful reads never reset semantic pacing without assessed progre
     worker: () => `Different prose ${turns}\nSTEP-STATUS: complete`,
     verdict: () => ++checks < 5 ? JSON.stringify({ state: "continue", next: `Different request ${checks}` }) : '{"state":"completed"}',
   }, { manualProgress: true });
-  let task = await env.run("read existing receipts only");
-  assert.equal(state(task.checkpoint).progress?.stalls, 1);
-  task = await env.retry(task.id);
-  assert.equal(state(task.checkpoint).progress?.stalls, 2);
-  task = await env.retry(task.id);
+  const task = await env.run("read existing receipts only");
   assert.equal(state(task.checkpoint).progress?.stalls, 3, "new read output does not reset stagnation");
-  task = await env.retry(task.id);
-  assert.equal(turns, 4);
+  assert.equal(turns, 4, "the stall limit ends the dispute, without a pause between the rounds");
   assert.equal(task.diagnosticCode, "assessment-stalled");
+});
+
+test("a finished report that was refused once is judged again immediately, not after a pause", async t => {
+  let checks = 0;
+  const env = await setup(t, { worker: () => "Measured once, table attached\nSTEP-STATUS: complete",
+    toolEvents: () => [{ name: "bash", detail: "date; uptime", result: "load average: 0.93" }],
+    verdict: () => ++checks === 1 ? '{"state":"continue","next":"Show the receipt"}' : '{"state":"completed"}' }, { manualProgress: true });
+  const task = await env.run("measure once");
+  assert.equal(task.assessmentRetryAt, undefined);
+  assert.equal(task.status, "completed"); assert.equal(checks, 2); assert.equal(env.calls.worker.length, 2);
+});
+for (const calls of [1, 20]) test(`the validator sees every tool result of a step under a long mandate; calls=${calls}`, async t => {
+  const validators = new ValidatorRegistry(); let seen = "";
+  validators.register({ apiVersion: 1, name: "bounded", version: 1, requiresModel: false, maxPromptBytes: 24000, maxAuthorityPromptBytes: 56000,
+    async assess(request) { seen = request.promptText; return { state: "completed" }; } });
+  validators.select("bounded");
+  const env = await setup(t, { worker: () => "Done\nSTEP-STATUS: complete",
+    toolEvents: () => Array.from({ length: calls }, (_, i) => ({ name: "bash", detail: `command ${i}`, result: `result-${i}-of-run ${"r".repeat(300)}` })) }, { validators });
+  const mandate = Array.from({ length: 60 }, (_, i) => `Requirement ${i} of this delivery with its own wording and limits.`).join("\n");
+  assert.equal((await env.run("deliver", { original: mandate })).status, "completed");
+  for (let i = 0; i < calls; i++) assert.ok(seen.includes(`result-${i}-of-run`), `result ${i} reaches the validator`);
+  assert.ok(Buffer.byteLength(seen) <= 56000);
 });
 
 test("no-progress pacing survives restart; due continuation executes once and manual cancellation wins", async t => {
@@ -2702,9 +2718,7 @@ test("uncertain assessment can request exact read-only facts from the same worke
   await env.dispatcher.answer("parent", task.id, task.question!.id, "Read-only receipt inspection is within the original task; no mutations");
   await env.dispatcher.waitForExecution(task.id);
   task = env.store.list()[0]!;
-  assert.equal(task.status, "ready", "tool-free correction is paced even after independent admission");
-  task = await env.retry(task.id);
-  assert.equal(task.status, "completed");
+  assert.equal(task.status, "completed", "a finished report is judged at once");
   assert.equal(env.calls.worker.length, 2);
   assert.match(env.calls.worker[1]!.prompt, /Read the existing receipt, no mutation/);
 });
@@ -3460,7 +3474,7 @@ test(`upgrade holds stalled progress report despite novel review (${rounds}/${st
 
 test("token drain: legacy receipt-only correction budget survives upgrade without a fresh batch", async t => {
   const env = await setup(t, {
-    worker: () => "unchanged evidence\nSTEP-STATUS: complete",
+    worker: () => "unchanged evidence\nSTEP-STATUS: blocked: inspecting",
     verdict: '{"state":"continue","next":"Read the same report again"}',
   }, { manualProgress: true });
   let task = await env.run("Verify retained evidence");

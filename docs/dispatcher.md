@@ -832,6 +832,17 @@ one checklist: what each sub-task does, which role and model it uses, and which
 steps are still pending. A chat turn's durable carrier (`turn:<sha256>`) is the
 chat turn itself and never appears as a job or order.
 
+## What the step validator sees, and when
+
+The routine prompt budget (24 kB) is mostly instruction and mandate. If it would drop any retained tool call, the
+prompt is rendered again with the provider's authority ceiling (56 kB), so a finished step is not returned for proof
+the host already holds. Up to 36 calls are kept per turn and step. Batches that look like they contain credentials
+are still withheld completely.
+
+A report ending in `STEP-STATUS: complete` is judged immediately, also after an earlier refusal. The limits on
+corrections without verified progress are unchanged and still end a dispute. Unfinished reports without new
+evidence keep their increasing pause.
+
 ## Follow-up messages about an open worker
 
 A message such as "status?" or "faster!" is an order of its own while the worker belongs to an earlier message.

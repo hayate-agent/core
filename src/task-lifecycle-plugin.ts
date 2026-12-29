@@ -135,7 +135,9 @@ export function taskLifecyclePlugin(harness: Harness, authorize: (key: string, p
           const evidence = typeof args.evidence === "string" ? args.evidence.trim() : "";
           if (!evidence || evidence.length > 8000) throw Error("Closing in an automatic continuation requires `evidence` (1-8000 characters) of the completed outcome");
           const verdict = await closeByEvidence(ctx.sessionKey, { order: { id: task.id, generation: task.generation, revision: task.revision,
-            original: task.original, sources: task.sources, technical: task.technical, plan: task.plan }, evidence }, ctx.signal);
+            original: task.original, sources: task.sources, technical: task.technical, plan: task.plan,
+            // The same host-captured messages the automatic closure check sees: a correction is its own order in the store.
+            laterOperatorMessagesSameConversation: store.laterOperatorInput(ctx.sessionKey, { id: task.id, generation: task.generation }) }, evidence }, ctx.signal);
           ctx.signal?.throwIfAborted();
           if (verdict !== true) {
             const reason = typeof verdict === "object" ? verdict.reason.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 300) : "";

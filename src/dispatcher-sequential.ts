@@ -2181,13 +2181,14 @@ ${answerContext}${STEP_STATUS_CONTRACT}${reportOnly ? "" : questionContract}`, r
           // Only the NEXT independent assessment can credit this correction.
           // Raw tool-result novelty cannot reset stalls or evict milestone history.
           progress.stalls = Math.min(Number.MAX_SAFE_INTEGER, progress.stalls + 1);
-          // A first completion is ready to verify now, not a failed retry.
-          const firstComplete = stepStatus(reply) === 'complete' && stepStatus(previousReport) !== 'complete';
+          // A finished report is ready to verify now, also after an earlier one was refused. Waiting changes nothing
+          // about it; the stall limits above still end a dispute, they do not need a pause to do so.
+          const finished = stepStatus(reply) === 'complete';
           // A fresh worker result is not a failed validation. Judge its evidence now;
           // only an independent verdict can grant credit or authorize another turn.
           const pendingWork = isProgressReport(reply) && more.tools > 0 &&
             more.evidence?.some(event => !event.error) && currentOutcome !== priorAssessment?.outcomeDigest;
-          const nextAt = milestoneAdvanced || reportOnly || firstComplete || pendingWork ||
+          const nextAt = milestoneAdvanced || reportOnly || finished || pendingWork ||
             (unexecuted && !more.tools && !!reply.trim() && !stepStatus(reply))
             ? undefined : Date.now() + assessmentRetryDelay(progress.stalls);
           // Persist the settled correction, progress history and due time together

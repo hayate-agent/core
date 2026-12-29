@@ -1,5 +1,5 @@
 {
-  "contentDigest": "786424bd4bfdb10cff2abd0d6202061c6639968d834acf57fb09f475ecac095e",
+  "contentDigest": "863378336d82c2f6208e42d6901b294dc2aeb77f97025c404cdb24cbea07798f",
   "files": [
     {
       "mode": "100644",
@@ -154,7 +154,7 @@
     {
       "mode": "100644",
       "path": "docs/dispatcher.md",
-      "sha256": "636432a9ac2e29228f2b569a4c9d640cbdcde6094d92e3868b1e815b14a6ba64"
+      "sha256": "75f78a4a67e9cb618ea9f2f9477ae80b76f7ef582ae744249b246e1806452fe4"
     },
     {
       "mode": "100644",
@@ -834,7 +834,7 @@
     {
       "mode": "100644",
       "path": "src/completion-check.ts",
-      "sha256": "6b8c433281d4c1089a9b6ab1fadab180c3e7246a7928827d06e71ae0c0da6c3a"
+      "sha256": "72d849214a888b5d2898bf3f12c55d13e39f2bbb65d52d71bc81041b64231a04"
     },
     {
       "mode": "100644",
@@ -1009,12 +1009,12 @@
     {
       "mode": "100644",
       "path": "src/dispatcher-runtime.ts",
-      "sha256": "13f12765b45b1cfd592e301f84bb07b47cb9a16104d7bfc11a75677f61ebc202"
+      "sha256": "df700a8bca525518cf1094992f548ce03b6bd10ca8eede3b79a04b62f362258f"
     },
     {
       "mode": "100644",
       "path": "src/dispatcher-sequential.ts",
-      "sha256": "d015ed367e881e8b5262148e719ad4c66122504c12defc33cca53ada8ba2f533"
+      "sha256": "20c1cefeb40f243ea87ef337fb28f111e8a0e8f799c67ff55164ed9b00fc0810"
     },
     {
       "mode": "100644",
@@ -1794,12 +1794,12 @@
     {
       "mode": "100644",
       "path": "src/task-lifecycle-plugin.ts",
-      "sha256": "2f3485c43ab1a5442938b87af03a0f79ee7cf988f0e6d9883a39a3f3befa17bf"
+      "sha256": "cd5de06ed222551ec44321c6def24b4629fc898d04f00f24821a9c05336ab569"
     },
     {
       "mode": "100644",
       "path": "src/task-lifecycle-review.ts",
-      "sha256": "966c45878ae18eda87e32a6029ccdc13dd5f7b6143375770f10789556a9d7b61"
+      "sha256": "b7919634ee887c53df177ad6c8c77edf62c62dcc59d6b162d74c650453b8cc18"
     },
     {
       "mode": "100644",
@@ -2879,7 +2879,7 @@
     {
       "mode": "100644",
       "path": "test/dispatcher-sequential.test.ts",
-      "sha256": "ac34e31be96b091b382406806f7bb3f03d7818e3fec4e072dff449266cef4391"
+      "sha256": "68530e8ae34311c7eb10208d066a8472093219e50c681f67d708abbeb1651b18"
     },
     {
       "mode": "100644",
@@ -5234,7 +5234,7 @@
     {
       "mode": "100644",
       "path": "test/task-lifecycle-plugin-regression.test.ts",
-      "sha256": "d12f72a1e5fdb7ba5580a9fa53701788dd1275a891a7d3908270048dae43f63f"
+      "sha256": "11335c70bf0a630c07814e084a26e1f400c53c49ac0d9a4264d91e8ec3649496"
     },
     {
       "mode": "100644",
@@ -6050,5 +6050,5 @@
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
   "pluginSHA": "1ac4d561f998e35493649d74c57f17842bd9ab0a",
   "schema": 1,
-  "sourceSHA": "63c1ebcc76f90b8e46eceb90bf21ab3a18d6d91a"
+  "sourceSHA": "fadcdf3da0c0111bf92c21779923b4a1ec987a07"
 }
