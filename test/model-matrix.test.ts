@@ -235,6 +235,33 @@ test("/btw and /bg inherit the mode of their chat", async (t) => {
     await harness.stop(0);
   }
 });
+test('Auto reselects Main per task; local classification, context filtering and explicit modes remain independent', t => {
+  const home = mkdtempSync(join(tmpdir(), 'auto-main-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const models = ['opus','astra','sonnet','flash','speed'].map((id,i) => ({
+    id, ref:'p/'+id, location:i<3?'cloud':'cluster', trusted:i>=3, frontier:i<3, family:i===1?'gpt':'claude', modes:['text'],
+    ratings:{intelligence:[5,5,4,3,2][i],reasoning:[5,5,4,3,2][i],planning:[5,5,4,3,2][i],speed:[3,4,4,2,3][i]},
+  }));
+  const profiles=['default','local','frontier'].map(id=>({id:'hayate-'+id,scope:'any',weights:{},minimum:{},roles:{speed:'speed'}}));
+  writeFileSync(join(home,'model-matrix.json'),JSON.stringify({enabled:true,profile:'hayate-default',models,profiles}));
+  const policy=new ModelMatrix(home), refs=new Set(models.map(m=>m.ref));
+  assert.equal(policy.mainClassifier('chat',refs),'p/flash');
+  for(const initial of ['p/opus','p/astra']){
+    const light=policy.choose('chat',initial,refs,false,false,false,'simple');
+    assert.equal(light,'p/speed');
+    assert.equal(policy.choose('chat',light!,refs,false,false,false,'medium'),'p/sonnet');
+    assert.equal(policy.choose('chat',light!,refs,false,false,false,'high'),'p/astra');
+    assert.equal(policy.choose('chat',initial,refs,true,false,false,'simple'),'p/astra');
+    assert.equal(policy.choose('chat',initial,refs,false,false),'p/sonnet');
+    assert.equal(policy.choose('chat',initial,new Set(['p/opus','p/astra']),false,false,false,'simple'),'p/astra');
+  }
+  policy.command('chat','mode','frontier');
+  assert.equal(policy.mainClassifier('chat',refs),undefined);
+  assert.equal(policy.choose('chat','p/flash',refs,false,false,false,'simple'),'p/astra');
+  policy.command('chat','mode','confidential');
+  assert.equal(policy.mainClassifier('chat',refs),undefined);
+  assert.equal(policy.choose('chat','p/astra',refs,true,false,false,'high'),'p/flash');
+});
 test("routing policy survives restart per chat, failover respects scope, cooldown and ZDR", (t) => {
   const home = mkdtempSync(join(tmpdir(), "hayate-matrix-"));
   t.after(() => rmSync(home, { force: true, recursive: true }));

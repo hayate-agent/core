@@ -341,15 +341,16 @@ export function reviseOpenPlan(state: SequentialState, raw: string, revision: nu
   if (!Number.isSafeInteger(revision) || revision <= (state.plannedRevision ?? 0) || raw.length > 32000) return;
   try {
     const edits = JSON.parse(raw.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1'));
-    if (!Array.isArray(edits?.updates) || Object.keys(edits).length !== 1 || edits.updates.length > state.plan.length) return;
+    if (!Array.isArray(edits?.updates) || edits.updates.length > state.plan.length) return;
     const next = structuredClone(state), seen = new Set<number>();
     for (const edit of edits.updates) {
-      if (!edit || Object.keys(edit).length !== 2 || !Number.isSafeInteger(edit.id) || seen.has(edit.id) ||
-          typeof edit.task !== 'string' || !edit.task.trim() || edit.task.length > 4000) return;
+      // Models echo supplied fields such as evidence. Only id and task are read,
+      // so extra fields change nothing and are no reason to drop the revision.
+      if (!edit || !Number.isSafeInteger(edit.id) || seen.has(edit.id) || typeof edit.task !== 'string' || !edit.task.trim()) return;
       const slot = next.stepIds ? next.stepIds.indexOf(edit.id) : edit.id;
       if (slot < next.outcomes.length || !next.plan[slot]) return;
       seen.add(edit.id);
-      next.plan[slot]!.task = edit.task.trim();
+      next.plan[slot]!.task = edit.task.trim().slice(0, 4000);
     }
     next.plannedRevision = revision;
     // A selected candidate can retain its admission marker during assessment.
@@ -1823,6 +1824,13 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
           const ownershipKey = createHash('sha256').update(JSON.stringify([stepId, decisionRevision, contract.version])).digest('hex');
           const receipt = priorAssessment?.receipt;
           if (receipt && (receipt.criteria !== contract.version || receipt.report !== currentOutcome)) throw new ExecutionAssessmentStalled('Assessment scope changed');
+          // Steering newer than an unfinished report is the next action. Judging the
+          // old report first can only delay or refuse it. One turn per revision; the
+          // new report is then assessed as usual.
+          const steered = !!priorAssessment && !!task.plannedRoute && !task.graph && !task.fixedRead && claimed !== 'complete' &&
+            !priorAssessment.effectsUnknown && !priorAssessment.reopenedReviewOnly && !priorAssessment.mainClarification &&
+            state.plannedRevision === decisionRevision && (state.correction?.decisionRevision ?? 0) < decisionRevision &&
+            (decisions.at(-1)?.recordedAt ?? 0) > (deps.store.list(task.parent).find(row => row.id === task.id)?.lastWorkerReportAt ?? Infinity);
           const exhaust = async (): Promise<never> => {
             const a = (state as SequentialState).assessment!;
             delete a.nextAt;
@@ -1836,7 +1844,7 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
           const migratedReview = receipt?.privateReview===true && receipt.attempts===6 && receipt.invalid===6 &&
             priorAssessment?.failure?.cause==='invalid_shape' && deps.validators?.current?.name==='typesafe-dispatch' &&
             state.assessmentPolicy===assessmentPolicyStamp(deps.validators,deps.roles(),STEP_VALIDATION_TIMEOUT_MS);
-          if (exhaustedLegacyFormat || receipt?.owner || receipt && receipt.attempts >= 6 && !migratedReview && !(receipt.attempts === 6 && receipt.timeoutRecovery && receipt.timeoutJudge && priorAssessment?.failure?.cause === 'timeout') && !receipt.result && priorAssessment?.diagnostic !== 'inconclusive') return exhaust();
+          if (!steered && (exhaustedLegacyFormat || receipt?.owner || receipt && receipt.attempts >= 6 && !migratedReview && !(receipt.attempts === 6 && receipt.timeoutRecovery && receipt.timeoutJudge && priorAssessment?.failure?.cause === 'timeout') && !receipt.result && priorAssessment?.diagnostic !== 'inconclusive')) return exhaust();
           // Only the validator pinned at admission and still approved by the
           // live route may see a bound report. No reviewer/default escalation.
           const timeoutJudge = task.plannedRoute?.matrix?.alternateReviewer;
@@ -1879,11 +1887,17 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
           const freshReopenedClarification = priorAssessment?.reopenedReviewOnly === true &&
             decisionRevision > (priorAssessment.decisionRevision ?? 0) && !state.correction?.reportOnly;
           let clarifyReopenedReport = false;
-          if (priorAssessment?.nextAt !== undefined && priorAssessment.nextAt > Date.now() && decisionRevision <= (priorAssessment.decisionRevision ?? 0)) {
+          if (!steered && priorAssessment?.nextAt !== undefined && priorAssessment.nextAt > Date.now() && decisionRevision <= (priorAssessment.decisionRevision ?? 0)) {
             if (!context.deferAssessment) return block("Assessment retry scheduler unavailable; retained evidence requires reconciliation.");
             await context.deferAssessment(priorAssessment.nextAt);
           }
-          {
+          if (steered) {
+            const criterion = contract.criteria[0]!;
+            validation = undefined;
+            verdict = { state: 'continue', next: 'Carry out parent steering revision ' + decisionRevision + ' now, within the original mandate. The last report predates it.',
+              acceptance: { contractVersion: contract.version, criterionId: criterion.id, observed: 'The last report predates steering revision ' + decisionRevision, missing: step.evidence.slice(0, 1000) } };
+            if (state.progress) state.progress.stalls = 0;
+          } else {
             await authorize();
             const attempt = Math.min(Number.MAX_SAFE_INTEGER, (priorAssessment?.attempts ?? 0) + 1);
             let nextAt = Date.now() + assessmentRetryDelay(attempt);
@@ -2030,7 +2044,7 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
           if (state.progress && decisionRevision > (priorAssessment?.decisionRevision ?? 0)) state.progress.stalls = 0;
           const note = reportOnly
             ? "Fresh parent facts or a reviewer have raised a consistency question; your previous report is missing a final status or says blocked. This proposal is NOT proof of success or permission. Using EXISTING facts ONLY, no tools, reconcile the contradiction: return STEP-STATUS complete only if every required outcome is actually satisfied. Reporting a failed required test is not passing it. If required outcomes still fail or approval is absent, state that explicitly and keep STEP-STATUS blocked. Never manufacture success, weaken the requirement or repeat effects."
-            : await checkedHint((verdict?.next ?? "").slice(0, 1500));
+            : steered ? verdict!.next! : await checkedHint((verdict?.next ?? "").slice(0, 1500));
           const guarded = note === PLAN_ONLY;
           // Only a scope-checked, independently requested correction can use
           // this lane. No tool ever ran in this episode; nothing to replay.
@@ -2146,7 +2160,7 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
           await context.checkpoint(JSON.stringify(correction), undefined, decisionRevision, milestoneAdvanced ? "milestone" : undefined);
           state = correction;
           if (guarded) await context.status?.('Handlungsvorschlag nicht bestätigt. Nachweise bleiben erhalten; keine zusätzliche Freigabe.').catch(()=>{});
-          await context.status?.(`Schritt ${index + 1}/${state.plan.length}: Validator verlangt Fortsetzung desselben Schritts (Runde ${round + 1}).`).catch(() => {});
+          await context.status?.(`Schritt ${index + 1}/${state.plan.length}: ${steered ? `Neue Anweisung (Revision ${decisionRevision}) wird jetzt ausgeführt` : `Validator verlangt Fortsetzung desselben Schritts (Runde ${round + 1})`}.`).catch(() => {});
           await authorize();
           routeTrace()?.mark('correction',task.id,route.model);
           deps.resetTurn(key);
