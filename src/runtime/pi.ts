@@ -1,5 +1,6 @@
 import { notionAction, notionOutcome, type OutboundReceipts } from "../outbound-receipts.js";
 import { matrixOrigin } from '../model-matrix.js';
+import { applyCentralCatalog } from '../central-catalog.js';
 import { workerRequest, payloadSize, type RequestMetric } from '../worker-request.js';
 import { workerCheckpoint } from '../worker-continuity.js';
 import { guardGlimmer, nativeOnly, coordinatorEvidence, coordinatorExcerpt } from './glimmer-tools.js';
@@ -1058,6 +1059,7 @@ export class PiRuntime implements AgentRuntime {
   readonly name = "pi";
   private modelsRuntime?: ModelRuntime;
   private modelsLoading?: Promise<ModelRuntime>;
+  private catalogSync: Promise<void> = Promise.resolve();
   private resourceRevision = 0;
   private modelRevision = 0;
   private modelReloadFailed = false;
@@ -1111,7 +1113,12 @@ export class PiRuntime implements AgentRuntime {
       try { this.modelsRuntime = await this.modelsLoading; }
       finally { this.modelsLoading = undefined; }
     }
-    return this.modelsRuntime;
+    // Serialized: concurrent callers must not register the same provider twice.
+    const runtime = this.modelsRuntime;
+    this.catalogSync = this.catalogSync.then(() => applyCentralCatalog(runtime, this.opts.matrix))
+      .catch(error => { console.error("[models] central catalog not applied: " + (error instanceof Error ? error.message : "invalid catalog")); });
+    await this.catalogSync;
+    return runtime;
   }
 
   /** Trusted MCP transport credential resolver; never exposed as a model tool. */
@@ -1139,6 +1146,7 @@ export class PiRuntime implements AgentRuntime {
         const models = await this.loadModelRuntime();
         // Keep the shared SDK object: existing sessions also hold this instance.
         const result = await models.refresh({ allowNetwork: false });
+        await applyCentralCatalog(models, this.opts.matrix, true);
         if (result.aborted || result.errors.size || models.getError()) throw Error("Invalid model catalog");
         this.modelReloadFailed = false;
         this.modelRevision++;

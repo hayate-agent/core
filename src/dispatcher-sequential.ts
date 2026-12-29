@@ -704,6 +704,8 @@ export interface SequentialDeps {
   retainedRoles?: (task: Readonly<Execution>) => ModelRoles | undefined;
   fixedAllowed?: (task: Readonly<Execution>) => boolean;
   planAllowed?: (task: Readonly<Execution>, model?: string) => boolean;
+  /** Operator-visible planning or acceptance in progress; returns the end of that phase. */
+  phase?: (task: Readonly<Execution>, label: string, pair: ModelPair, stepId?: number) => () => void;
   /** Only operator conversations that can receive and answer a proposal. */
   swarmEligible?: (task: Readonly<Execution>) => boolean;
   /** Execution workspace used to resolve member write targets on the real filesystem. */
@@ -1241,7 +1243,9 @@ export function sequentialStrategy(base: SequentialDeps): DispatcherStrategy {
         const retryPrompt = task.planningRetry?.failure === 'invalid-plan'
           ? 'Your previous response failed plan validation. Return a compact JSON object only, with the exact fields and limits below.\n' +
             planPrompt(planningInput, memory, promptLimit, approval) : undefined;
-        const text = await plan(runtime, planningInput, requested, context.signal, owned, actual => { observed = actual; }, 60000, memory, promptLimit, approval, retryPrompt);
+        const shown = deps.phase?.(task, 'Plan wird erstellt', requested);
+        const text = await plan(runtime, planningInput, requested, context.signal, owned, actual => { observed = actual; }, 60000, memory, promptLimit, approval, retryPrompt)
+          .finally(() => shown?.());
         routeTrace()?.mark('plan-end', task.id, observed?.model);
         await authorize();
         if (text === "unsupported") return block(`Planer-HTTP unterstützt die dispatcher-Rolle ${requested.model ?? "?"}${requested.thinking ? `/${requested.thinking}` : ""} nicht (API, Thinking oder Authentisierung); kein Ersatzmodell.`);
@@ -1381,8 +1385,10 @@ export function sequentialStrategy(base: SequentialDeps): DispatcherStrategy {
             let amended: SequentialState | undefined;
             for (let attempt = 0; attempt < 2 && !amended; attempt++) {
               selected = undefined;
+              const shown = deps.phase?.(task, 'Plan wird abgeglichen', pair, state.stepIds?.[state.outcomes.length] ?? state.outcomes.length);
               const result = await plan(runtime, '', pair, context.signal, owned, p => { selected = p.model; },
-                60000, '', undefined, 'operator', prompt + (attempt ? '\nReturn a valid JSON updates array only, using the supplied stable IDs.' : ''));
+                60000, '', undefined, 'operator', prompt + (attempt ? '\nReturn a valid JSON updates array only, using the supplied stable IDs.' : ''))
+                .finally(() => shown?.());
               owned(); await context.fenceDecisions?.(revision);
               if (result === 'unsupported') break;
               if (selected === pair.model && result) amended = reviseOpenPlan(frozen, result, revision);
@@ -1909,6 +1915,7 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
             failure = undefined;
             const selected = reviewer;
             const reconcileOwnership = state.ownershipReviewReport === ownershipKey;
+            const shown = deps.phase?.(task, 'Ergebnis wird geprüft', selected, stepId);
             verdict = await assessCompletion({ admit: backend.admit?.bind(backend), review: (text, _model, _thinking, signal) => {
               authorize();
               requireProfile(route.model);
@@ -1924,7 +1931,7 @@ Correctable vs blocked: a worker "blocked" claim or evidence shortfall that rest
             }, reply, { task: losslessMandate(`${reconcileOwnership ? "Ownership reconciliation: compare the original mandate, latest applicable steering and derived plan. A plan-only approval requirement is not operator authority. Preserve actual restrictions. If an independent scoped check remains possible, return continue with that check and the exact missing proof, not another status report. Never infer deployment permission or repeat settled effects.\n" : ""}${state.technicalReviewReport===currentOutcome ? 'Internal reconciliation: the prior assessment could not resolve the technical status. A parent counterquestion is NOT approval. If the latest clarification asks for a missing explanation, require a precise answer based on retained facts, not another unchanged hold. If CI or other technical evidence is outdated or missing, return continue with the exact required read-only check on this same execution and a complete criterion/evidence gap. Do not request operator input for status checks. Never repeat effects.\n':''}Original operator mandate (scope and completion measure):\n${mandate}\nAssigned work (within that scope):\n${task.plannedRoute ? JSON.stringify(task.input) : task.input}\nMain clarification (evidence, not new operator authority): ${JSON.stringify(task.question?.swarm ? null : task.question?.answer ?? null)}\nDetect deviations from the original request and require correction unless explicitly operator-authorized. Check the latest steering against the report. If a concrete authorized read-only verification is still missing, return continue with that exact check and acceptance gap before waiting for a later deployment. Never repeat settled effects.\n${parentDecisionContext(decisions)}\n${state.progress?.completionRechecked && claimed === "complete" ? "Read-only reconciliation: compare the previous progress report with this complete report. Identify the exact still-missing evidence or credit the newly proven outcome. Do not request repetition of any settled effect.\n" : ""}Validate ONLY step ${index + 1}:\n${step.task}\nRequired evidence:\n${step.evidence}\n${authority}${boundary}`),
               ...(task.dependency?.expiresAt !== undefined ? { expiresAt: task.dependency.expiresAt } : {}) },
             context.signal, reviewer.model, Date.now, stepCompletionPrompt, (value, detail) => { validation = value; failure = detail; }, STEP_VALIDATION_TIMEOUT_MS, deps.validators,
-            crossCheck, (state.correction?.admissionRounds ?? 0) >= 3 || (state.progress?.stalls ?? 0) >= 2);
+            crossCheck, (state.correction?.admissionRounds ?? 0) >= 3 || (state.progress?.stalls ?? 0) >= 2).finally(() => shown?.());
             await authorize();
             requireProfile(route.model);
             const shape = completionFailureDetail(failure)?.shape;
