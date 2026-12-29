@@ -381,7 +381,7 @@ export class Harness {
   home?: Address;
   /** Set by the command layer; returns true if the input was a handled command. */
   commandHandler?: CommandHandler;
-  commandCatalog?: (input: Inbound) => Promise<{ name: string; description?: string; kind?: "skill" }[]>;
+  commandCatalog?: (input: Inbound) => Promise<{ name: string; description?: string; kind?: "skill"; matrixState?: {mode: import("./model-matrix.js").ChatMode; profile?:string; manual:boolean} }[]>;
   /** Called after anything that may change persistable state; resolves when written. */
   onStateChange?: () => void | Promise<void>;
   /** Optional atomic alternative to the independent started-inbox and pre-effect writes. */
@@ -1033,6 +1033,18 @@ export class Harness {
     }
     await this.onStateChange?.();
     return renderTask(store.coreTask(id)!);
+  }
+  /** The operator cancelled the last worker of a chat order. Without this the order stayed open, the cancelling message
+   * was stored nowhere near it, and every assessment asked for the authority behind the cancellation again.
+   * Only for the operator's own message or command; the message is kept as the closing receipt. */
+  async closeCancelledOrder(key: string, execution: import("./execution.js").Execution): Promise<void> {
+    const store = this.opts.executionStore, taskId = execution.dependency?.taskId, ref = execution.dependency?.taskRef;
+    const input = this.sessions.get(key)?.current;
+    if (!store || !ref || !taskId?.startsWith("turn:") || taskId === input?.taskId || input && (input.source !== "channel" || !input.operatorSurface)) return;
+    const order = store.coreTask(ref.id);
+    if (!order || order.operatorStatus !== "open" || order.generation !== ref.generation || order.scheduled ||
+        store.list(key).some(e => e.dependency?.taskId === taskId && !["completed", "cancelled"].includes(e.status))) return;
+    await this.operatorTaskDecision(ref.id, "close", `cancel:${execution.id}`, input?.text.slice(0, 8000) || "Run cancelled by operator command", key, undefined, input?.operatorSeq);
   }
   private readonly duplicateRepairs = new Set<string>();
 
@@ -5806,8 +5818,12 @@ export class Harness {
           // Count consecutive silent no-work turns durably: a reassessment between them (which keeps no per-turn
           // recheck state) must not reopen an endless sequence of identical empty turns.
           task.silentTurns = this.silentNoWork.get(input) ? (task.silentTurns ?? 0) + 1 : undefined;
-          task.idleTurns = this.idleLook.get(input) ? 1 : undefined;
-          const silentExhausted = this.supervisorDecisions.get(input)?.silentCompletionRecheck === "exhausted" || (task.silentTurns ?? 0) >= 2;
+          task.idleTurns = this.idleLook.get(input) ? (task.idleTurns ?? 0) + 1 : undefined;
+          // A chat message whose work was delegated: looking three times without an open worker finds nothing new,
+          // whatever the assessor asks for. Background jobs keep their own larger budget.
+          const idleExhausted = !!task.turnCarrier && (task.idleTurns ?? 0) >= 3 && !this.opts.executionStore?.list(s.key).some(e =>
+            e.dependency?.taskId === task.id && !["completed", "cancelled"].includes(e.status));
+          const silentExhausted = this.supervisorDecisions.get(input)?.silentCompletionRecheck === "exhausted" || (task.silentTurns ?? 0) >= 2 || idleExhausted;
           // The stall replaces this turn's continue proposal: no further turn is queued for it below.
           if (silentExhausted && plan?.state === "continue") input.continuation = { ...plan, state: "blocked" };
           if (silentExhausted && task.taskRef && this.opts.taskLifecycle?.enabled &&

@@ -1056,7 +1056,12 @@ export function installCommands(ctx: CommandContext): void {
       const { builtin, plugin } = registeredCommand(ctx, name);
       const command = builtin ?? plugin;
       if (command && (!command.admin || admin) && parseCommand(`/${name}`)?.name === name) {
-        entries.push({ name, description: command.help });
+        if (name === 'mode' && builtin && isOperatorInput(input,ctx.admins) && ctx.matrix?.enabled()) {
+          const {mode,profile}=ctx.matrix.selection(input.sessionKey);
+          // Same per-chat readback as Pi; older dashboards read only the description.
+          const state={mode,profile,manual:false};
+          entries.push({name, description: command.help + ' [mode='+mode+' profile='+(profile??'')+' manual=false]', matrixState:state});
+        } else entries.push({ name, description: command.help });
       }
     }
     await ctx.reloadSkills();

@@ -6,8 +6,9 @@ import { TurnActivity } from "./activity.js";
 import { labelOutput } from "./hashtags.js";
 import type { TurnEvent } from "./types.js";
 import { ExecutionWorkerFailure, executionDecisionRevision, executionTarget, ownsWorkerSession, type Execution, type ExecutionEvent } from "./execution.js";
-import { readScope } from './work-routing.js';
+import { boundRoles, readScope } from './work-routing.js';
 import { ToolGuardError } from "./tool-guard-error.js";
+import { workerUpdate } from "./dispatcher-step-prompt.js";
 import { childDeniedTools } from "./child-tools.js";
 import { pickModelRule, type DispatchModelRule } from "./dispatcher-config.js";
 import type { Harness } from "./harness.js";
@@ -188,6 +189,30 @@ export class DispatcherRuntime {
     }
     this.guardSwarmScope(key, tool, input);
   }
+  private readonly updates = new Map<string, { revision: number; state: 'sent' | 'read' | 'failed' }>();
+  /** A new parent decision used to end the worker's step. Hand it to the running session instead: no tool runs until
+   * the worker has it in its conversation, then the same step goes on. The decision stays pending; the strategy still
+   * applies and records it at its own boundary. False = keep the previous stop. */
+  private updateRead(key: string, task: Execution, handingOff: boolean): boolean {
+    const pending = task.decisions?.filter(d => d.state === 'pending') ?? [];
+    // Follow-ups change the plan, swarm members share a frozen scope: both wait for the boundary.
+    if (!task.plannedRoute || /:swarm:/.test(key) || pending.some(d => d.followUp)) return false;
+    // The parent is still writing this decision; it arrives with the next call.
+    if (handingOff) throw new ToolGuardError('parent_update_incoming', 'Parent update is being recorded');
+    const revision = executionDecisionRevision(pending), current = this.updates.get(key);
+    if (current && current.revision >= revision) {
+      if (current.state === 'read') return true;
+      if (current.state === 'failed') return false;
+    } else {
+      const session = this.harness.sessions?.get(key)?.session;
+      if (!session) return false;
+      const update: { revision: number; state: 'sent' | 'read' | 'failed' } = { revision, state: 'sent' };
+      this.updates.set(key, update);
+      void Promise.resolve().then(() => session.steer(workerUpdate(pending), undefined, undefined, () => { update.state = 'read'; }))
+        .catch(() => { if (update.state === 'sent') update.state = 'failed'; });
+    }
+    throw new ToolGuardError('parent_update_incoming', 'Parent update sent to the running worker');
+  }
   /** Swarm member write confinement. The host calls this as the LAST synchronous guard
    * immediately before the tool executes (no awaits after it). Threat model: members
    * themselves cannot create links (only read/grep/find/ls and write/edit of plain files);
@@ -203,8 +228,8 @@ export class DispatcherRuntime {
             task.dependency?.expiresAt !== undefined && task.dependency.expiresAt <= Date.now())
           throw new ToolGuardError('fixed_read', 'Only the bound workspace file may be read');
       }
-      if (task.plannedRoute && task.dependency && this.harness.routedHandoffPending?.(task.parent, task.dependency.taskId) ||
-          (task.graph || task.plannedRoute) && task.decisions?.some(d => d.state === 'pending'))
+      const handingOff = task.plannedRoute && task.dependency && this.harness.routedHandoffPending?.(task.parent, task.dependency.taskId);
+      if ((handingOff || (task.graph || task.plannedRoute) && task.decisions?.some(d => d.state === 'pending')) && !this.updateRead(key, task, !!handingOff))
         throw new ToolGuardError('parent_decision_pending', 'New parent decision pending: stop tool use and reconcile this step at the next decision boundary');
     }
     const member = /:swarm:(m\d{1,2})$/.exec(key)?.[1];
@@ -490,12 +515,12 @@ export class DispatcherRuntime {
             (receipt.streak === 1 ? 'Vorgehen prüfen, fehlenden Nachweis benennen.' : 'Wiederholt kein Fortschritt: Neubewertung und Übergabe angefordert.'));
         }, Date.now, async (state,signal) => {
           const runtime = this.harness.runtime;
-          const planner = await exactRole(runtime,this.roleSettings?.()?.config,'dispatcher');
+          const planner = await exactRole(runtime,boundRoles(this.roleSettings?.()?.config,owner.plannedRoute),'dispatcher');
           if (!runtime.planDispatchHttp || typeof planner === 'string' || planner.model !== owner.plannedRoute?.planner) return 'uncertain';
           const authorize = () => {
             signal.throwIfAborted(); this.beforeTurn(sessionKey);
             const current = this.taskForSession(sessionKey);
-            if (!current || current.token !== owner.token || current.intent?.key !== spec.step || !this.planAllowed?.(current,planner.model) ||
+            if (!current || current.token !== owner.token || current.intent?.key !== spec.step || !this.planAllowed?.(current,owner.plannedRoute?.operatorMain?undefined:planner.model) ||
                 current.dependency?.expiresAt !== undefined && current.dependency.expiresAt <= Date.now()) throw Error('Stale progress assessment');
           };
           authorize();
@@ -526,6 +551,7 @@ export class DispatcherRuntime {
       await diagnostics;
       context.signal.removeEventListener("abort", abort);
       this.checks.delete(sessionKey);
+      this.updates.delete(sessionKey);
       this.pending.delete(key);
       this.reportOnly.delete(sessionKey);
       if (stopping) this.turns.delete(key);
@@ -542,6 +568,9 @@ export class DispatcherRuntime {
       const turn = this.turns.get(to.target);
       // A later assistant message in this turn supersedes the earlier finish reason.
       if (turn && event.type === "usage") turn.outputLimitWithoutText = event.outputLimitWithoutText;
+      // A whole model answer passed without the update in its conversation: do not refuse tools forever.
+      const update = event.type === "usage" ? this.updates.get(input.sessionKey) : undefined;
+      if (update?.state === "sent") update.state = "failed";
       if (turn && event.type === "tool" && event.phase === "start") {
         turn.tools++;
         // Host-observed tool facts for the independent validator (bounded, untrusted data).

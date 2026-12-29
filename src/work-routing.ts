@@ -191,6 +191,9 @@ export interface PlanningPolicy {
   simpleValidator?: 'medium' | 'reviewer';
 }
 export interface PlannedRoute {
+  /** Captured only at authenticated operator admission. Never infer this from a worker or continuation. */
+  operatorMain?: ModelPair;
+  matrixProfile?: string;
   overrides?: import('./dashboard-routing.js').RoutingOverrides;
   classifier?: string;
   planning?: PlanningPolicy;
@@ -241,6 +244,21 @@ export function plannedRoute(
   return { version: 1, main, validator, planner, ...(matrix && {matrix}), ...(simpleJudge && {simpleJudge}), ...(profile.planning && { planning: { ...profile.planning }, classifier:profile.typeSafe?.model, classifierBinding: createHash('sha256').update(JSON.stringify([profile.typeSafe?.endpoint, profile.typeSafe?.model])).digest('hex') }), workers: [...profile.workers], roleModels,
     ...(profile.validatorFallback && { validatorFallback: { ...profile.validatorFallback } }) };
 }
+/** A hand-picked Main plans and accepts work. Worker pins and independent code review are separate. */
+export function bindOperatorMain(route: PlannedRoute | undefined, pair?: ModelPair): PlannedRoute | undefined {
+  if (!route || !pair?.model) return route;
+  if (pair.model !== route.main || !modelRef(pair.model)) throw Error('Explicit Main differs from chat route');
+  const { simpleJudge, validatorFallback, ...rest } = route;
+  return { ...rest, operatorMain: { ...pair }, planner: route.main, validator: route.main,
+    ...(route.planning && { planning: { simple: 'dispatcher', medium: 'dispatcher' } }) };
+}
+export function boundRoles(config: ModelRoles | undefined, route?: PlannedRoute): ModelRoles | undefined {
+  const pair = route?.operatorMain;
+  if (!pair) return config;
+  if (!config?.enabled || !pair.model || pair.model !== route?.main || pair.model !== route.planner || pair.model !== route.validator)
+    throw Error('Invalid explicit Main binding');
+  return { ...config, roles: { ...config.roles, dispatcher: { ...pair }, validator: { ...pair } } };
+}
 /** Resolve only the pins for an already-planned execution. A migration records
  * its old pair, but its destination may itself later leave the live profile.
  * Keeping that destination then requires an explicit post-migration pin. */
@@ -286,7 +304,8 @@ export function allowsPlan(binding: PlannedRoute, current: PlannedRoute | undefi
   return (
     !!current &&
     (current.decisions ?? 'legacy') === (binding.decisions ?? 'legacy') &&
-    current.main === binding.main &&
+    current.main === binding.main && current.matrixProfile === binding.matrixProfile &&
+    current.operatorMain?.model === binding.operatorMain?.model && current.operatorMain?.thinking === binding.operatorMain?.thinking &&
     current.validator === binding.validator &&
     allowsFallback(binding.validatorFallback, current.validatorFallback) &&
     current.planner === binding.planner &&
@@ -369,6 +388,8 @@ export class CoordinationGuard {
     // scope, plan evidence and independent closure; never allow cross-task edits.
     if (tool === 'plugin_tasks') {
       if (action === 'list' || action === 'show') return;
+      // The operator's own message may close, reopen or clarify an order; the tool verifies that it actually says so.
+      if (['close', 'reopen', 'clarify'].includes(String(action)) && input.source === 'channel' && input.operatorSurface && !input.literal && !input.hostEvent) return;
       const sameOrder = request?.id === undefined || request.id === input.taskRef?.id;
       if (action === 'propose-plan' && sameOrder && (request?.execution !== 'dispatch' || (ready && freshMandate(input)))) return;
       if (action === 'close' && sameOrder && input.taskRef && input.source !== 'channel' && input.source !== 'api' &&

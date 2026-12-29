@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { ModelMatrix } from '../src/model-matrix.js';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { type CommandContext, COMMANDS, installCommands, parseCommand } from "../src/commands.js";
 import { Harness } from "../src/harness.js";
 import type { SkillInfo } from "../src/skills.js";
@@ -39,6 +43,23 @@ function setup(opts: { admins?: string[]; approvers?: string[]; skills?: SkillIn
   };
   return { runtime, harness, ch, ctx, send, approvals };
 }
+
+test('operator command discovery confirms Hayate mode and profile per chat, including preview and restart',async t=>{
+  const {ctx,harness}=setup({admins:['owner']});
+  const home=mkdtempSync(join(tmpdir(),'hayate-mode-'));t.after(async()=>{await harness.stop();rmSync(home,{recursive:true,force:true});});
+  ctx.matrix=new ModelMatrix(home);
+  const read=async(sender='owner',key='mem:room1')=>(await harness.commandCatalog!(msg('',sender,key))).find(c=>c.name==='mode');
+  assert.equal((await read())?.matrixState,undefined);
+  writeFileSync(join(home,'model-matrix.json'),JSON.stringify({enabled:true,profile:'base',profiles:['base','dev'].map(id=>({id,name:id,scope:'any',minimum:{},weights:{}})),models:[{id:'m',ref:'p/m',trusted:true,location:'cluster',modes:['text'],ratings:{}}]}));
+  assert.equal((await read('owner','plugin:workspaces:preview'))?.matrixState?.mode,'auto');
+  await harness.accept(msg('/mode confidential','owner'));await harness.drained();
+  await harness.accept(msg('/profile use dev','owner'));await harness.drained();
+  ctx.matrix=new ModelMatrix(home);
+  const entry=await read();assert.deepEqual(entry?.matrixState,{mode:'confidential',profile:'dev',manual:false});
+  assert.match(entry?.description??'',/\[mode=confidential profile=dev manual=false\]$/);
+  assert.equal((await read('owner','mem:room2'))?.matrixState?.mode,'auto');
+  assert.equal((await read('guest'))?.matrixState,undefined);
+});
 
 test("command catalog tracks current registry and skills, preserving precedence and admin access", async () => {
   const { ctx, harness } = setup({ admins: ["operator"] });

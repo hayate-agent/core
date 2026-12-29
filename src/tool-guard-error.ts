@@ -1,7 +1,7 @@
 /** Only host-created guard denials receive a specific, model-visible reason.
  * Never forward an arbitrary exception's message, properties or string conversion.
  */
-export type ToolGuardCode = "routing_denied" | "routing_owned" | "routing_mandate_mismatch" | "fixed_read" | "operator_task_closed" | "report_only" | "dispatcher_required" | "review_required" | "worker_orchestration_denied" | "authority_revoked" | "result_not_ready" | "deadline_expired" | "execution_cancelled" | "parent_decision_pending" | "ownership_lost" | "parent_mandate_missing" | "dispatcher_unavailable" | "continuation_budget_exhausted" | "continuation_assessment_required" | "swarm_scope" | "sudo_secret" | "external_tool_denied" | "wait_polling";
+export type ToolGuardCode = "routing_denied" | "routing_owned" | "routing_mandate_mismatch" | "fixed_read" | "operator_task_closed" | "report_only" | "dispatcher_required" | "review_required" | "worker_orchestration_denied" | "authority_revoked" | "result_not_ready" | "deadline_expired" | "execution_cancelled" | "parent_decision_pending" | "parent_update_incoming" | "ownership_lost" | "parent_mandate_missing" | "dispatcher_unavailable" | "continuation_budget_exhausted" | "continuation_assessment_required" | "swarm_scope" | "sudo_secret" | "external_tool_denied" | "wait_polling";
 
 const codes = new WeakMap<object, ToolGuardCode>();
 
@@ -23,6 +23,7 @@ export function toolGuardDenialReason(error: unknown): string {
     case "deadline_expired": return "deadline_expired: This execution's deadline has elapsed; stop this saved execution. This does not impose a global build or deployment ban.";
     case "execution_cancelled": return "execution_cancelled: This execution or its parent was stopped or cancelled; do not continue this execution.";
     case "parent_decision_pending": return "parent_decision_pending: This tool was not run. Stop tool use now; return the retained facts and STEP-STATUS: progress: reconcile parent update. The host must apply the pending decision before further work. This is neither permanent revocation nor permission to replay effects.";
+    case "parent_update_incoming": return "parent_update_incoming: This tool was not run. An update for this step from the parent conversation follows as the next message. Read it, apply it within the original mandate and continue the same step. Repeat this call only if it is still right. Do not end the step because of this notice.";
     case "ownership_lost": return "ownership_lost: This turn no longer owns the execution; stop using this stale turn and return control to the host.";
     case "parent_mandate_missing": return "parent_mandate_missing: No live parent mandate is available for this continuation; return the result or blocker without starting more work.";
     case "result_not_ready": return "result_not_ready: This execution has no completed result yet. Do not treat it as completed or replay its work; inspect its scoped status/checkpoint. This is not evidence of operator revocation.";

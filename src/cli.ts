@@ -20,6 +20,7 @@ import { gatewayManagerPlugin } from "./builtin-plugins/gateway-manager-plugin.j
 import { bundledGatewayModules } from "./builtin-plugins/gateway-baselines.js";
 import { reloadableToolsPlugin } from "./builtin-plugins/reloadable-tools-plugin.js";
 import { protectedContentPlugin } from "./builtin-plugins/protected-content-plugin.js";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { completionProviderForProfile } from "./completion-profile.js";
@@ -74,7 +75,8 @@ import { containerRuntime } from "./software-updates.js";
 import { DispatcherRuntime } from "./dispatcher-runtime.js";
 import { dispatcherEventPresentation, workspaceCheckpointDelivery } from "./notification-routing.js";
 import { withRouting } from './dashboard-routing.js';
-import { routingProfile, CoordinationGuard, allowsFallback, allowsPlan, allowsRetainedPlan, retainedWorkerRoles, decideWork, decisionBinding, plannedRoute, routeJudge, routeWork, sameRoute, readScope, requireLocalEvidence } from './work-routing.js';
+import { matrixOrigin } from './model-matrix.js';
+import { bindOperatorMain, type PlannedRoute, routingProfile, CoordinationGuard, allowsFallback, allowsPlan, allowsRetainedPlan, retainedWorkerRoles, decideWork, decisionBinding, plannedRoute, routeJudge, routeWork, sameRoute, readScope, requireLocalEvidence } from './work-routing.js';
 import { dispatcherConfig } from "./dispatcher-config.js";
 import { dispatcherPlugin } from "./builtin-plugins/dispatcher-plugin.js";
 import { workerTasksPlugin } from "./worker-tasks-plugin.js";
@@ -456,11 +458,23 @@ async function main(argv: string[]): Promise<void> {
     const other=await independentReview(request.sessionKey, selected.model ?? effectiveModels().model);
     return { ...request, ...selected, ...other };
   };
-  const validatorSettings = () => ({ config: settings.effective().modelRoles,
+  const roleConfig = (key=matrixOrigin()) => key ? matrix.roleConfig(key,settings.effective().modelRoles) : settings.effective().modelRoles;
+  // Work on an admitted execution uses the role source stored with it, not the chat's current preset.
+  const executionScope = new AsyncLocalStorage<Readonly<import("./execution.js").Execution> | undefined>();
+  const scopedRoles = () => {
+    const task = executionScope.getStore(), origin = matrixOrigin();
+    return task && (task.plannedRoute || task.fixedRead) && (!origin || origin === task.parent)
+      ? matrix.executionRoles(task.parent, settings.effective().modelRoles, task.plannedRoute) : roleConfig();
+  };
+  const withStoredRoles = (strategy: import("./dispatcher.js").DispatcherStrategy): import("./dispatcher.js").DispatcherStrategy => ({
+    ...strategy, execute: (task, context) => executionScope.run(task, () => strategy.execute(task, context)),
+  });
+  const validatorSettings = () => ({ config: scopedRoles(), ...validatorDefaults() });
+  const validatorDefaults = () => ({
     defaults: { model: effectiveModels().model, thinking: "low" },
     review: settings.effective().review?.model ? { model: settings.effective().review!.model, thinking: settings.effective().review?.thinking ?? "low" } : undefined });
-  const supervisorReviewer = (purpose: "supervisor" | "operator-intent" = "supervisor", expected?: string) => ({ admit: <T>(work: () => Promise<T>, signal: AbortSignal) => auxiliaryAdmission(runtime, work, signal), review: async (prompt: string, _model: string | undefined, _thinking: string, signal: AbortSignal) => {
-    const pair = await validatorRole(runtime, validatorSettings());
+  const supervisorReviewer = (purpose: "supervisor" | "operator-intent" = "supervisor", expected?: string, explicit?: import('./model-roles.js').ModelPair) => ({ admit: <T>(work: () => Promise<T>, signal: AbortSignal) => auxiliaryAdmission(runtime, work, signal), review: async (prompt: string, _model: string | undefined, _thinking: string, signal: AbortSignal) => {
+    const pair = await validatorRole(runtime, explicit ? {config:{enabled:true,roles:{validator:explicit}}, defaults:{}} : validatorSettings());
     if (typeof pair === "string") throw Error(pair);
     if (expected && pair.model !== expected) throw Error('Routing: validator selection changed');
     return runtimeReviewer(runtime, purpose).review(prompt, pair.model, pair.thinking ?? "low", signal);
@@ -521,8 +535,8 @@ async function main(argv: string[]): Promise<void> {
     return routingProfile(routing, main);
   };
   const coordinating = (input: Inbound) => {
+    if (ownerRoute(input)) return true;
     const profile = chatProfile(input);
-    if (profile && ownerRoute(input)) return true;
     return !!profile?.coordinate && decideWork(routing,settings.effective().modelRoles,profile.main,input.text).kind !== 'main';
   };
   const decisionsFor = (main: string) => {
@@ -531,9 +545,29 @@ async function main(argv: string[]): Promise<void> {
   };
   const profileReady = (main: string) => !!routing && approvals.mode !== 'manual' && !!decisionsFor(main) &&
     !!routeJudge(routing, settings.effective().modelRoles, main);
-  const planFor = (main: string) => {
-    const plan = plannedRoute(routing, settings.effective().modelRoles, main);
+  const planFor = (main: string,key?:string,bound?:PlannedRoute) => {
+    const roles = !key ? settings.effective().modelRoles
+      : bound ? matrix.executionRoles(key,settings.effective().modelRoles,bound) : roleConfig(key);
+    const p = routingProfile(routing,main);
+    if(key && matrix.preset(key) && p && roles?.enabled && routing?.mode==='active') {
+      const pairs = roles.roles!;
+      const workers = [...new Set([pairs.dispatcher,pairs.simple,pairs.medium,pairs.high].map(pair=>pair!.model!))];
+      const validators = [...new Set([pairs.validator,pairs.reviewer].map(pair=>pair!.model!))];
+      const {validatorFallback,...rest}=p;
+      const plan=plannedRoute({mode:'active',profiles:[{...rest,workers,validators,planning:{simple:'dispatcher',medium:'dispatcher'}}]},roles,main);
+      return plan && {...plan,decisions:decisionsFor(main),matrixProfile:matrix.preset(key)?.id};
+    }
+    const plan = plannedRoute(routing, roles, main);
     return plan && { ...plan, decisions: decisionsFor(main) };
+  };
+  const restorePlan = (bound:PlannedRoute,key:string) => bindOperatorMain(withRouting(planFor(bound.main,bound.matrixProfile?key:undefined,bound),bound.overrides),bound.operatorMain);
+  const explicitChoice = (input:Inbound|undefined,main:string) => {
+    if (!input || input.literal || input.source!=='channel' || !input.operatorSurface || input.hostEvent || input.replays) return;
+    const selected = input.turn?.model ?? operatorSelection.get().model;
+    if (!selected || selected!==main) return;
+    try { matrix.check(input.sessionKey,main); } catch { return; }
+    const thinking=input.turn?.thinking ?? harness.sessions.get(input.sessionKey)?.session?.status().thinking;
+    return {model:main,...(thinking?{thinking}:{})};
   };
   const guardCoordinator = (key: string, tool: string, args: unknown) => {
     const current = harness.sessions.get(key)?.current;
@@ -546,17 +580,17 @@ async function main(argv: string[]): Promise<void> {
     }
     if (routing?.mode !== 'active') return;
     if (!current) return;
-    const profile = chatProfile(current);
-    if (!profile) return;
     const owner = ownerExecution(current);
-    if (profile.coordinate && !owner?.plannedRoute && !owner?.fixedRead) {
+    const bound = owner?.fixedRead ?? owner?.plannedRoute;
+    const profile = chatProfile(current);
+    if (profile?.coordinate && !bound) {
       const local = decideWork(routing, settings.effective().modelRoles, profile.main, current.text);
       if (local.kind === 'main') {
         if (readScope(cwdFor(key), local.file, tool, args)) return;
         throw new ToolGuardError('fixed_read', 'Local routine is limited to the requested file');
       }
     }
-    if (profile.coordinate || owner?.plannedRoute || owner?.fixedRead) {
+    if (profile?.coordinate || bound) {
       if (tool === 'plugin_dispatch' && (args as {action?: unknown} | null)?.action === 'status') return;
       // An automatic continuation owns the graph root. Resolve a held
       // prerequisite only inside that same graph and mandate. Host events
@@ -567,7 +601,8 @@ async function main(argv: string[]): Promise<void> {
         request.id && current.taskId && current.taskId === owner.dependency?.taskId
         ? executions.findExecution(row => row.id === request.id && row.graph?.group === owner.id &&
           row.dependency?.taskId === current.taskId && !!row.plannedRoute, key) : undefined;
-      coordinator.guard(current, tool, args, !!dispatcher?.ready && profileReady(profile.main), member ?? owner);
+      const main = bound?.main ?? profile?.main;
+      coordinator.guard(current, tool, args, !!dispatcher?.ready && !!main && profileReady(main), member ?? owner);
     }
   };
   const skipMemory = (key: string) => routing?.mode === 'active' &&
@@ -744,12 +779,11 @@ async function main(argv: string[]): Promise<void> {
       if (profile?.coordinate && !ownerRoute(input))
         requireLocalEvidence(decideWork(routing, settings.effective().modelRoles, profile.main, input.text), tools);
     } : undefined,
-    routingBoundary: routing?.mode === 'active' || executions.findExecution(row => !!(row.fixedRead || row.plannedRoute)) ? (input, main) => {
-      const binding = ownerRoute(input);
-      if (binding && (main !== binding.main || routing?.mode !== 'active' || !profileReady(binding.main) ||
-          (binding.decisions ?? 'legacy') !== decisionsFor(binding.main) ||
-          routeJudge(routing, settings.effective().modelRoles, binding.main) !== binding.validator))
-        throw Error('Routing: original Main or validator no longer approved for this handoff');
+    routingBoundary: routing?.mode === 'active' || executions.findExecution(row => !!(row.fixedRead || row.plannedRoute)) ? input => {
+      // Routed continuations require coordinator guards, not the original chat model.
+      if (routing?.mode !== 'active' && ownerRoute(input))
+        throw Error('Routing: routed continuation requires active routing');
+      // Worker and validator pins are checked separately by planAllowed.
       const profile = chatProfile(input);
       if (profile && !profileReady(profile.main)) throw Error('Routing: approved validator unavailable');
     } : undefined,
@@ -882,19 +916,34 @@ async function main(argv: string[]): Promise<void> {
     ciMonitored: execution => !!settings.effective().mcp?.enabled && !!dispatcher?.monitorsCi(execution),
     continuationDeadline: input => config.completionCheck?.authorizations?.[input.sessionKey]?.expiresAt,
     topicLabeler: hashtag.topicLabeler,
-    assessmentPolicy: () => assessmentPolicyStamp(plugins.validators, validatorSettings(), completionTimeout(config.completionCheck?.timeoutMs)),
+    // Runs on the startup and tick paths without a catch: one chat's matrix problem must not reject them.
+    assessmentPolicy: () => assessmentPolicyStamp(plugins.validators,
+      { config: matrix.policyRoles(matrixOrigin(), settings.effective().modelRoles), ...validatorDefaults() },
+      completionTimeout(config.completionCheck?.timeoutMs)),
     completionCheck: async (input, reply, signal, diagnostic) => {
       const configured = config.completionCheck?.authorizations?.[input.sessionKey] ??
         (input.completionAnchor ? { task: input.completionAnchor.task } : undefined);
       const grant = configured && { ...configured, timezone: config.timezone };
       const profile = chatProfile(input);
-      const expected = profile && routeJudge(routing!, settings.effective().modelRoles, profile.main);
+      const owner=ownerExecution(input);
+      const explicit=owner ? owner.plannedRoute?.operatorMain : profile && explicitChoice(input,profile.main);
+      const presetValidator = () => {
+        // An admitted execution keeps its own role source; only unowned turns follow the current preset.
+        if (owner?.plannedRoute || owner?.fixedRead) return owner.plannedRoute?.matrixProfile
+          ? matrix.executionRoles(owner.parent, settings.effective().modelRoles, owner.plannedRoute) : undefined;
+        return matrix.preset(input.sessionKey) ? roleConfig(input.sessionKey) : undefined;
+      };
+      const selectValidator = (main: string) => {
+        const roles = presetValidator();
+        return roles ? roles.roles?.validator?.model : routeJudge(routing!, settings.effective().modelRoles, main);
+      };
+      const expected = explicit?.model ?? (profile && selectValidator(profile.main));
       if (profile && (!expected || !profileReady(profile.main) || (ownerRoute(input)?.validator ?? expected) !== expected))
         throw Error('Routing: validator no longer authorized');
-      const reviewer = supervisorReviewer('supervisor', expected);
-      return assessCompletion(reviewer, input, reply, grant, signal, expected ?? effectiveModels().reviewModel, Date.now, completion.current, diagnostic, completionTimeout(config.completionCheck?.timeoutMs), plugins.validators,
-        async () => { const judge = await crossCheckRole(runtime, validatorSettings()); return judge ? { backend: reviewer, model: judge.model } : undefined; },
-        repetitions(harness.state(input.sessionKey).tasks?.find(task => task.id === input.taskId) ?? { depth: 0 }) >= 10);
+      const reviewer = supervisorReviewer('supervisor', expected, explicit);
+      return executionScope.run(owner, () => assessCompletion(reviewer, input, reply, grant, signal, expected ?? effectiveModels().reviewModel, Date.now, completion.current, diagnostic, completionTimeout(config.completionCheck?.timeoutMs), plugins.validators,
+        async () => { const judge = explicit ?? await crossCheckRole(runtime, validatorSettings()); return judge ? { backend: reviewer, model: judge.model } : undefined; },
+        repetitions(harness.state(input.sessionKey).tasks?.find(task => task.id === input.taskId) ?? { depth: 0 }) >= 10));
     },
     afterTurn: async (input, reply, session, options, signal) => {
       await reloadRuntimeSettings();
@@ -1284,7 +1333,7 @@ async function main(argv: string[]): Promise<void> {
     dispatchRuntime = new DispatcherRuntime(harness, executions, async () => {
       await reloadRuntimeSettings();
       return settings.effective().dispatcher?.rules;
-    }, () => ({ config: settings.effective().modelRoles,
+    }, () => ({ config: scopedRoles(),
       defaults: { model: effectiveModels().model, thinking: effectiveModels().thinking },
       review: settings.effective().review?.model ? { model: settings.effective().review!.model, thinking: settings.effective().review?.thinking ?? "medium" } : undefined }), plugins.dispatchDecisions, task => ({
       dashboardOrigin: dashboardOrigin(plugins.services,task),
@@ -1330,18 +1379,18 @@ async function main(argv: string[]): Promise<void> {
       const bound = task.plannedRoute;
       if (!pins || !bound?.roleModels) return;
       return retainedWorkerRoles(task, pins, settings.effective().modelRoles,
-        () => withRouting(planFor(bound.main), bound.overrides));
+        () => restorePlan(bound,task.parent));
     };
     dispatchRuntime.replacementPlan = task => {
       const bound=task.plannedRoute;
       if (!bound || !dispatchRuntime?.retainedRoles?.(task) || !dispatchRuntime.planAllowed?.(task,task.intent?.route?.model)) return;
-      return withRouting(planFor(bound.main),bound.overrides);
+      return restorePlan(bound,task.parent);
     };
     dispatchRuntime.planAllowed = (task, model) => {
       const binding = task.plannedRoute;
       if (!binding || !profileReady(binding.main)) return false;
       try {
-        const live = withRouting(planFor(binding.main), binding.overrides);
+        const live = restorePlan(binding,task.parent);
         if (allowsPlan(binding,live,model)) return true;
         return !!dispatchRuntime?.retainedRoles?.(task) && allowsRetainedPlan(binding,live,task.checkpoint,model);
       }
@@ -1352,7 +1401,8 @@ async function main(argv: string[]): Promise<void> {
     dispatchRuntime.swarmWorkspace = task => cwdFor(task.parent);
     dispatchRuntime.swarmEligible = task => !/^(dispatch|subagent|cron|cron-followup|improvement|api|local-api):/.test(task.parent) &&
       !task.parent.startsWith("api:") && !["dispatch", "subagents", "api"].includes(executionTarget(task, harness.home)?.channel ?? "dispatch");
-    const strategy = dispatchPolicy.strategy === "direct" ? dispatchRuntime.strategy : dispatchPolicy.strategy === "sequential" ? dispatchRuntime.sequential : plugins.dispatchers.get(dispatchPolicy.strategy);
+    const direct = withStoredRoles(dispatchRuntime.strategy), sequential = withStoredRoles(dispatchRuntime.sequential);
+    const strategy = dispatchPolicy.strategy === "direct" ? direct : dispatchPolicy.strategy === "sequential" ? sequential : plugins.dispatchers.get(dispatchPolicy.strategy);
     if (!strategy) throw Error("Configured dispatcher strategy unavailable");
     dispatcher = new Dispatcher(executions, strategy, dispatchPolicy.capacity, async event => {
       const task = executions.findExecution(item => item.id === event.executionId, event.parent);
@@ -1433,21 +1483,23 @@ async function main(argv: string[]): Promise<void> {
         replyTo: event.parent.startsWith("cron-followup:") ? undefined : target });
     }, error => log(`[dispatcher] ${String(error)}`), key => harness.dependencyCheckpoint(key), undefined, () => harness.updateFenced || harness.stopping,
     // Built-ins stay registered so tasks queued before a strategy switch are not stranded.
-    [dispatchRuntime.strategy, dispatchRuntime.sequential], sessionEnabled, parallelAdmission, key => harness.dispatchOrigin(key),
+    [direct, sequential], sessionEnabled, parallelAdmission, key => harness.dispatchOrigin(key),
     task => harness.taskPriority(task.parent, task.dependency?.taskId),
     // Main may delegate larger work out of a plain conversation turn; the host binds the turn.
     parent => harness.admitDelegation(parent));
     dispatcher.onExistingAssignment=(key,taskId,ownerId)=>harness.noteExistingAssignment(key,taskId,ownerId);
+    dispatcher.onCancelled=(key,task)=>harness.closeCancelledOrder(key,task);
     dispatcher.reviewRoute = task => {
       const previous=task.plannedRoute;
       if(!previous||!profileReady(previous.main))return;
-      return withRouting(planFor(previous.main),previous.overrides);
+      return restorePlan(previous,task.parent);
     };
     dispatcher.plannedRoute = key => {
       const profile = chatProfile(harness.sessions.get(key)?.current);
       if (!profile) return;
       if (!profileReady(profile.main)) throw new ToolGuardError('routing_denied','No approved dispatcher');
-      return withRouting(planFor(profile.main), harness.sessions.get(key)?.current?.routing);
+      const input=harness.sessions.get(key)?.current;
+      return bindOperatorMain(withRouting(planFor(profile.main,key),input?.routing),explicitChoice(input,profile.main));
     };
   }
   plugins.memoryOrchestration.select(config.memory.enabled ? config.memory.orchestration ?? "default" : "none");

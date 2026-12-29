@@ -535,7 +535,9 @@ export class ExecutionStore {
         }
         if (item.plannedRoute !== undefined && (!item.plannedRoute || item.strategy !== 'sequential' || item.pinned || item.fixedRead || !item.dependency?.taskRef ||
             !item.dependency.taskId.startsWith('turn:') || item.plannedRoute.version !== 1 || !Array.isArray(item.plannedRoute.workers) || item.plannedRoute.workers.length > 16 ||
-            !item.plannedRoute.workers.includes(item.plannedRoute.planner))) throw Error('Invalid planner binding');
+            (item.plannedRoute.operatorMain ? !item.plannedRoute.main || item.plannedRoute.operatorMain.model !== item.plannedRoute.main ||
+              item.plannedRoute.validator !== item.plannedRoute.main || item.plannedRoute.planner !== item.plannedRoute.main :
+              !item.plannedRoute.workers.includes(item.plannedRoute.planner)))) throw Error('Invalid planner binding');
         if (item.fixedRead !== undefined) {
           validateFixedRead(item.fixedRead, item.input);
           if (item.strategy !== 'sequential' || item.pinned || item.graph || !item.dependency?.taskRef || !/^turn:[a-f0-9]{64}$/.test(item.dependency.taskId) ||

@@ -145,8 +145,8 @@ export interface DurableTask {
   /** Consecutive host-continued turns of this task that ended silently (NO_REPLY) without any work, whichever
    * assessment path admitted them. The second one stops automatic work like an exhausted silent recheck. */
   silentTurns?: number;
-  /** The last automatic continuation only looked at existing work. */
-  idleTurns?: 1;
+  /** Consecutive automatic continuations that only looked at existing work. */
+  idleTurns?: number;
   /** Order generation for which the single evidence-stalled question was already issued (never repeated). */
   evidenceQuestion?: number;
   /** Latest concrete acceptance gap the independent assessor named for a refused closure or uncertainty (not a chat prompt). */

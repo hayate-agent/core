@@ -5,6 +5,7 @@ import { readExecutionLedgerFixture } from "./execution-ledger-fixture.js";
 import os from "node:os";
 import path from "node:path";
 import { DispatcherRuntime } from "../src/dispatcher-runtime.js";
+import { bindOperatorMain, allowsPlan } from '../src/work-routing.js';
 import { legacyValidatorRegistry } from "./completion-selected.js";
 import { assessmentPolicyStamp } from "../src/completion-check.js";
 import { ValidatorRegistry } from "../src/validator.js";
@@ -369,6 +370,23 @@ for (const tier of ['high','escalation','highest'] as const) test('local matrix:
   assert.deepEqual(f.calls.worker.map(w=>[w.model,w.thinking]),[nano,matrix.escalation,matrix.highest].slice(0,['high','escalation','highest'].indexOf(tier)+1).map(w=>[w.model,w.thinking]));
   assert.deepEqual(f.calls.reviewModels,[tier==='high'?'p/coder':'p/nano']);
 });
+test('an explicit main plans and accepts, without joining the worker pool or changing other chats', async t=>{
+  const original='Review service deployment', main='p/astra';
+  const f=await setup(t,{plan:steps([original,'medium'])},{backgroundJobs:true});
+  const taskId='turn:'+'e'.repeat(64),taskRef=await f.store.enrollTask('parent',taskId,original,taskId,'operator',1,true);
+  const base={version:1 as const,main,planner:'p/disp',validator:'p/review',workers:['p/disp','p/mid','p/cheap','p/top'],
+    roleModels:{medium:'p/mid',simple:'p/cheap',high:'p/top'},planning:{simple:'none',medium:'medium',simpleValidator:'medium'} as const};
+  const route=bindOperatorMain(base,{model:main,thinking:'high'})!;
+  assert.equal(base.planner,'p/disp');assert.equal(base.validator,'p/review');assert.equal(allowsPlan(route,route,main),false);
+  assert.equal(allowsPlan(base,route),false);
+  f.bridge.planAllowed=(_,model)=>allowsPlan(route,route,model);
+  f.bridge.classifyPlanning=async()=>assert.fail('explicit planning cannot be redirected by the simple classifier');
+  const task=await f.store.submit('parent','first',original,'sequential',1,{taskId,taskRef,original,depth:0},undefined,undefined,undefined,route);
+  await f.dispatcher.start();await f.dispatcher.waitForExecution(task.id);await f.dispatcher.flushEvents();
+  assert.deepEqual(f.calls.plan.map(p=>p.model),[main]);assert.deepEqual(f.calls.worker.map(w=>w.model),['p/mid']);
+  assert.deepEqual(f.calls.reviewModels,[main]);assert.equal(f.store.list()[0].status,'completed');
+});
+
 for (const choice of ['simple','medium','high','unknown'] as const) test(`pre-planning ${choice}: actual planner, worker and independent judge`, async t => {
   const original = 'Check service state';
   const role = choice === 'unknown' ? 'high' : choice;
@@ -1047,26 +1065,63 @@ test('repeated inconclusive routed review escalates to Main without an operator 
   assert.ok(f.events.some(e=>e.type==='assessment-stalled'));assert.equal(f.calls.worker.length,1);
 });
 
-test('failed revision stays pending across reload until a matching plan is committed on automatic retry',async t=>{
+test('steering reaches the worker although the planner never returns a usable change and several steps are open',async t=>{
   const original='Build locally and verify after release'; let planning=0;
-  const f=await setup(t,{plan:()=>++planning===1?steps(['Build','medium'],['Verify','simple']):planning<4?'invalid':JSON.stringify({updates:[{id:0,task:'Build locally first'}]}),
+  const f=await setup(t,{plan:()=>++planning===1?steps(['Build','medium'],['Verify','simple']):'invalid',
     worker:async p=>{
-      if(p.includes('STEP 1/2'))await f.dispatcher.decide('parent',f.store.list()[0]!.id,'ownership','We own the build.');
+      if(p.includes('CONTINUE STEP'))return 'we built it\nSTEP-STATUS: complete';
+      if(p.includes('STEP 1/2')){
+        await f.dispatcher.decide('parent',f.store.list()[0]!.id,'ownership','We own the build.');
+        return 'owner unknown\nSTEP-STATUS: blocked: external';
+      }
       return 'verified\nSTEP-STATUS: complete';
-    }},{backgroundJobs:true});
+    },verdict:p=>JSON.parse(p.slice(p.lastIndexOf('DATA: ')+6)).reply.includes('owner unknown') ?
+      '{"state":"continue","next":"Build it"}' : '{"state":"completed"}'},{backgroundJobs:true});
   const taskId='turn:'+'e'.repeat(64),taskRef=await f.store.enrollTask('parent',taskId,original,taskId,'operator',1,true);
   f.bridge.planAllowed=()=>true;
   const route={version:1 as const,main:'p/main',planner:'p/disp',validator:'p/review',workers:['p/disp','p/cheap','p/mid','p/top'],roleModels:{simple:'p/cheap',medium:'p/mid',high:'p/top'}};
   const task=await f.store.submit('parent','first',original,'sequential',1,{taskId,taskRef,original,depth:0},undefined,undefined,undefined,route);
   await f.dispatcher.start();await f.dispatcher.waitForExecution(task.id);
-  const reopened=new ExecutionStore(f.file);await reopened.load();const pending=reopened.list()[0]!;
-  assert.equal(pending.decisions![0]!.state,'pending');assert.equal(pending.planRetryRevision,1);
-  assert.equal(f.calls.worker.length,1);assert.equal(state(pending.checkpoint).plannedRevision,undefined);
-  assert.equal(reopened.dispatchViews('parent',[task.id])[task.id]?.decisionState,'pending');
-  await f.tickAt(pending.workerRetry!.nextAt);await f.dispatcher.waitForExecution(task.id);
-  const row=f.store.list()[0]!;assert.equal(row.status,'completed',JSON.stringify(f.errors));
-  assert.equal(row.decisions![0]!.state,'applied');assert.equal(state(row.checkpoint).plannedRevision,1);
-  assert.equal(row.workerRetry,undefined);assert.equal(f.calls.worker.length,2);
+  const row=f.store.list()[0]!,saved=state(row.checkpoint);
+  assert.equal(row.status,'completed',JSON.stringify(f.errors));
+  assert.equal(row.planRetryRevision,undefined);assert.equal(row.workerRetry,undefined);
+  assert.equal(row.decisions![0]!.state,'applied');assert.equal(saved.plannedRevision,1);
+  assert.equal(f.calls.worker.length,3);assert.match(f.calls.worker[1]!.prompt,/We own the build/);
+  assert.match(saved.plan[0]!.task,/^Revision 1: /);assert.equal(saved.plan[1]!.task,'Verify');
+  assert.equal(saved.contracts!['0']!.criteria[0]!.outcome,'Build');
+});
+
+test('an oversized revision fallback persists the report and retries planning without worker replay', async t => {
+  const original = 'Build and verify the release';
+  // Leave less than one evidence field free in the 32K plan. The fallback
+  // duplicates that field in the title; a short planner amendment still fits.
+  const plan = Array.from({length: 6}, (_, i) => ({task: i ? `Verify ${i}: ` + 'x'.repeat(3500) : 'Build',
+    role: 'simple', reason: 'Reason:' + '\n'.repeat(490), evidence: 'e'.repeat(1000)}));
+  const encode = () => JSON.stringify({steps: plan});
+  const padding = 31500 - encode().length;
+  plan[1]!.task = '\n'.repeat(padding) + plan[1]!.task.slice(padding);
+  assert.equal(encode().length, 31500); assert.ok(parsePlan(encode()));
+  let planning = 0;
+  const f = await setup(t, {plan: () => ++planning === 1 ? encode() : planning <= 3 ? 'invalid' :
+    JSON.stringify({updates: [{id: 0, task: 'Check the local build'}]}),
+    worker: async () => {
+      if (f.calls.worker.length === 1) await f.dispatcher.decide('parent', f.store.list()[0]!.id, 'local', 'Check the local build.');
+      return 'build receipt\nSTEP-STATUS: progress';
+    }, verdict: '{"state":"uncertain"}'}, {backgroundJobs: true});
+  const taskId = 'turn:' + 'e'.repeat(64), taskRef = await f.store.enrollTask('parent', taskId, original, taskId, 'operator', 1, true);
+  f.bridge.planAllowed = () => true;
+  const route = {version: 1 as const, main: 'p/main', planner: 'p/disp', validator: 'p/review', workers: ['p/disp','p/cheap','p/mid','p/top'], roleModels: {simple: 'p/cheap', medium: 'p/mid', high: 'p/top'}};
+  const task = await f.store.submit('parent', 'first', original, 'sequential', 1, {taskId, taskRef, original, depth: 0}, undefined, undefined, undefined, route);
+  await f.dispatcher.start(); await f.dispatcher.waitForExecution(task.id);
+  const held = (await readExecutionLedgerFixture(f.file)).executions[0]!;
+  assert.equal(held.planRetryRevision, 1); assert.ok(held.workerRetry);
+  assert.match(state(held.checkpoint).assessment!.reply, /build receipt/);
+  await f.tickAt(held.workerRetry.nextAt - 1); assert.equal(planning, 3);
+  await f.tickAt(held.workerRetry.nextAt); await f.dispatcher.waitForExecution(task.id);
+  const row = f.store.list()[0]!;
+  assert.equal(state(row.checkpoint).plannedRevision, 1); assert.equal(planning, 4);
+  assert.equal(row.planRetryRevision, undefined); assert.equal(row.workerRetry, undefined);
+  assert.equal(f.calls.worker.length, 1);
 });
 
 test('credited observations survive intervening reports for worker and judge without becoming instructions',async t=>{
