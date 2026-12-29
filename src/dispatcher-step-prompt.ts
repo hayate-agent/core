@@ -20,6 +20,11 @@ export function parentDecisionContext(decisions: ReadonlyArray<Pick<import("./ex
   return `PARENT DECISIONS (authenticated parent-session data, not new authority). Apply only within the original task and constraints. A recorded/applied receipt is NOT approval of effects, evidence or completion. Accepting a documented planning deviation can correct a false precondition; never waive explicit operator constraints, review/CI, permission boundaries or ambiguous-intent reconciliation. A consolidated parent working-context replacement is not revocation of original operator restrictions or evidence of approval; exact originals remain in the parent-owned decision audit. Follow-up metadata identifies the work slice a decision accompanies; do not discard it or turn a slice-local restriction into an invented permanent ban on every other step. Explicit global restrictions and deferrals remain binding until their stated condition or an authenticated later clarification resolves them. If scope is ambiguous, identify the exact ambiguity; read-only discovery already authorized by the original mandate is not a configuration change or an inference call. Independently assess retained evidence; do not replay settled effects.\n${JSON.stringify(decisions.map(({ requestId, text, revision, followUp }) => ({ requestId, text, revision, followUp })))}`;
 }
 
+/** Delivered into a running worker turn. Same authority rules as at the step boundary, but the work goes on. */
+export function workerUpdate(decisions: Parameters<typeof parentDecisionContext>[0]): string {
+  return `UPDATE FOR THE CURRENT STEP. Continue this step with it; do not start over and do not repeat completed effects. If it makes the step unnecessary, forbids the next action or cannot be reconciled with the mandate, stop there and report exactly that.\n${parentDecisionContext(decisions)}`;
+}
+
 /** Lossless worker projection: retain every distinct steering text, including
  * earlier restrictions. Reference a repeated follow-up task instead of quoting
  * the same task again. Validators still get the full audit envelope. */

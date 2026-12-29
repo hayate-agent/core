@@ -291,6 +291,8 @@ export class Dispatcher {
   }
   /** Trusted chat profile, not a model-facing submit option. */
   onExistingAssignment?: (parent:string,taskId:string,ownerId:string)=>void;
+  /** The run is durably cancelled; its order may be finished as well. */
+  onCancelled?: (parent: string, task: Execution) => Promise<void>;
   plannedRoute?: (parent: string) => Execution['plannedRoute'];
   submitBound(parent: string, requestId: string, input: string, expectedTaskId: string, fixedRead?: Execution['fixedRead']): Promise<Execution> {
     return this.submit(parent, requestId, input, expectedTaskId, fixedRead);
@@ -756,6 +758,8 @@ export class Dispatcher {
       this.active.get(id)?.abort.abort();
       for (const row of this.store.list(parent)) if (row.graph && !row.token) this.active.get(row.id)?.abort.abort();
     }
+    const cancelled = action === "cancel" ? this.store.findExecution(task => task.id === id, parent) : undefined;
+    if (cancelled?.status === "cancelled") await this.onCancelled?.(parent, cancelled).catch(this.report);
     await this.kick();
   }
   /** Host fence: durable cancellation alone does not mean execution has drained. */

@@ -123,6 +123,34 @@ for(const worker of ['running','question','none'] as const) test('a follow-up ab
   await f.h.tick();await f.h.drained();assert.ok(turns>1,'the finished worker releases the follow-up');
  }
 });
+// The operator cancelled a run; its order stayed open and Main searched for the stop message for 20 minutes.
+for(const by of ['message','command','other worker left','host turn'] as const) test('cancelling the last worker finishes its order; by='+by,async t=>{
+ const key=msg('').sessionKey,original='Measure twelve times',taskId='turn:'+'a'.repeat(64);let turns=0;
+ const f=await fixture(t,async(text,k)=>{turns++;if(text.includes('Cancel the run'))await f.d.control(k,id,'cancel');return 'Cancelled.';},async()=>turns<8?{state:'continue',next:'Find the stop message'}:{state:'blocked'},true);
+ f.d.onCancelled=(k,e)=>f.h.closeCancelledOrder(k,e);
+ const ref=await f.store.enrollTask(key,taskId,original,'first','operator',1,true),dep={taskId,taskRef:ref,original,depth:0};
+ const id=(await f.store.submit(key,'first',original,'sequential',1,dep)).id;
+ if(by==='other worker left')await f.store.submit(key,'second',original,'sequential',1,dep);
+ // The command arrives in a quiet chat; during an automatic turn of the same order its author would be ambiguous.
+ if(by!=='command')f.h.restoreSessions([{key,tasks:[{id:taskId,taskRef:ref,original,state:'waiting',depth:0,recoveryEnrollment:'current',turnCarrier:true}],replyTo:{channel:'mem',target:'room1'}} as any]);
+ await f.h.start();f.h.releaseRestored();await f.h.drained();
+ if(by==='command')await f.d.control(key,id,'cancel');
+ else if(by==='host turn')await f.h.accept({...msg('Cancel the run'),id:'host',source:'host',operatorSurface:undefined} as any);
+ else await f.h.accept({...msg('Cancel the run'),id:'stop',operatorSurface:true});
+ await f.h.drained();const before=turns;
+ const order=f.store.coreTask(ref.id)!;
+ assert.equal(order.operatorStatus,by==='message'||by==='command'?'done':'open');
+ if(by==='message')assert.match(JSON.stringify(order.receipts),/Cancel the run/,'the message is kept as the reason');
+ if(order.operatorStatus==='done'){for(let i=0;i<4;i++){await f.h.tick();await f.h.drained();}assert.equal(turns,before,'no further look');}
+});
+test('an order without a worker stops after three looks even if the assessor keeps asking and Main keeps answering',async t=>{
+ let turns=0;const key=msg('').sessionKey,original='Measure twelve times',taskId='turn:'+'a'.repeat(64);
+ const f=await fixture(t,()=>{turns++;return 'Looked again '+turns;},async()=>turns<15?{state:'continue',next:'Look at record '+turns}:{state:'blocked'},true);
+ const ref=await f.store.enrollTask(key,taskId,original,'first','operator',1,true);
+ f.h.restoreSessions([{key,tasks:[{id:taskId,taskRef:ref,original,state:'active',depth:0,recoveryEnrollment:'current',turnCarrier:true,next:'Look',recoveryAdmission:{id:'task:'+taskId+':1',depth:1,next:'Look',original}}],replyTo:{channel:'mem',target:'room1'}} as any]);
+ await f.h.start();f.h.releaseRestored();for(let i=0;i<8;i++){await f.h.tick();await f.h.drained();}
+ assert.equal(turns,3);assert.equal(f.store.coreTask(ref.id)!.operatorStatus,'open','never reported as done');
+});
 test("Main delegates larger work from a plain chat turn to a Dispatcher worker", async t => {
   let receipt: any; let instructions = "";
   const f = await fixture(t, async (_text, key) => {

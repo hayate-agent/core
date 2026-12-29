@@ -832,6 +832,22 @@ one checklist: what each sub-task does, which role and model it uses, and which
 steps are still pending. A chat turn's durable carrier (`turn:<sha256>`) is the
 chat turn itself and never appears as a job or order.
 
+## Cancelling a run finishes its order
+
+When the operator cancels the last unfinished worker of an earlier chat order, that order is closed with the
+operator's message as the receipt. An order that still has another worker stays open, and so does
+one cancelled during its own turn, where Main may be replacing its worker. In any other case a chat order
+without an open worker stops after three automatic continuations that only looked at existing records; it stays open and
+the next operator message re-arms it. The operator may also ask Main directly to close, reopen or clarify an order.
+
+## A new instruction for a running worker
+
+A parent decision no longer ends the worker's current step. The next tool call is refused once, the decision is
+placed in the running conversation, and tools stay refused until the worker has it. Then the same step continues.
+The decision remains pending and is applied, including any plan revision, at the normal step boundary. Cancel, pause
+and stop act immediately as before. If the message cannot be delivered, or it carries a follow-up step, or the worker
+is part of a graph without a planned route or of a swarm, the previous stop and handover applies.
+
 ## What the step validator sees, and when
 
 The routine prompt budget (24 kB) is mostly instruction and mandate. If it would drop any retained tool call, the

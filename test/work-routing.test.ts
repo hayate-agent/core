@@ -490,6 +490,7 @@ test('coordinator permits checklist and scoped settlement, not another owner or 
   assert.throws(() => guard.guard(auto, 'plugin_task_continuation', { state: 'completed', taskId: 'other' }, true));
   assert.throws(() => guard.guard(auto, 'plugin_task_continuation', { state: 'continue' }, true));
   assert.throws(() => guard.guard(auto, 'plugin_tasks', { action: 'reopen' }, true));
+  for (const action of ['close', 'reopen', 'clarify']) guard.guard({ ...msg('Schließ den Auftrag'), id: 'op', operatorSurface: true as const }, 'plugin_tasks', { action, id: 'other' }, true);
 });
 test('one regular file only; reject other tools, paths and symlink substitutions', (t) => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'fixed-step-'));

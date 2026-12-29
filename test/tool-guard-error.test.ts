@@ -27,6 +27,43 @@ test("a parent decision fences the old tool call without reporting a permanent o
   assert.doesNotThrow(() => worker.guardTool("dispatch:x:t", "bash"));
 });
 
+test("a parent update reaches the running worker; no tool runs before it was read, then the step goes on", async () => {
+  const sent: string[] = [], consumed: Array<() => void> = []; let fail = false;
+  const session = { steer: async (text: string, _i: unknown, _id: unknown, read: () => void) => { if (fail) throw Error("ended"); sent.push(text); consumed.push(read); } };
+  const key = "dispatch:x:t", to = { channel: "dispatch", target: "x:t" };
+  const make = () => {
+    const task: any = { id: "x", token: "t", status: "running", parent: "p", dependency: { taskId: "o" }, plannedRoute: {}, decisions: [{ requestId: "a", text: "Do not deploy", state: "pending", revision: 1 }] };
+    const harness: any = { handing: false, routedHandoffPending: () => harness.handing, sessions: new Map([[key, { session }]]) };
+    const worker = new DispatcherRuntime(harness, { list: () => [task], executionTaskAllowed: () => true } as never);
+    worker.planAllowed = () => true; return { task, harness, worker };
+  };
+  const { task, harness, worker } = make();
+  const usage = () => worker.channel.turnEvent!(to, { type: "usage", model: "p/m" } as never, { sessionKey: key } as never);
+  denial(() => worker.guardTool(key, "bash"), "parent_update_incoming");
+  denial(() => worker.guardTool(key, "read"), "parent_update_incoming"); // parallel sibling of the same answer
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sent.length, 1); assert.match(sent[0]!, /Continue this step/); assert.match(sent[0]!, /Do not deploy/);
+  denial(() => worker.guardTool(key, "bash"), "parent_update_incoming");
+  consumed[0]!(); usage();
+  assert.doesNotThrow(() => worker.guardTool(key, "bash"));
+  assert.equal(task.decisions[0].state, "pending", "the strategy still applies it at its own boundary");
+  // A second update is delivered again; stopping the worker always wins.
+  task.decisions.push({ requestId: "b", text: "Report first", state: "pending", revision: 2 });
+  denial(() => worker.guardTool(key, "bash"), "parent_update_incoming");
+  await new Promise(resolve => setImmediate(resolve)); assert.equal(sent.length, 2); consumed[1]!();
+  assert.doesNotThrow(() => worker.guardTool(key, "bash"));
+  harness.handing = true; denial(() => worker.guardTool(key, "bash"), "parent_update_incoming"); harness.handing = false;
+  task.parentStopped = true; denial(() => worker.guardTool(key, "bash"), "execution_cancelled");
+  // Not delivered, never read, or a changed plan: the previous stop stays in force.
+  const lost = make(); denial(() => lost.worker.guardTool(key, "bash"), "parent_update_incoming");
+  await new Promise(resolve => setImmediate(resolve));
+  lost.worker.channel.turnEvent!(to, { type: "usage", model: "p/m" } as never, { sessionKey: key } as never);
+  denial(() => lost.worker.guardTool(key, "bash"), "parent_decision_pending");
+  fail = true; const ended = make(); denial(() => ended.worker.guardTool(key, "bash"), "parent_update_incoming");
+  await new Promise(resolve => setImmediate(resolve)); denial(() => ended.worker.guardTool(key, "bash"), "parent_decision_pending");
+  const plan = make(); plan.task.decisions[0].followUp = { task: "later" }; denial(() => plan.worker.guardTool(key, "bash"), "parent_decision_pending");
+});
+
 test("guard throw sites classify orchestration and revoked authority", () => {
   const task = { id: "id", token: "token", status: "running", parentStopped: false };
   const worker = new DispatcherRuntime({} as never, { list: () => [task], executionTaskAllowed: () => true } as never);
@@ -91,7 +128,7 @@ try {
  const s=wrapped.session;
  const toolCall={type:'toolCall',name:'plugin_probe',id:'probe',arguments:{}};
  const call=()=>runToolCall(toolCall,{tools:[{...tool,execute:async()=>{executions++;return {content:[{type:'text',text:'executed'}]};}}],context:{messages:[]},assistantMessage:{role:'assistant',content:[toolCall]},beforeToolCall:s.agent.beforeToolCall});
- for(const code of ['routing_denied','routing_owned','routing_mandate_mismatch','fixed_read','review_required','worker_orchestration_denied','authority_revoked','result_not_ready','dispatcher_unavailable','deadline_expired','execution_cancelled','parent_decision_pending','ownership_lost','parent_mandate_missing']) {
+ for(const code of ['routing_denied','routing_owned','routing_mandate_mismatch','fixed_read','review_required','worker_orchestration_denied','authority_revoked','result_not_ready','dispatcher_unavailable','deadline_expired','execution_cancelled','parent_decision_pending','parent_update_incoming','ownership_lost','parent_mandate_missing']) {
   failure=new ToolGuardError(code,'SECRET arbitrary internal detail');
   const result=await call();
   assert.equal(result.isError,true);

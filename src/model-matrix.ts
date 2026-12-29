@@ -9,6 +9,12 @@ export const matrixOrigin = () => origin.getStore();
 /** /btw and /bg sessions carry their chat in the key, so ancestry also survives a restart. */
 const sideSessionParent = (key: string) => /^([\s\S]+):(?:btw|bg:[0-9a-f]{6})$/.exec(key)?.[1];
 export type ChatMode = "auto" | "confidential" | "frontier";
+const presets = new Map<string, ChatMode>([
+  ["hayate-local", "confidential"],
+  ["hayate-default", "auto"],
+  ["hayate-frontier", "frontier"],
+]);
+import type { ModelRoles, ModelPair } from "./model-roles.js";
 interface Row {
   id: string;
   ref: string;
@@ -27,7 +33,9 @@ interface Profile {
   scope: string;
   escalation: boolean;
   main?: string;
-  fallbacks?: { main?: string };
+  fallbacks?: Record<string, string>;
+  roles?: Record<string, string>;
+  thinking?: Record<string, string>;
   analysis?: string;
   minimum: Record<string, number>;
   weights: Record<string, number>;
@@ -38,6 +46,13 @@ interface Matrix {
   models: Row[];
   profiles: Profile[];
   profile: string;
+}
+/** Role models persisted with an admitted plan. */
+interface StoredRoles {
+  matrixProfile?: string;
+  planner: string;
+  validator: string;
+  roleModels?: { simple?: string; medium?: string; high?: string };
 }
 interface Selection {
   mode: ChatMode;
@@ -72,9 +87,22 @@ export class ModelMatrix {
     return join(this.home, "matrix-chats", createHash("sha256").update(key).digest("hex") + ".json");
   }
   selection(key: string): Selection {
-    const choice = read<Selection>(this.file(this.root(key)), { mode: "auto" });
-    if (!["auto", "confidential", "frontier"].includes(choice.mode)) throw Error("Invalid chat mode");
+    const saved = read<Selection | undefined>(this.file(this.root(key)), undefined);
+    if (saved && !["auto", "confidential", "frontier"].includes(saved.mode)) throw Error("Invalid chat mode");
+    if (saved?.profile) return saved;
+    const data = this.data();
+    // Without a saved selection the default preset also determines the mode.
+    const choice: Selection = saved ?? { mode: (data?.enabled ? presets.get(data.profile) : undefined) ?? "auto" };
+    // Selections saved before presets carry only a mode; pair them exactly as /mode does now.
+    const profile = this.paired(data, choice.mode);
+    if (profile) choice.profile = profile;
     return choice;
+  }
+  /** Preset for a mode without its own profile; auto needs one only when the matrix default is another preset. */
+  private paired(data: Matrix | undefined, mode: ChatMode): string | undefined {
+    if (!data?.enabled || !presets.has(data.profile)) return;
+    if (mode === "auto" && presets.get(data.profile) === "auto") return;
+    return data.profiles.find((p) => presets.get(p.id) === mode)?.id;
   }
   private data() {
     return read<Matrix | undefined>(join(this.home, "model-matrix.json"), undefined);
@@ -94,12 +122,22 @@ export class ModelMatrix {
     if (command === "mode") {
       if (arg !== "auto" && arg !== "confidential" && arg !== "frontier") throw Error("Use /mode auto|confidential|frontier");
       selection.mode = arg;
-    } else if (arg === "reset" || arg === "auto") delete selection.profile;
-    else {
+      if (presets.has(selection.profile ?? data.profile)) {
+        const paired = data.profiles.find((p) => presets.get(p.id) === arg);
+        if (!paired) throw Error("Missing profile for this mode");
+        selection.profile = paired.id;
+      }
+    } else if (arg === "reset" || arg === "auto") {
+      delete selection.profile;
+      const paired = this.paired(data, selection.mode);
+      if (paired) selection.profile = paired;
+      else if (presets.has(data.profile) && presets.get(data.profile) !== selection.mode) throw Error("Missing profile for this mode");
+    } else {
       const name = arg.replace(/^use\s+/, "");
       const p = data.profiles.find((p) => p.id === name || p.name === name);
       if (!p) throw Error("Unknown profile");
       selection.profile = p.id;
+      selection.mode = presets.get(p.id) ?? selection.mode;
     }
     if (!this.rows(key, selection.profile ?? data.profile, selection.mode).some((m) => m.modes.includes("text") && !m.simpleOnly))
       throw Error("No compatible model for this profile and mode");
@@ -120,11 +158,64 @@ export class ModelMatrix {
     return data.models.filter(
       (m) =>
         (mode === "auto" || (mode === "confidential" && m.trusted === true) || (mode === "frontier" && m.frontier === true)) &&
+        (p.id !== "hayate-local" || (m.location !== "cloud" && m.trusted === true)) &&
+        (p.id !== "hayate-frontier" || (m.frontier === true && (m.family === "gpt" || m.family === "claude"))) &&
         (m.location !== "host" || m.agent === data.agent) &&
         (p.scope !== "host" || m.location === "host") &&
         (m.location !== "cloud" || p.scope === "any" || (p.scope === "prefer-local" && p.escalation)) &&
         Object.entries(p.minimum).every(([k, n]) => (m.ratings[k] ?? 0) >= n),
     );
+  }
+  preset(key: string) {
+    const data = this.data();
+    if (!data?.enabled) return;
+    const choice = this.selection(key),
+      id = choice.profile ?? data.profile;
+    if (!presets.has(id)) return;
+    const profile = data.profiles.find((p) => p.id === id);
+    if (!profile || presets.get(id) !== choice.mode) throw Error("Incompatible matrix profile and mode");
+    return profile;
+  }
+  /** An admitted plan keeps the role source it was created with, whatever preset is active now. */
+  executionRoles(key: string, base: ModelRoles | undefined, stored?: StoredRoles): ModelRoles | undefined {
+    return stored?.matrixProfile ? this.roleConfig(key, base, stored) : base;
+  }
+  /** Failure cooldown only steers new choices. With `stored`, keep each admitted model that is
+   * still configured and eligible; provider health must not revoke a running plan. */
+  roleConfig(key: string, base: ModelRoles | undefined, stored?: StoredRoles): ModelRoles | undefined {
+    const profile = this.preset(key);
+    if (!profile || !base?.enabled) return base;
+    const rows = this.rows(key);
+    const pick = (role: string, effort: string, bound?: string): ModelPair => {
+      const eligible = [profile.roles?.[role], profile.fallbacks?.[role]].flatMap((id) => {
+        const row = id ? rows.find((m) => m.id === id && m.modes.includes("text") && !m.simpleOnly) : undefined;
+        return row ? [row] : [];
+      });
+      const row = stored
+        ? (eligible.find((m) => m.ref === bound) ?? eligible[0])
+        : eligible.find((m) => (this.failures.get(m.ref)?.until ?? 0) <= this.clock());
+      if (!row) throw Error("No eligible model for " + role);
+      return { model: row.ref, thinking: profile.thinking?.[effort] ?? "medium" };
+    };
+    const roles = {
+      dispatcher: pick("planning", "dispatcher", stored?.planner),
+      simple: pick("speed", "simple", stored?.roleModels?.simple),
+      medium: pick("coding", "worker", stored?.roleModels?.medium),
+      high: pick("reasoning", "complex", stored?.roleModels?.high),
+      reviewer: pick("review", "review"),
+      validator: pick("validator", "validator", stored?.validator),
+    };
+    return { enabled: true, roles };
+  }
+  /** Policy identity only, never a selection: ignores failure cooldowns and never throws.
+   * Actual validator selection still fails closed through roleConfig. */
+  policyRoles(key: string | undefined, base: ModelRoles | undefined): ModelRoles | "unavailable" | undefined {
+    if (!key) return base;
+    try {
+      return this.roleConfig(key, base, { planner: "", validator: "" });
+    } catch {
+      return "unavailable";
+    }
   }
   enabled() {
     return this.data()?.enabled === true;
@@ -133,7 +224,7 @@ export class ModelMatrix {
     for (const owner of new Set([key, matrixOrigin()])) {
       if (!owner) continue;
       const { mode, profile } = this.selection(owner);
-      if (mode === "auto" && !profile) continue;
+      if (mode === "auto" && !profile && !this.preset(owner)) continue;
       if (!this.rows(owner).some((m) => m.ref === ref)) throw Error(`Model not eligible for ${mode} chat`);
     }
   }

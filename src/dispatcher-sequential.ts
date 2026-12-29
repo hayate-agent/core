@@ -23,7 +23,7 @@ import { sliceKeepingReceipts } from "./context-artifacts.js";
 import type { Execution, ExecutionStore } from "./execution.js";
 import { chooseWorker } from './dashboard-routing.js';
 import { plannerFor, type ClassifyPlanning, type PlanningChoice } from './planning-choice.js';
-import { fixedStep } from './work-routing.js';
+import { boundRoles, fixedStep } from './work-routing.js';
 import type { Harness } from "./harness.js";
 import type { ModelPair, ModelRoles } from "./model-roles.js";
 import type { DispatcherSwarmConfig } from "./dispatcher-config.js";
@@ -725,7 +725,8 @@ function admitIndependent(state: SequentialState, selected: number, decisionRevi
 }
 
 /** Sequential plan-and-execute. Reuses the existing intent/reconcile recovery; no second scheduler. */
-export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
+export function sequentialStrategy(base: SequentialDeps): DispatcherStrategy {
+  const deps = base;
   return {
     name: "sequential", version: 1, replaySafe: false, reconcile: true,
     async rebind(task,authorize,request) {
@@ -939,6 +940,11 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
       } catch { return false; }
     },
     execute: async (task, context) => {
+      // Do not mutate shared roles: concurrent chats can select different planners and validators.
+      const deps: SequentialDeps = !task.plannedRoute?.operatorMain ? base : { ...base, roles: () => {
+        const settings=base.roles();
+        return settings && {...settings,config:boundRoles(settings.config,task.plannedRoute)};
+      }};
       const key = `${task.id}:${task.token}`;
       const sessionKey = `dispatch:${key}`;
       const runtime = deps.harness.runtime;
@@ -1182,7 +1188,7 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
       const policy = task.plannedRoute?.planning;
       let classification: PlanningChoice | undefined;
       let plannerRole: 'medium' | 'dispatcher' = task.planningRetry?.role ?? 'dispatcher';
-      if (!state && !task.intent && !task.planningRetry && policy && task.plannedRoute && task.plannedRoute.overrides?.strategy !== 'full' && !task.requestId.startsWith('inspect:')) {
+      if (!state && !task.intent && !task.planningRetry && policy && task.plannedRoute && !task.plannedRoute.operatorMain && task.plannedRoute.overrides?.strategy !== 'full' && !task.requestId.startsWith('inspect:')) {
         classification = await deps.classifyPlanning?.(task.plannedRoute.main, handoff, context.signal, task.plannedRoute.overrides?.classifier) ?? 'unknown';
         authorize(); requireProfile();
         const choice = plannerFor(policy, classification, task.input);
@@ -1208,13 +1214,13 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
           return block('Planner retry binding changed');
         let observed: ModelPair | undefined;
         const owned = () => {
-          requireProfile(requested.model);
+          requireProfile(task.plannedRoute?.operatorMain ? undefined : requested.model);
           const current = deps.store.list(task.parent).find(item => item.id === task.id);
           if (!current || current.token !== task.token || current.status !== "running" || current.parentStopped ||
               (current.dependency?.expiresAt !== undefined && current.dependency.expiresAt <= Date.now())) throw Error("Planning authority lost");
         };
         if (task.plannedRoute && requested.model !== (plannerRole === 'medium' ? task.plannedRoute.roleModels?.medium : task.plannedRoute.planner)) throw new ExecutionAssessmentHold('blocked',0,'Planner binding changed');
-        requireProfile(requested.model);
+        requireProfile(task.plannedRoute?.operatorMain ? undefined : requested.model);
         const memory = binding ? '' : await deps.harness.recallMemory?.(task.parent, task.input) ?? "";
         owned();
         const swarmMax = swarmLimit();
@@ -1366,7 +1372,7 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
           if (typeof pair !== 'string' && pair.model && pair.model === expected) {
             const prompt = revisionPlanPrompt(state, handoff, revisionRows);
             let selected: string | undefined;
-            const owned = () => { authorize(); requireProfile(pair.model); };
+            const owned = () => { authorize(); requireProfile(task.plannedRoute?.operatorMain ? undefined : pair.model); };
             owned();
             // Freeze the pre-revision outcomes in the same checkpoint as the
             // accepted revision, including unstarted and deferred steps.
@@ -1381,15 +1387,15 @@ export function sequentialStrategy(deps: SequentialDeps): DispatcherStrategy {
               if (selected === pair.model && result) amended = reviseOpenPlan(frozen, result, revision);
             }
             amended ??= evidencePlan(frozen, revisionRows);
-            // A single settled slot has an unambiguous target. Refer to the
-            // exact decisions already in the worker and assessment prompts.
+            // Planner text is optional: steering must reach the worker even when
+            // the planner returns nothing usable. Only the current step's wording
+            // changes; its contract and every later step stay as they are. The
+            // exact decisions are already in the worker and assessment prompts.
             // Never project private steering verbatim into public plan titles.
-            const latest=revisionRows.at(-1);
-            if (!amended && latest && !latest.followUp && frozen.assessment && !frozen.assessment.effectsUnknown &&
-                !frozen.assessment.reopenedReviewOnly && frozen.plan.length===frozen.outcomes.length+1 &&
-                !frozen.deferred?.length && !frozen.assessment.receipt?.owner && !frozen.assessment.mainClarification) {
+            if (!amended && !frozen.assessment?.receipt?.owner && !frozen.assessment?.mainClarification &&
+                revisionRows.every(row => !row.followUp || row.state === 'applied' || frozen.appliedFollowUps?.includes(row.requestId))) {
               const slot=frozen.outcomes.length, id=frozen.stepIds?.[slot] ?? slot;
-              const taskText='Revision '+revision+': geänderten Auftrag zuerst umsetzen; bisherige Annahmen anhand der letzten Steuerung prüfen. Offener Nachweis: '+frozen.plan[slot]!.evidence;
+              const taskText=('Revision '+revision+': geänderten Auftrag zuerst umsetzen; bisherige Annahmen anhand der letzten Steuerung prüfen. Offener Nachweis: '+frozen.plan[slot]!.evidence).slice(0,4000);
               amended=reviseOpenPlan(frozen,JSON.stringify({updates:[{id,task:taskText}]}),revision);
             }
             if (amended) {

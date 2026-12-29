@@ -732,9 +732,19 @@ export class PiSession implements RuntimeSession {
     return last.content.filter(c => c.type === "text").map(c => c.text).join("").trim();
   }
 
-  async steer(text: string, images?: import("../types.js").PromptImage[], identity?: object): Promise<void> {
+  async steer(text: string, images?: import("../types.js").PromptImage[], identity?: object, consumed?: () => void): Promise<void> {
     if (images?.length && !this.session.model?.input?.includes("image")) throw new PreDeliveryError("Selected model does not support inbound images");
-    await this.deliverNative(identity ?? text, onQueued => this.session.steer(text, images, { source: "rpc", onQueued } as { source: "rpc" }));
+    // The SDK announces an injected message right before the request that contains it. A changed text never matches,
+    // so the caller then keeps waiting instead of assuming the message was read.
+    const off = consumed && this.session.subscribe(event => {
+      if (event.type === "agent_end") return void off?.();
+      if (event.type !== "message_start" || event.message.role !== "user") return;
+      const content = event.message.content;
+      if ((typeof content === "string" ? content : content.filter(part => part.type === "text").map(part => part.text).join("\n")) !== text) return;
+      off?.(); consumed();
+    });
+    try { await this.deliverNative(identity ?? text, onQueued => this.session.steer(text, images, { source: "rpc", onQueued } as { source: "rpc" })); }
+    catch (error) { off?.(); throw error; }
   }
 
   async followUp(text: string, images?: import("../types.js").PromptImage[], identity?: object): Promise<"handled" | "queued"> {
@@ -1439,6 +1449,8 @@ export class PiRuntime implements AgentRuntime {
     const requestApproval = this.opts.requestApproval;
     const slot: TurnSlot = {};
     const matrix=this.opts.matrix;
+    // An ephemeral assessment has no chat of its own: its originating chat decides, not the matrix default.
+    const matrixKey=()=>options.ephemeral ? matrixOrigin() ?? sessionKey : sessionKey;
     const eligibleMain=!childSession&&!options.ephemeral&&!sessionKey.startsWith('cron:');
     const settingsManager = SettingsManager.create(cwd, getAgentDir(), {
       projectTrusted: !options.ephemeral && new ProjectTrustStore(getAgentDir()).get(cwd) === true,
@@ -1556,7 +1568,16 @@ export class PiRuntime implements AgentRuntime {
             let routeMain:((prompt:string,image:boolean,ctx:import('@earendil-works/pi-coding-agent').ExtensionContext)=>Promise<void>)|undefined;
             if(matrix&&eligibleMain){
               const switchMain=async (ctx:import('@earendil-works/pi-coding-agent').ExtensionContext,retry:boolean)=>{
-                if(!matrix.enabled()||slot.matrixPinned||selection.model||this.opts.operatorSelection?.get().model||!ctx.model||ctx.signal?.aborted)return;
+                if(!matrix.enabled()||slot.recoveryContinuation||!ctx.model||ctx.signal?.aborted)return;
+                if(slot.matrixPinned) {
+                  try { matrix.check(sessionKey,ctx.model.provider+'/'+ctx.model.id);return; }
+                  catch { /* a restrictive chat mode takes precedence over an incompatible per-turn choice */ }
+                }
+                // A manual selection wins only while it is compatible. Do not clear the operator's stored choice.
+                if(selection.model||this.opts.operatorSelection?.get().model){
+                  try { matrix.check(sessionKey,ctx.model.provider+'/'+ctx.model.id); return; }
+                  catch { /* try a permitted deployment; the transport rechecks before every call */ }
+                }
                 const usage=ctx.getContextUsage(),used=usage?.tokens;
                 const available=new Set(ctx.modelRegistry.getAvailable().filter(m=>used==null?m.contextWindow>=ctx.model!.contextWindow||!ctx.sessionManager.getBranch().some(e=>e.type==='message'&&e.message.role==='assistant'):used*1.25+32768<m.contextWindow).map(m=>m.provider+'/'+m.id));
                 const current=ctx.model.provider+'/'+ctx.model.id;
@@ -1765,7 +1786,7 @@ export class PiRuntime implements AgentRuntime {
     const stream = session.agent.streamFunction;
     session.agent.streamFunction = async (model, context, requestOptions) => {
       assertDurableResultFence(slot);
-      matrix?.check(sessionKey,model.provider+"/"+model.id);
+      matrix?.check(matrixKey(),model.provider+"/"+model.id);
       const local = localModel(this.opts.contextBudgets?.(), `${model.provider}/${model.id}`);
       const background = !!options.ephemeral || !slot.active || requestOptions?.sessionId !== session.sessionManager.getSessionId();
       let queued = false, release: (() => void) | undefined;
@@ -1806,7 +1827,7 @@ export class PiRuntime implements AgentRuntime {
           requestOptions={...requestOptions,reasoning:undefined};
         const glimmer = model.id === 'muse-glimmer-1.5-30b' || model.id === 'muse-glimmer-1.5-30b-coding';
         const invoke = async (input: typeof context) => {
-          matrix?.check(sessionKey,model.provider+'/'+model.id);
+          matrix?.check(matrixKey(),model.provider+'/'+model.id);
           let opts = requestOptions;
           if(childSession && !options.ephemeral){
             const policy=this.opts.contextBudgets?.();

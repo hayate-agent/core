@@ -285,7 +285,8 @@ export interface RuntimeSession {
   /** Run one turn to completion (including tool calls) and return the final assistant text. */
   prompt(text: string, options?: PromptOptions): Promise<string>;
   /** Inject into the running turn after the next tool call. */
-  steer(text: string, images?: PromptImage[], identity?: object): Promise<void>;
+  /** `consumed` runs once the message is part of the conversation, before the next model request. */
+  steer(text: string, images?: PromptImage[], identity?: object, consumed?: () => void): Promise<void>;
   /** Native input disposition: a handler consumed it, or it was placed in the follow-up queue. */
   followUp(text: string, images?: PromptImage[], identity?: object): Promise<"handled" | "queued">;
   /**

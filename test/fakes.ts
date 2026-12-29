@@ -60,7 +60,7 @@ export class FakeSession implements RuntimeSession {
       this.busy = false;
     }
   }
-  async steer(text: string, _images?: import('../src/types.js').PromptImage[]): Promise<void> {
+  async steer(text: string, _images?: import('../src/types.js').PromptImage[], _identity?: object, _consumed?: () => void): Promise<void> {
     this.steered.push(text);
   }
   async followUp(text: string, _images?: import('../src/types.js').PromptImage[]): Promise<"handled" | "queued"> {
