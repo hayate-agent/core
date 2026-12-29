@@ -46,8 +46,10 @@ export function createTypeSafeProvider(config: TypeSafeConfig,
   if (!Object.values(bank.choices).some(c => c.category === "uncertain")) throw Error("Questionbank requires uncertain choice");
   const endpoint = url.href, model = config.model, token = config.bearerToken, fallback = config.fallback;
   function interpret(raw: unknown): { state: Category } | undefined {
+    // Same envelope the API plugin accepts: gateways add `id` and `provider` next to the verdict.
     if (!record(raw) || Object.keys(raw).some(k => !["model", "answers", "usage", "id", "provider"].includes(k)) ||
-        (raw.id !== undefined && typeof raw.id !== "string") || (raw.provider !== undefined && typeof raw.provider !== "string") ||
+        (raw.id !== undefined && typeof raw.id !== "string") ||
+        (raw.provider !== undefined && typeof raw.provider !== "string") ||
         !text(raw.model, 200) || !record(raw.answers) || !exact(raw.answers, [bank.id])) return;
     // Usage is accounting, not part of the verdict. The service added cost fields and every
     // verdict was discarded as unreadable; only the token counts are checked.
