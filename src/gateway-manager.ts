@@ -109,7 +109,7 @@ export class GatewayManager {
       return messaging.destinations({ limit, cursor }, signal);
     });
   }
-  async sendMessage(sessionKey: string, requestId: string, to: Address, text: string, signal?: AbortSignal, attachment?: InboundAttachment): Promise<void> {
+  async sendMessage(sessionKey: string, requestId: string, to: Address, text: string, signal?: AbortSignal, attachment?: InboundAttachment, recipientVerified?: (name: string) => void): Promise<void> {
     return this.harness.withForegroundWork(async () => {
       const info = this.active.get(to.channel)?.channel.messaging?.describe();
       if (!info?.text || info.connected === false || (attachment && !info.files)) throw Error("Gateway messaging is unavailable or disconnected");
@@ -118,7 +118,7 @@ export class GatewayManager {
       const deliveryId = messageDeliveryId(sessionKey, requestId, to, text, attachment);
       // One transport attempt, through the same delivery/activation fence as replies.
       // Stable ID is a provider hint, not an exactly-once or automatic replay claim.
-      await this.harness.deliver(to, text, { deliveryId,
+      await this.harness.deliver(to, text, { deliveryId, ...(recipientVerified ? { recipientVerified } : {}),
         ...(attachment ? { attachments: [attachment], attachmentSessionKey: sessionKey } : {}) });
     });
   }

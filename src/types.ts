@@ -408,6 +408,8 @@ export interface SendMeta {
   attachments?: InboundAttachment[];
   /** Original tool conversation, bound by the host before an explicit file send. */
   attachmentSessionKey?: string;
+  /** Adapter reports the display name of the exact conversation it verified, before submitting. Never a guess or a search result. */
+  recipientVerified?: (name: string) => void;
 }
 
 /**
