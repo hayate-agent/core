@@ -174,7 +174,8 @@ test("plan proposal passes through supervisor and distinguishes rejection from r
 test("automatic continuation closes an order only through the independent completion check (Option 1)", async () => {
   const task = { id: "order", generation: 1, revision: 4, operatorStatus: "open", original: "Merge and deploy it", sources: [{ id: "source" }], technical: { state: "open" } };
   const input = { source: "cron", text: "continue", taskRef: { id: "order", generation: 1 } };
-  const store = { sessionTaskIds: () => new Set(["order"]), tasks: () => [task], taskIsOpen: () => true, coreTask: () => task };
+  const store = { sessionTaskIds: () => new Set(["order"]), tasks: () => [task], taskIsOpen: () => true, coreTask: () => task,
+    laterOperatorInput: (key: string, ref: { id: string }) => key === "session" && ref.id === "order" ? [{ at: 2, text: "Only merge it, no deploy" }] : [] };
   const closed: unknown[] = [];
   const harness: any = { opts: { executionStore: store }, sessions: new Map([["session", { current: input }]]), taskPlanEvidence: () => ({}),
     agentEvidenceClose: async (key: string, id: string, revision: number, evidence: string) => { closed.push([key, id, revision, evidence]); return `Closed ${id}`; },
@@ -199,6 +200,7 @@ test("automatic continuation closes an order only through the independent comple
   assert.match(await tool.execute({ action: "close", id: "order", evidence: "PR #1 merged, release active" }, { sessionKey: "session" }), /Closed order/);
   assert.deepEqual(closed, [["session", "order", 4, "PR #1 merged, release active"]]);
   assert.equal((seen.at(-1) as any).order.original, "Merge and deploy it");
+  assert.deepEqual((seen.at(-1) as any).order.laterOperatorMessagesSameConversation, [{ at: 2, text: "Only merge it, no deploy" }], "a later correction reaches the checker");
 });
 
 test("without a completion checker an automatic continuation still cannot close", async () => {

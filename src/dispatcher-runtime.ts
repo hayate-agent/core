@@ -18,7 +18,8 @@ import { sequentialStrategy, dispatchPlanView, exactRole, workerQuestion } from 
 import type { DispatchPlanView, ActivitySnapshot } from "./activity.js";
 
 import { evidenceTail } from './ci-wait.js';
-const TURN_EVIDENCE_LIMIT = 12;
+// Same as the per-step bound: a long turn must not lose proof the step still keeps room for.
+const TURN_EVIDENCE_LIMIT = 36;
 
 /** Sequential success is a worker report, not a validated step. Only the
  * committed outcomes in dispatchPlanView may display it as done. */

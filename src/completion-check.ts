@@ -125,7 +125,11 @@ export async function assessCompletion(backend: ReviewBackend, input: Inbound, r
     // A clipped report is not a request for the worker to regenerate evidence.
     // Use the explicitly advertised ceiling before freezing the shared judge input.
     const clipped = () => prompt?.includes('[reply truncated]') || prompt?.includes('[reply omitted: prompt budget]');
-    if (provider.maxAuthorityPromptBytes !== undefined && (prompt === undefined || clipped()))
+    // The same holds for tool evidence: a long mandate used to push every call out of the routine budget. The judge
+    // then reported missing proof and sent finished workers back. The oldest call is dropped first, so it decides.
+    const oldest = projection.completionContext?.tools?.[0];
+    const evidenceDropped = () => !!oldest && !prompt?.includes(JSON.stringify(oldest));
+    if (provider.maxAuthorityPromptBytes !== undefined && (prompt === undefined || clipped() || evidenceDropped()))
       prompt = renderCompletionPrompt(strategy, projection, reply, authorization!, now, provider.maxAuthorityPromptBytes) ?? prompt;
   }
   catch { diagnostic?.("unavailable"); return; }
