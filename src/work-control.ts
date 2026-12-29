@@ -90,7 +90,7 @@ export function workSummary(t: Execution) {
       ? { question }
       : ownership
         ? { question: holdMessages.ownership }
-        : stalled ? {reason:technical ? 'Technische Prüfung erschöpft; Laufzeitdiagnose erforderlich. Bericht erhalten.' :
+        : stalled ? {reason:technical ? 'Technische Prüfung erschöpft. Bericht erhalten; auf neue Betreibernachricht per plugin_dispatch_recovery fortsetzen, dann wird er erneut geprüft.' :
           'Main muss den Prüfbericht mit der offenen Abnahmelücke abgleichen. Nur mit neuen Nachweisen oder einem anderen Lösungsweg fortsetzen.'}
         : internal ? {reason:'Interne Prüfung durch Main; keine Betreiberentscheidung erforderlich.'}
         : preWorkerHold(t) ? { reason: 'Planung unterbrochen; kein Worker gestartet.' }

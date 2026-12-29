@@ -265,11 +265,14 @@ test('Auto reselects Main per task; local classification, context filtering and 
   assert.equal(policy.choose('chat','p/spark',refs,false,false,false,'high'),'p/astra');
   assert.equal(policy.choose('chat','p/spark',refs,true,false,false,'simple'),'p/astra');
   assert.equal(policy.mainClassifier('chat',refs),'p/flash');
+  // Frontier and Local narrow the working models, never the decision model.
   policy.command('chat','mode','frontier');
-  assert.equal(policy.mainClassifier('chat',refs),undefined);
-  assert.equal(policy.choose('chat','p/flash',refs,false,false,false,'simple'),'p/astra');
+  assert.equal(policy.mainClassifier('chat',refs),'p/flash');
+  assert.throws(()=>policy.check('chat','p/flash'),'it still does no work in frontier mode');
+  assert.equal(policy.choose('chat','p/flash',refs,false,false,false,'simple'),'p/sonnet');
+  assert.equal(policy.choose('chat','p/flash',refs,false,false,false,'high'),'p/astra');
   policy.command('chat','mode','confidential');
-  assert.equal(policy.mainClassifier('chat',refs),undefined);
+  assert.equal(policy.mainClassifier('chat',refs),'p/flash');
   assert.equal(policy.choose('chat','p/astra',refs,true,false,false,'high'),'p/flash');
 });
 test("routing policy survives restart per chat, failover respects scope, cooldown and ZDR", (t) => {

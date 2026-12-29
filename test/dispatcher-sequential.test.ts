@@ -2761,6 +2761,30 @@ for(const restart of [false,true]) test('steering reaches a worker waiting on a 
  const row=env.store.list().find(r=>r.id===held.id)!;
  assert.equal(row.decisions?.[0]?.state,'applied',JSON.stringify([row.status,row.diagnosticCode,env.errors]));
 });
+test('a new operator message reopens an exhausted technical review once, without replaying the worker', async t => {
+  let checks = 0;
+  const f = await setup(t, { verdict: () => ++checks <= 6 ? 'invalid' : '{"state":"completed"}' }, { backgroundJobs: true });
+  const parent = await f.store.enrollTask('parent', 'original', 'original order', 'original', 'operator');
+  let task = await f.run('create exactly once');
+  for (let i = 1; i < 6; i++) task = await f.retry(task.id);
+  assert.equal(state(task.checkpoint).assessment?.receipt?.owner, 'runtime-operator');
+  const go = (id: string) => f.dispatcher.continueReconciled('parent', task.id, id, executionRecoveryHash(f.store.list()[0]!), 'operator asks again', 'a'.repeat(64));
+  await assert.rejects(go('without-message'), /new operator message/);
+  await f.tickAt(Date.now() + 1000);
+  await f.store.enrollTask('parent', 'scheduled', 'scheduled work', 'scheduled', 'schedule');
+  await assert.rejects(go('after-schedule'), /new operator message/);
+  await f.store.enrollTask('parent', 'derived', 'agent work', 'derived', 'derived', undefined, true, parent);
+  await assert.rejects(go('after-derived'), /new operator message/);
+  assert.equal(f.store.list()[0]!.checkpoint, task.checkpoint);
+  await f.tickAt(Date.now() + 1000);
+  const turn = 'turn:' + 'b'.repeat(64);
+  await f.store.enrollTask('parent', turn, 'continue the job', turn, 'operator', 1, true);
+  await go('after-message');
+  await f.dispatcher.waitForExecution(task.id);
+  assert.equal(f.store.list()[0]!.status, 'completed', JSON.stringify([f.errors, f.store.list()[0]!.diagnosticCode]));
+  assert.equal(checks, 7); assert.equal(f.calls.worker.length, 1);
+});
+
 test("six technical failures persist a technical blocker even if Main never receives it", async t => {
   let checks = 0;
   const env = await setup(t, { verdict: () => ++checks <= 6 ? 'invalid' : '{"state":"completed"}' });

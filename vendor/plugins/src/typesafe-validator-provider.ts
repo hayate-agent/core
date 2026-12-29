@@ -46,10 +46,13 @@ export function createTypeSafeProvider(config: TypeSafeConfig,
   if (!Object.values(bank.choices).some(c => c.category === "uncertain")) throw Error("Questionbank requires uncertain choice");
   const endpoint = url.href, model = config.model, token = config.bearerToken, fallback = config.fallback;
   function interpret(raw: unknown): { state: Category } | undefined {
-    if (!record(raw) || Object.keys(raw).some(k => !["model", "answers", "usage"].includes(k)) ||
+    if (!record(raw) || Object.keys(raw).some(k => !["model", "answers", "usage", "id", "provider"].includes(k)) ||
+        (raw.id !== undefined && typeof raw.id !== "string") || (raw.provider !== undefined && typeof raw.provider !== "string") ||
         !text(raw.model, 200) || !record(raw.answers) || !exact(raw.answers, [bank.id])) return;
-    if (raw.usage !== undefined && (!record(raw.usage) || !exact(raw.usage, ["input_tokens", "output_tokens"]) ||
-        !Object.values(raw.usage).every(v => Number.isSafeInteger(v) && (v as number) >= 0))) return;
+    // Usage is accounting, not part of the verdict. The service added cost fields and every
+    // verdict was discarded as unreadable; only the token counts are checked.
+    if (raw.usage !== undefined && (!record(raw.usage) ||
+        [raw.usage.input_tokens, raw.usage.output_tokens].some(v => v !== undefined && (!Number.isSafeInteger(v) || (v as number) < 0)))) return;
     const answer = raw.answers[bank.id];
     if (!record(answer) || !exact(answer, ["type", "choice", "confidence", "probabilities"]) ||
         answer.type !== "choice" || typeof answer.choice !== "string" || !Object.hasOwn(bank.choices, answer.choice) ||

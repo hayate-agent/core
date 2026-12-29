@@ -6,6 +6,8 @@ import { createHash, randomUUID } from "node:crypto";
 const origin = new AsyncLocalStorage<string>();
 export const withMatrixOrigin = <T>(key: string, work: () => T): T => origin.run(key, work);
 export const matrixOrigin = () => origin.getStore();
+/** For decision models only: they are not bound to the chat's model mode. */
+export const withoutMatrixOrigin = <T>(work: () => T): T => origin.exit(work);
 /** /btw and /bg sessions carry their chat in the key, so ancestry also survives a restart. */
 const sideSessionParent = (key: string) => /^([\s\S]+):(?:btw|bg:[0-9a-f]{6})$/.exec(key)?.[1];
 export type ChatMode = "auto" | "confidential" | "frontier";
@@ -253,8 +255,11 @@ export class ModelMatrix {
   }
   mainClassifier(key: string, available: Set<string>) {
     const profile = this.preset(key);
-    if (profile?.id !== 'hayate-default' || profile.main) return;
-    return this.rows(key).filter(m => m.location !== 'cloud' && m.trusted && !m.simpleOnly &&
+    const data = this.data();
+    if (!profile || profile.main || !data) return;
+    // A decision model, not a worker: the chat's mode narrows planners, workers and validators only.
+    // Trusted homelab models keep the task text local in every mode.
+    return data.models.filter(m => m.location !== 'cloud' && (m.location !== 'host' || m.agent === data.agent) && m.trusted && !m.simpleOnly &&
       m.modes.includes('text') && available.has(m.ref) && (this.failures.get(m.ref)?.until ?? 0) <= this.clock())
       .sort((a,b) => (b.ratings.planning ?? 0) - (a.ratings.planning ?? 0) ||
         (b.ratings.speed ?? 0) - (a.ratings.speed ?? 0))[0]?.ref;
@@ -266,7 +271,8 @@ export class ModelMatrix {
       profile = data.profiles.find((p) => p.id === (selection.profile ?? data.profile));
     if (!profile) throw Error("Missing profile");
     const previous = data.models.find((m) => m.ref === current);
-    const routine = !analysis && !profile.main && selection.mode === 'auto' && profile.id === 'hayate-default' && complexity !== 'high';
+    // Per-task choice applies inside every preset; the preset and mode already limit the eligible rows.
+    const routine = !analysis && !profile.main && presets.get(profile.id) === selection.mode && complexity !== 'high';
     const simple = routine && complexity === 'simple';
     const eligible = this.rows(key).filter(
       (m) =>

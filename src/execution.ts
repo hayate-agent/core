@@ -955,6 +955,23 @@ export class ExecutionStore {
     try { return JSON.parse(task.checkpoint).assessment?.receipt?.owner === 'runtime-operator'; }
     catch { return false; }
   }
+  /** An exhausted technical review used to hold the execution forever: nothing could release it. A new
+   * operator message in the same conversation opens the retained report for one more review. The worker
+   * is not repeated, and one message buys one reopening, so automatic turns cannot loop. */
+  private reopenReview(draft: Ledger, task: Execution): void {
+    const bound = new Set((draft.taskBook?.bindings ?? []).filter(b => b.sessionKey === task.parent).map(b => b.ref.id));
+    const cutoff = Math.max(task.lastWorkerReportAt ?? 0, task.parentContinuation?.at ?? 0);
+    // Legacy enrollment also labels its initial source operator, but has no creation receipt.
+    const spoke = draft.taskBook?.tasks.some(t => bound.has(t.id) && t.sources.some((source, index) =>
+      source.kind === 'operator' && source.at > cutoff &&
+      (index !== 0 || t.receipts.some(r => r.kind === 'created' && r.sourceId === source.id))));
+    if (!spoke)
+      throw Error('Technical review exhausted; a new operator message in this chat reopens it once');
+    const state = JSON.parse(task.checkpoint!);
+    delete state.assessment.receipt; delete state.assessment.failure; delete state.assessment.diagnostic; delete state.assessment.nextAt;
+    state.assessment.attempts = 0;
+    task.checkpoint = JSON.stringify(state);
+  }
   /** Only a settled current-step report belongs to Main. Reassessing the same
    * report after a parent continuation must not start a feedback loop. */
   private heldReport(task: Execution): string | undefined {
@@ -2704,7 +2721,7 @@ export class ExecutionStore {
         ' Modell: ' + recovery.planningRetry!.model + '. Kein Worker gestartet. ' +
         (scheduled ? 'Automatische Neuplanung im selben Auftrag.' : 'Kein automatischer Versuch mehr geplant; technische Prüfung erforderlich.') : ci ? 'Forgejo CI #'+ci.run+' ('+ci.sha.slice(0,8)+') ausstehend. Ergebnis wird automatisch geprüft.' : scheduled
         ? "Interne Ausführungsunterbrechung; automatischer Wiederanlauf nach Backoff, keine Nutzeraktion erforderlich."
-        : this.technicalBlocker(task) ? 'Technische Prüfung erschöpft; Runtime-Operator muss den erhaltenen Bericht prüfen.'
+        : this.technicalBlocker(task) ? 'Technische Prüfung erschöpft. Bericht erhalten; eine neue Nachricht zum Fortsetzen prüft ihn erneut.'
         : preWorkerHold(task) && task.diagnosticCode==='assessment-blocked' ? 'Planung oder Routing unterbrochen. Kein Worker gestartet; keine Schrittprüfung erfolgt.'
         : notice?.access ? `Schritt ${notice.number}: Der Worker meldet fehlenden Schreibzugriff. Welchen freigegebenen Zugangsweg soll er prüfen? Keine Zugangsdaten im Chat angeben.`
         : task.assessmentHold?.cause ? `Schritt ${notice?.number}: ${holdMessages[task.assessmentHold.cause]} Bisherige Ergebnisse bleiben erhalten.`
@@ -3126,7 +3143,8 @@ export class ExecutionStore {
         return;
       }
       if (executionRecoveryHash(task) !== executionHash) throw Error("Execution changed; inspect fresh evidence");
-      if (this.technicalBlocker(task) || this.authority(task.dependency?.taskRef,draft)) throw Error('Execution authority remains held');
+      if (this.technicalBlocker(task)) this.reopenReview(draft, task);
+      if (this.authority(task.dependency?.taskRef,draft)) throw Error('Execution authority remains held');
       if (!["blocked", "paused"].includes(task.status) || task.token || task.parentStopped || task.ownershipHold ||
           task.recoveryEnrollment === "held-legacy" || task.diagnosticCode === "manual-pause" && !resumePaused || task.recoveryGrant ||
           task.question && task.question.answer === undefined || task.dependency?.expiresAt !== undefined && task.dependency.expiresAt <= this.now()) throw Error("Execution authority remains held");
