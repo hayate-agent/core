@@ -182,9 +182,14 @@ export class NativeSoftwareUpdates {
     if (selectedBytes !== undefined) try {
       const selected = JSON.parse(selectedBytes) as Selection;
       await this.verifySelection(selected);
-      if (selected.plan.variant && selected.baseline !== this.baseline && this.policy.variant !== null)
+      // A service may start through `current` itself. Its entrypoint is then the
+      // selected release, not an external replacement. Treating it as one lost the
+      // selection and reinstalled the same revisions after every check.
+      const own = await realpath(path.join(this.directory, "releases", selected.release, "core/dist/cli.js"));
+      const running = selected.baseline === this.baseline || this.baseline?.replace(/:[a-f0-9]{64}$/, "") === own;
+      if (selected.plan.variant && !running && this.policy.variant !== null)
         throw Error("External bootstrap replacement requires explicit variant migration");
-      if (selected.baseline === this.baseline) {
+      if (running) {
         await this.publishCurrent(selected);
         this.selection = selected;
         this.status = { phase: "activated", detail: "Selected native source installation", selection: selected, updatedAt: Date.now() };

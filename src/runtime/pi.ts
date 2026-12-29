@@ -1,3 +1,4 @@
+import { notionAction, notionOutcome, type OutboundReceipts } from "../outbound-receipts.js";
 import { matrixOrigin } from '../model-matrix.js';
 import { workerRequest, payloadSize, type RequestMetric } from '../worker-request.js';
 import { workerCheckpoint } from '../worker-continuity.js';
@@ -177,6 +178,8 @@ export interface PiRuntimeOptions {
   toolGuard?: (sessionKey: string, tool: string, input: unknown) => Promise<void>;
   /** Synchronous last-moment guard, run after every awaited guard/approval with no await before execution. */
   finalToolGuard?: (sessionKey: string, tool: string, input: unknown) => void;
+  /** Receipts for tool calls that publish text under the operator's account. */
+  outboundReceipts?: Pick<OutboundReceipts, "begin" | "settle">;
   /** Provider-neutral instruction supplier: reread before every working model call,
    * including existing sessions and continuation iterations; reject read failures. */
   personaSections: (cwd?: string, worker?: boolean) => Promise<string[]>;
@@ -1750,20 +1753,42 @@ export class PiRuntime implements AgentRuntime {
         {
           name: "hayate-agent-approvals",
           factory: (pi) => {
+            const published = new Map<string, string>();
+            pi.on("tool_result", async event => {
+              const receipt = published.get(event.toolCallId);
+              if (!receipt) return;
+              published.delete(event.toolCallId);
+              // A lost outcome stays unconfirmed; it must not change the tool result.
+              try { await this.opts.outboundReceipts!.settle(receipt, notionOutcome(event.content, event.isError)); }
+              catch { console.error("Outbound receipt not settled; it stays unconfirmed"); }
+            });
             pi.on("tool_call", async (event) => {
               const evidenceDenial = await persistToolDispatch(slot, { callId: event.toolCallId, name: event.toolName, input: event.input, ...(event.parentToolCallId ? { parentToolCallId: event.parentToolCallId } : {}) });
               if (evidenceDenial) return evidenceDenial;
               const block = (reason: string) => blockDispatched(slot, { callId: event.toolCallId, name: event.toolName }, reason);
               try { await this.opts.toolGuard?.(sessionKey, event.toolName, event.input); }
               catch (error) { return block(toolGuardDenialReason(error)); }
+              // Durable before approval and the last guard: nothing may be awaited
+              // between that guard and execution.
+              const action = this.opts.outboundReceipts && notionAction(event.toolName, event.input);
+              if (action) {
+                try { published.set(event.toolCallId, (await this.opts.outboundReceipts!.begin({ ...action, key: event.toolCallId, session: sessionKey })).id); }
+                catch { return block("Nothing was sent to Notion because its receipt could not be stored"); }
+              }
+              const refuse = async (reason: string) => {
+                const receipt = published.get(event.toolCallId);
+                published.delete(event.toolCallId);
+                if (receipt) await this.opts.outboundReceipts!.settle(receipt, { status: "not_sent", reason: "blocked" }).catch(() => {});
+                return block(reason);
+              };
               const final = () => {
                 try { this.opts.finalToolGuard?.(sessionKey, event.toolName, event.input); return undefined; }
-                catch (error) { return block(toolGuardDenialReason(error)); }
+                catch (error) { return refuse(toolGuardDenialReason(error)); }
               };
               if (approvals.mode !== "manual" || !requestApproval) return final();
               if (approvals.tools.length && !approvals.tools.includes(event.toolName)) return final();
               const ok = await requestApproval(sessionKey, event.toolName, event.input);
-              return ok ? final() : block(`${event.toolName} was denied by the operator`);
+              return ok ? final() : refuse(`${event.toolName} was denied by the operator`);
             });
           },
         },

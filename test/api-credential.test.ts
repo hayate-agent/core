@@ -35,7 +35,8 @@ test("unsafe configuration never provisions a file", () => fixture(async (home, 
   assert.deepEqual(await readdir(home), []);
 }));
 test("unsafe existing directory rejected, not silently repaired", () => fixture(async (home, env) => {
-  await mkdir(path.dirname(env.API_SERVER_KEY_FILE!), { mode: 0o755 });
+  await mkdir(path.dirname(env.API_SERVER_KEY_FILE!));
+  await chmod(path.dirname(env.API_SERVER_KEY_FILE!), 0o755); // mkdir modes are narrowed by the umask
   await assert.rejects(resolveApiKey(home, env), /Unsafe API/);
 }));
 test("symlink directory rejected", () => fixture(async (home, env) => {

@@ -1,5 +1,5 @@
 {
-  "contentDigest": "a622c1e1e251fb2cbde9bbc85fb9eccc26c710de58543688375beea0562d534c",
+  "contentDigest": "d46a5ddb57f12925036fc7e73150cea8cdb5c2397a1b6b3c7a9451e6bba25b71",
   "files": [
     {
       "mode": "100644",
@@ -319,7 +319,7 @@
     {
       "mode": "100644",
       "path": "docs/messaging.md",
-      "sha256": "7937f2c5508c5404d54716240ad06528a0023bceff0d4fb0027df54f0641a5f6"
+      "sha256": "4c0428e60bf0efcf0bc5aae6cffc60d7897a0a40b25c17a862a5c66bec29be14"
     },
     {
       "mode": "100644",
@@ -574,7 +574,7 @@
     {
       "mode": "100644",
       "path": "plugins.lock.json",
-      "sha256": "24a8e496e650795eae9ce39cd2974d16996b4bf4eb3a8ef8f132fbdfaa819c0f"
+      "sha256": "b123b0b03410ba4caae65c8b29279a52c936d46c6972e4b79a3789755be673f0"
     },
     {
       "mode": "100644",
@@ -649,7 +649,7 @@
     {
       "mode": "100644",
       "path": "scripts/test.mjs",
-      "sha256": "98b36f7c5bb85193153125f213dd8db476c981b1894df456588bcec4102db661"
+      "sha256": "caf595eafdae4eada134a6ec820ba6e6e929705b26bd33242c5540509b69820e"
     },
     {
       "mode": "100644",
@@ -814,7 +814,7 @@
     {
       "mode": "100644",
       "path": "src/cli.ts",
-      "sha256": "2f5f967c7058dca4ec6432f9148b6ec8a07c1325eec9fd8409195af8ff38a3af"
+      "sha256": "6d321790e26e8cb097be8da9a06a08a7da6b91b3c9948c9c172b6d793582e100"
     },
     {
       "mode": "100644",
@@ -1084,7 +1084,7 @@
     {
       "mode": "100644",
       "path": "src/gateway-manager.ts",
-      "sha256": "5e027d2d7ce71652f2a3d97d75338a7b140b592b3c88d97b3d6bde29ee198264"
+      "sha256": "e2bc46743cafed173ef0114b1ccdb6b1e4aea9f34248097809942a0a9f22b06e"
     },
     {
       "mode": "100644",
@@ -1289,7 +1289,7 @@
     {
       "mode": "100644",
       "path": "src/message-plugin.ts",
-      "sha256": "fbab1fe21e62676cec2a26a8fbd387a087d5fe723a1ab98bccf7c712df8d5fb5"
+      "sha256": "573bd6bdfecb7be5130c334b5c0986a96f0ba3b8737391c10f74f58424afa624"
     },
     {
       "mode": "100644",
@@ -1299,7 +1299,7 @@
     {
       "mode": "100644",
       "path": "src/model-matrix.ts",
-      "sha256": "83ff42c2a86f44f8860c484776d7a44fb64961eb927df8086e7f97dd94767514"
+      "sha256": "c05a1b465350500603aa513330a8a7e2925b2b85afcfd82c9919cf7833d66ca8"
     },
     {
       "mode": "100644",
@@ -1415,6 +1415,11 @@
       "mode": "100644",
       "path": "src/outbound-files.ts",
       "sha256": "5a1e7cc0ce04f3ee390abd4695c87efd6fa9d374a6eac9108d46753b286d3d26"
+    },
+    {
+      "mode": "100644",
+      "path": "src/outbound-receipts.ts",
+      "sha256": "2f3fe58c38405aa71c0f3182780952dc230dea0be149fbb1695fa63339bf93cc"
     },
     {
       "mode": "100644",
@@ -1604,7 +1609,7 @@
     {
       "mode": "100644",
       "path": "src/runtime/pi.ts",
-      "sha256": "f1ef5bcb1ccd6faba984617c2c21eb529a730d3fed4a08342952fe71b297677f"
+      "sha256": "a7469a3748b0c6ffcd7170a58c7228b958ed41193929c9e44bac82914867ed90"
     },
     {
       "mode": "100644",
@@ -1734,7 +1739,7 @@
     {
       "mode": "100644",
       "path": "src/software-updates.ts",
-      "sha256": "3257e3834924b1724350b125a9fc30f001b770d658042caecb9a2d735c8eeeab"
+      "sha256": "4e54bac56e0b4a31196d38d3bc7b16033021edceff15963b451ac53b178f9e6f"
     },
     {
       "mode": "100644",
@@ -1844,7 +1849,7 @@
     {
       "mode": "100644",
       "path": "src/types.ts",
-      "sha256": "24a7067b49e9975917ebc9f4e2f075d865c59ba3bd74ad7b5970ffdbe5243bb5"
+      "sha256": "959fc12ae1b4efa3549d1b7b949f3d97f2d213bd2fcd9dbe34d16cf6f1024c8f"
     },
     {
       "mode": "100644",
@@ -2024,7 +2029,7 @@
     {
       "mode": "100644",
       "path": "test/api-credential.test.ts",
-      "sha256": "6c195185e5e2d919df6267ed7e4ebec892ae87e4f90c2f1016cbf1dd105b9848"
+      "sha256": "4be700556e45d54aeef714992fd24145a6861736b1bb14721592d18d81462512"
     },
     {
       "mode": "100644",
@@ -3734,7 +3739,7 @@
     {
       "mode": "100644",
       "path": "test/matrix-preset.test.ts",
-      "sha256": "318935a05d9a61f1ac3405085eb218d6fe73927b33801a016d77e41ab148b49b"
+      "sha256": "918dd5b3e46e385c83f232ad33276a9663023f2dcc59ed836b2f7223e6ff8241"
     },
     {
       "mode": "100644",
@@ -3879,7 +3884,7 @@
     {
       "mode": "100644",
       "path": "test/message-plugin.test.ts",
-      "sha256": "058ae8bb3c4ac957cfe4e3b2102a1fee1fb1e01e51e58bf941195404bcaada97"
+      "sha256": "61758aa521290ea40d2b51c1d5198ed20a7ded1660b922806b208ac5e9f7b956"
     },
     {
       "mode": "100644",
@@ -3904,7 +3909,7 @@
     {
       "mode": "100644",
       "path": "test/model-matrix.test.ts",
-      "sha256": "56f78554b0e90e9225ae21e0c795c8b43dc55a05c1208134560e21ea3a9db9d8"
+      "sha256": "d6c4ecd5bf02ef0c012189268320613313fbe3118dc4f661c8623efe99735dbe"
     },
     {
       "mode": "100644",
@@ -4255,6 +4260,11 @@
       "mode": "100644",
       "path": "test/outbound-files.test.ts",
       "sha256": "4e4686c879b434c89790f013f8068612846a6c74a2901e55ab7426ba9e27094d"
+    },
+    {
+      "mode": "100644",
+      "path": "test/outbound-receipts.test.ts",
+      "sha256": "aab5804949fdcc2a734b4f55f86f042fa0a35383d7d67f16ed9fd95b46107da8"
     },
     {
       "mode": "100644",
@@ -5069,7 +5079,7 @@
     {
       "mode": "100644",
       "path": "test/software-updates.test.ts",
-      "sha256": "4d19aecf1ca67a9099316fc03138f68bdd6bb35a06c11d8ecaf17a2efac2a11d"
+      "sha256": "e0b810f0b137fca2a2f5ee760f9452decb9b75d67dc059d7c0d99d0f49115714"
     },
     {
       "mode": "100644",
@@ -6058,7 +6068,7 @@
     }
   ],
   "historyPolicy": "fresh-root; no source commits, tags, refs or deleted blobs",
-  "pluginSHA": "1ac4d561f998e35493649d74c57f17842bd9ab0a",
+  "pluginSHA": "7228aa3c00eea41ab7acc2ff4a19a52ff37ba6c2",
   "schema": 1,
-  "sourceSHA": "4a6e16f33eff252598033cbfac0dd929c3ff1c4b"
+  "sourceSHA": "9ac27c0f7d6a659da48a5dd1f9df16347a904c8c"
 }

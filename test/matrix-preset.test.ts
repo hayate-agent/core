@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assessmentPolicyStamp } from "../src/completion-check.js";
@@ -109,6 +109,21 @@ function boundMatrix(t: { after(fn: () => void): void }, fallback: boolean) {
   };
   return { home, matrix, base, clock, plan };
 }
+
+test("reassigning a profile role never stops work that already runs (regression: Samuel lost a repair step)", (t) => {
+  const { home, matrix, plan } = boundMatrix(t, false);
+  const stored = plan();
+  assert.equal(stored.roleModels?.high, "p/gpt");
+  const file = join(home, "model-matrix.json"), data = JSON.parse(readFileSync(file, "utf8"));
+  const active = data.profiles.find((p: { id: string }) => p.id === "hayate-default");
+  Object.assign(active.roles, { speed: "claude", reasoning: "claude", planning: "claude", validator: "claude" });
+  writeFileSync(file, JSON.stringify(data));
+  for (const model of [undefined, "p/muse", "p/gpt"]) assert.equal(allowsPlan(stored, plan(stored), model), true);
+  assert.equal(plan().roleModels?.simple, "p/claude"); // new work follows the new assignment
+  // The chat's own restriction still applies: confidential never keeps a cloud model.
+  matrix.command("chat", "mode", "confidential");
+  assert.equal(allowsPlan(stored, plan(stored), "p/gpt"), false);
+});
 
 test("a cooldown during a running plan never revokes its stored roles", (t) => {
   for (const fallback of [true, false]) {

@@ -180,8 +180,9 @@ export class ModelMatrix {
   executionRoles(key: string, base: ModelRoles | undefined, stored?: StoredRoles): ModelRoles | undefined {
     return stored?.matrixProfile ? this.roleConfig(key, base, stored) : base;
   }
-  /** Failure cooldown only steers new choices. With `stored`, keep each admitted model that is
-   * still configured and eligible; provider health must not revoke a running plan. */
+  /** Profile roles and failure cooldowns only steer new choices. With `stored`, keep each admitted
+   * model the chat's mode and profile scope still allow: assigning a role to another model must
+   * not stop work that is already running. */
   roleConfig(key: string, base: ModelRoles | undefined, stored?: StoredRoles): ModelRoles | undefined {
     const profile = this.preset(key);
     if (!profile || !base?.enabled) return base;
@@ -192,7 +193,7 @@ export class ModelMatrix {
         return row ? [row] : [];
       });
       const row = stored
-        ? (eligible.find((m) => m.ref === bound) ?? eligible[0])
+        ? (rows.find((m) => m.ref === bound && m.modes.includes("text") && !m.simpleOnly) ?? eligible[0])
         : eligible.find((m) => (this.failures.get(m.ref)?.until ?? 0) <= this.clock());
       if (!row) throw Error("No eligible model for " + role);
       return { model: row.ref, thinking: profile.thinking?.[effort] ?? "medium" };
@@ -258,6 +259,8 @@ export class ModelMatrix {
       profile = data.profiles.find((p) => p.id === (selection.profile ?? data.profile));
     if (!profile) throw Error("Missing profile");
     const previous = data.models.find((m) => m.ref === current);
+    const routine = !analysis && !profile.main && selection.mode === 'auto' && profile.id === 'hayate-default' && complexity !== 'high';
+    const simple = routine && complexity === 'simple';
     const eligible = this.rows(key).filter(
       (m) =>
         available.has(m.ref) &&
@@ -268,19 +271,22 @@ export class ModelMatrix {
         (!alternative || previous?.location === "cloud" || m.location !== "cloud") &&
         (!(analysis && profile.analysis === "local") || m.location !== "cloud") &&
         (analysis || selection.mode !== "auto" || profile.scope !== "prefer-local" || m.location !== "cloud") &&
-        !(m.simpleOnly || (m.location === "cluster" && m.ref.endsWith("/muse-glimmer-1.5-30b"))),
+        ((simple && (m.ratings.intelligence ?? 0) >= 2 && (m.ratings.reasoning ?? 0) >= 2) ||
+          !(m.simpleOnly || (m.location === "cluster" && m.ref.endsWith("/muse-glimmer-1.5-30b")))),
     );
     // Unknown difficulty uses the medium floor, never the simple tier.
-    if (!analysis && !profile.main && selection.mode === 'auto' && profile.id === 'hayate-default' && complexity !== 'high') {
-      const need = complexity === 'simple' ? 2 : 4;
+    if (routine) {
+      const need = simple ? 2 : 4;
       const suitable = eligible.filter(m => (m.ratings.intelligence ?? 0) >= need && (m.ratings.reasoning ?? 0) >= need);
+      // Worker bindings are not Main pins. Rank only after the quality floor and local preference.
+      const utility = (m: Row) => Object.entries(profile.weights).reduce((s,[key,w]) => s + w * (m.ratings[key] ?? 0), 0);
       const lighter = suitable.sort((a,b) => Number(a.location === 'cloud') - Number(b.location === 'cloud') ||
-        Number(b.id === profile.roles?.speed) - Number(a.id === profile.roles?.speed) ||
+        utility(b) - utility(a) ||
         (b.ratings.speed ?? 0) - (a.ratings.speed ?? 0) || a.ratings.intelligence! - b.ratings.intelligence!)[0];
       if (lighter) return lighter.ref;
     }
     const score = (m: Row) =>
-      Object.entries(analysis ? { intelligence: 1, reasoning: 1, planning: 1 } : { ...profile.weights, intelligence: 5 }).reduce(
+      Object.entries(analysis || complexity === 'high' ? { intelligence: 1, reasoning: 1, planning: 1 } : { ...profile.weights, intelligence: 5 }).reduce(
         (a, [k, n]) => a + n * (m.ratings[k] ?? 0),
         0,
       );

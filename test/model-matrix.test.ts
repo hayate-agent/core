@@ -255,6 +255,16 @@ test('Auto reselects Main per task; local classification, context filtering and 
     assert.equal(policy.choose('chat',initial,refs,false,false),'p/sonnet');
     assert.equal(policy.choose('chat',initial,new Set(['p/opus','p/astra']),false,false,false,'simple'),'p/astra');
   }
+  // A fast simple-only deployment can answer routine text, never an analysis or an unclassified turn.
+  const spark={...models[4],id:'spark',ref:'p/spark',simpleOnly:true,ratings:{intelligence:2,reasoning:2,speed:5}};
+  refs.add(spark.ref);
+  writeFileSync(join(home,'model-matrix.json'),JSON.stringify({enabled:true,profile:'hayate-default',models:[...models,spark],
+    profiles:profiles.map(p=>({...p,weights:{speed:2}}))}));
+  assert.equal(policy.choose('chat','p/astra',refs,false,false,false,'simple'),'p/spark');
+  assert.equal(policy.choose('chat','p/spark',refs,false,false),'p/sonnet');
+  assert.equal(policy.choose('chat','p/spark',refs,false,false,false,'high'),'p/astra');
+  assert.equal(policy.choose('chat','p/spark',refs,true,false,false,'simple'),'p/astra');
+  assert.equal(policy.mainClassifier('chat',refs),'p/flash');
   policy.command('chat','mode','frontier');
   assert.equal(policy.mainClassifier('chat',refs),undefined);
   assert.equal(policy.choose('chat','p/flash',refs,false,false,false,'simple'),'p/astra');

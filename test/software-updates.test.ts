@@ -274,6 +274,23 @@ test("external service owner replacement supersedes a self-update selected from 
   } finally { await f.cleanup(); }
 });
 
+test("a service started through current keeps its selection and does not reinstall the running revisions (regression: Samuel restarted hourly)", async () => {
+  const f = await fixture();
+  try {
+    await f.owner.request("update"); await f.settled(); await f.owner.afterExit();
+    const cli = await realpath(path.join(f.home, "software-updates/current/core/dist/cli.js"));
+    const restarted = new NativeSoftwareUpdates(f.home, f.owner.policy, () => {}, f.command, false, cli + ":" + "a".repeat(64));
+    await restarted.open();
+    assert.equal(restarted.snapshot().phase, "activated");
+    const installs = () => f.commands.filter(row => row.command === "npm").length, before = installs();
+    await restarted.request("update");
+    for (let i = 0; i < 200 && ["checking", "available", "preparing"].includes(restarted.snapshot().phase); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(restarted.snapshot().phase, "activated"); assert.equal(restarted.snapshot().pendingSelection, undefined);
+    assert.equal(installs(), before);
+    await restarted.close();
+  } finally { await f.cleanup(); }
+});
+
 test("check remains staged across owner restart even with automatic updates enabled", async () => {
   const f = await fixture();
   try {

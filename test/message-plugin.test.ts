@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, readFile, readdir } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { messagePlugin } from "../src/message-plugin.js";
@@ -54,7 +54,32 @@ test("one authorized send has a durable receipt; identical retries survive servi
   assert.equal(JSON.parse(await reopened.execute({ action: "receipt", requestId: "request-1" }, { sessionKey: "main" })).status, "delivered");
   await assert.rejects(reopened.execute({ action: "receipt", requestId: "request-1" }, { sessionKey: "other" }), /Unknown/);
   const raw = await readFile(path.join(f.home, "message-receipts", (await readdir(path.join(f.home, "message-receipts")))[0]), "utf8");
-  assert.ok(!raw.includes(send.text));
+  // The operator must be able to read what was sent in their name; the model gets no copy back.
+  assert.equal(JSON.parse(raw).text, send.text); assert.equal(JSON.parse(raw).session, "main");
+  assert.ok(!("text" in first) && !("session" in first));
+});
+
+test("a file send never reveals the origin-scoped attachment to the model", async t => {
+  const f = await fixture(t);
+  f.gateways.messagingCapabilities = () => [{ gateway: "slack", messaging: {
+    text: true, connected: true, destinationFormat: "conversation ID", files: true } }];
+  const workspace = path.join(f.home, "workspace");
+  await mkdir(workspace, { recursive: true });
+  await writeFile(path.join(workspace, "result.pdf"), "binary-bytes");
+  const tool = await f.open();
+  const fileSend = { action: "send", gateway: "slack", target: "C1", text: "see attachment",
+    file: { path: "result.pdf", name: "result.pdf" }, requestId: "file-request-1" };
+  const first = JSON.parse(await tool.execute(fileSend, { sessionKey: "chat-a", cwd: workspace }));
+  assert.equal(first.status, "delivered");
+  assert.ok(first.attachment && !("sessionKey" in first.attachment));
+  assert.doesNotMatch(JSON.stringify(first), /chat-a|"session"|see attachment/);
+  // A retry on a recreated host must not relearn the origin either.
+  const retried = JSON.parse(await (await f.open()).execute(fileSend, { sessionKey: "chat-a", cwd: workspace }));
+  assert.deepEqual(retried, first);
+  const receiptTool = await f.open();
+  assert.doesNotMatch(await receiptTool.execute({ action: "receipt", requestId: "file-request-1" },
+    { sessionKey: "chat-a", cwd: workspace }), /chat-a|"session"|see attachment/);
+  assert.equal(f.calls, 1);
 });
 
 test("concurrent identical retries make only one transport attempt", async t => {
@@ -95,4 +120,33 @@ test("aborted and malformed sends cannot reach the transport", async t => {
   for (const input of [{ ...send, requestId: "" }, { ...send, text: "" }, { ...send, gateway: "../bad" }])
     await assert.rejects(tool.execute(input, { sessionKey: "main" }));
   assert.equal(f.calls, 0);
+});
+
+test("the wording is durable before the transport runs and listed newest first with its origin chat", async t => {
+  const f = await fixture(t), host = new PluginHost();
+  await host.load([messagePlugin(f.home, f.gateways)], { home: f.home, cwd: f.home, agent: "test" }, []);
+  const tool = host.tools.get("plugin_message")!, directory = path.join(f.home, "message-receipts");
+  const outbound = host.services.get("outbound-messages")!.implementation as { list(input?: object): Promise<any> };
+  assert.deepEqual(await outbound.list(), { messages: [], hasOlder: false, total: 0, unreadable: 0 });
+  let during: any;
+  f.gateways.sendMessage = async () => { during = JSON.parse(await readFile(path.join(directory, (await readdir(directory))[0]), "utf8")); };
+  await tool.execute(send, { sessionKey: "chat-a" });
+  assert.equal(during.text, send.text); assert.equal(during.status, "sending");
+  f.gateways.sendMessage = async () => { throw Error("lost"); };
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await tool.execute({ ...send, text: "second", requestId: "request-2" }, { sessionKey: "chat-b" });
+  const page = await outbound.list({ limit: 1 });
+  assert.deepEqual(page.messages.map((m: any) => [m.text, m.session, m.status]), [["second", "chat-b", "uncertain"]]);
+  assert.equal(page.hasOlder, true); assert.ok(!("fingerprint" in page.messages[0]));
+  const older = await outbound.list({ before: page.messages[0] });
+  assert.deepEqual(older.messages.map((m: any) => [m.text, m.session, m.status]), [[send.text, "chat-a", "delivered"]]);
+  assert.equal(older.hasOlder, false);
+});
+
+test("the recipient name reported by the adapter is kept for the operator, also when the send stays unconfirmed", async t => {
+  const f = await fixture(t), tool = await f.open(), directory = path.join(f.home, "message-receipts");
+  f.gateways.sendMessage = async (...args: unknown[]) => { (args[6] as (name: string) => void)(" Dana Example "); throw Error("lost"); };
+  const receipt = JSON.parse(await tool.execute(send, { sessionKey: "main" }));
+  assert.equal(receipt.status, "uncertain"); assert.ok(!("targetLabel" in receipt));
+  assert.equal(JSON.parse(await readFile(path.join(directory, (await readdir(directory))[0]), "utf8")).targetLabel, "Dana Example");
 });

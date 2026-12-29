@@ -52,8 +52,21 @@ Access/mention rules are independent: see [conversation policies](conversation-p
 ## Receipt and retry semantics
 
 An exclusive private receipt under `<home>/message-receipts/` is flushed before
-external delivery. It stores destination, request ID, fingerprint and status,
-not message contents (file sends also retain the origin-scoped attachment reference). Identity is scoped to the originating conversation and
+external delivery. It stores destination, request ID, fingerprint, status, the
+exact text and the originating conversation (file sends also retain the
+origin-scoped attachment reference), so the operator can read everything sent in
+their name. An adapter may report the display name of the exact conversation it
+verified before submitting (`recipientVerified`); it is kept as `targetLabel`.
+Text, origin and that name are never returned to the model; trusted plugins read
+them through the host service `outbound-messages` (`list({before,limit})`, newest
+first). Receipts written before this was retained have no text and must be shown
+as a gap. The same service records what does not pass through `plugin_message`:
+trusted adapters call `begin({key,kind,session,gateway,target,text,...})` before
+an edit, deletion or reaction and `settle(id,{status,...})` afterwards. Core
+itself records what reaches other people through a Notion MCP tool (comments,
+their edits, deletions and reactions, suggestions, calendar invitations),
+including calls from `codemode`. An action without a settled outcome is `uncertain`; `unchanged`
+means nothing was sent and is not listed. Identity is scoped to the originating conversation and
 logical request ID. Identical retries return the retained result, including after
 a process restart; conflicting text/destination with the same ID is rejected.
 
