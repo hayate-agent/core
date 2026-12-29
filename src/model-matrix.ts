@@ -15,6 +15,7 @@ const presets = new Map<string, ChatMode>([
   ["hayate-frontier", "frontier"],
 ]);
 import type { Complexity, ModelRoles, ModelPair } from "./model-roles.js";
+import type { CentralCatalog } from "./central-catalog.js";
 interface Row {
   id: string;
   ref: string;
@@ -46,6 +47,7 @@ interface Matrix {
   models: Row[];
   profiles: Profile[];
   profile: string;
+  catalog?: CentralCatalog;
 }
 /** Role models persisted with an admitted plan. */
 interface StoredRoles {
@@ -165,6 +167,11 @@ export class ModelMatrix {
         (m.location !== "cloud" || p.scope === "any" || (p.scope === "prefer-local" && p.escalation)) &&
         Object.entries(p.minimum).every(([k, n]) => (m.ratings[k] ?? 0) >= n),
     );
+  }
+  /** Central model list; visibility only, selection still follows profile and mode. */
+  catalog(): CentralCatalog | undefined {
+    const data = this.data();
+    return data?.enabled ? data.catalog : undefined;
   }
   preset(key: string) {
     const data = this.data();

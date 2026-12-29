@@ -402,11 +402,32 @@ export class DispatcherRuntime {
     fixedAllowed: task => this.fixedAllowed?.(task) === true,
     classifyPlanning: (main, text, signal, classifier) => this.classifyPlanning?.(main, text, signal, classifier) ?? Promise.resolve('unknown'),
     planAllowed: (task, model) => this.planAllowed?.(task,model) === true,
+    phase: (task, label, pair, stepId) => this.phaseActivity(task, label, pair, stepId),
     swarm: () => this.swarmPolicy?.(), swarmEligible: task => this.swarmEligible?.(task) ?? false,
     swarmWorkspace: task => this.swarmWorkspace?.(task),
     turn: key => { const turn = this.turns.get(key) ?? { tools: 0, evidence: [] }; this.turns.delete(key); return { ...turn, evidence: turn.evidence.map(({ callId: _id, ...rest }) => rest) }; },
     resetTurn: key => { this.turns.set(key, { tools: 0, evidence: [] }); },
   }), prepareWorker: task => this.prepareWorker(task) }; }
+  /** The sidebar only showed running workers. Planning and acceptance take minutes and looked like a stopped job.
+   * Shown as activity of the job's current step. Host facts only; best effort, never part of the work. */
+  private phaseActivity(task: Readonly<Execution>, label: string, pair: ModelPair, stepId?: number): () => void {
+    const target = executionTarget(task, this.harness.home);
+    if (!target || target.channel === "dispatch" || target.channel === "subagents") return () => {};
+    const id = `phase-${task.id}-${task.token}-${++this.phases}`;
+    const activity = new TurnActivity({ id, role: "worker", parent: task.id, context: "host", outputTags: task.dependency?.anchor?.outputTags }, event => {
+      const current = this.store.list(task.parent).find(item => item.id === task.id);
+      const plan = current && this.planView(current);
+      const step = plan?.steps.find(item => item.id === stepId);
+      const dispatchStep = step && plan ? { id: step.id, role: step.role, index: step.index, of: plan.steps.length + (plan.steps[0]?.index ?? 0), title: `${label}: ${step.title}` }
+        : { id: 0, role: "high" as const, title: label };
+      this.harness.channels.get(target.channel)?.taskActivity?.(target, { ...event, snapshot: { ...event.snapshot, parent: task.id, dispatchStep, ...(plan && { dispatchPlan: plan }) } },
+        { sessionKey: task.parent, source: "host", text: "", replyTo: target, completionAnchor: activityAnchor(task) });
+    });
+    activity.running();
+    if (pair.model) activity.event({ type: "execution", selection: { model: pair.model, ...(pair.thinking && { thinking: pair.thinking }) } });
+    return () => activity.finish("completed");
+  }
+  private phases = 0;
   /** One worker turn in the exact task-bound session. Cancellation waits for the pump. */
   async runTurn(context: DispatchContext, key: string, id: string, text: string, rule: ModelPair, options?: { reportOnly?: boolean; supervision?: {step:string; goal:string; evidence:string; recovery:boolean} }): Promise<string> {
     const sessionKey = `dispatch:${key}`;

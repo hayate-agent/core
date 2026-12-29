@@ -1085,6 +1085,24 @@ test('steering after a blocked report runs the worker at once instead of judging
   assert.equal(f.calls.worker.length,3);assert.match(f.calls.worker[1]!.prompt,/Check the environment via the API now/);
   assert.equal(f.calls.review.slice(judged).filter(p=>JSON.parse(p.slice(p.lastIndexOf('DATA: ')+6)).reply?.includes('no handshake')).length,0);
 });
+test('planning and acceptance show up as running activity of the job and always end',async t=>{
+  const f=await setup(t,{plan:steps(['Check','simple']),worker:()=>'done\nSTEP-STATUS: complete'});
+  const shown:string[]=[];
+  const inner=f.bridge as unknown as {harness:{channels:Map<string,unknown>};store:{list():Array<{origin?:unknown}>}};
+  inner.harness.channels.set('workspaces',{name:'workspaces',taskActivity:(_to:unknown,event:{snapshot:{role:string;phase:string;dispatchStep?:{title?:string};execution?:{model?:string}}})=>{
+    const s=event.snapshot; shown.push(`${s.role} ${s.phase} ${s.dispatchStep?.title} ${s.execution?.model??''}`);
+  }});
+  const list=inner.store.list.bind(inner.store);
+  const original=(f.bridge as unknown as {phaseActivity:(...a:unknown[])=>()=>void}).phaseActivity.bind(f.bridge);
+  (f.bridge as unknown as {phaseActivity:unknown}).phaseActivity=(task:object,...rest:unknown[])=>original({...task,origin:{channel:'workspaces',target:'chat'}},...rest);
+  assert.equal((await f.run('Check deployment')).status,'completed');
+  assert.ok(list().length);
+  const text=shown.join('\n');
+  for(const label of ['Plan wird erstellt','Ergebnis wird geprüft: Check']){
+    assert.match(text,new RegExp('worker running '+label));
+    assert.match(text,new RegExp('worker completed '+label));
+  }
+});
 test('a planner revision that echoes supplied fields or is too long is used, without changing the evidence', () => {
   const saved = {v:1,plan:[{task:'Old',role:'simple',reason:'r',evidence:'original proof'},{task:'Later',role:'simple',reason:'r',evidence:'later proof'}],
     outcomes:[],stepIds:[2,3],nextStepId:4,planner:{requested:{model:'p/disp'}}} as unknown as Parameters<typeof reviseOpenPlan>[0];
