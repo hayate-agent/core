@@ -1065,6 +1065,34 @@ test('repeated inconclusive routed review escalates to Main without an operator 
   assert.ok(f.events.some(e=>e.type==='assessment-stalled'));assert.equal(f.calls.worker.length,1);
 });
 
+test('steering after a blocked report runs the worker at once instead of judging the old report again',async t=>{
+  const original='Restore customer access'; let planning=0;
+  const f=await setup(t,{plan:()=>++planning===1?steps(['Prove the tunnel','medium'],['Verify access','simple']):JSON.stringify({updates:[{id:0,task:'Check the environment via the API'}]}),
+    worker:async p=>p.includes('CONTINUE STEP')?'API checked\nSTEP-STATUS: complete':p.includes('STEP 1/2')?'no handshake\nSTEP-STATUS: blocked: tunnel down':'verified\nSTEP-STATUS: complete',
+    verdict:p=>JSON.parse(p.slice(p.lastIndexOf('DATA: ')+6)).reply.includes('no handshake')?'{"state":"blocked"}':'{"state":"completed"}'},{backgroundJobs:true});
+  const taskId='turn:'+'e'.repeat(64),taskRef=await f.store.enrollTask('parent',taskId,original,taskId,'operator',1,true);
+  f.bridge.planAllowed=()=>true;
+  const route={version:1 as const,main:'p/main',planner:'p/disp',validator:'p/review',workers:['p/disp','p/cheap','p/mid','p/top'],roleModels:{simple:'p/cheap',medium:'p/mid',high:'p/top'}};
+  const task=await f.store.submit('parent','first',original,'sequential',1,{taskId,taskRef,original,depth:0},undefined,undefined,undefined,route);
+  await f.dispatcher.start();await f.dispatcher.waitForExecution(task.id);
+  assert.notEqual(f.store.list()[0]!.status,'completed');assert.equal(f.calls.worker.length,1);
+  const judged=f.calls.review.length;
+  await f.tickAt(Date.now()+5000);
+  await f.dispatcher.decide('parent',task.id,'api','Check the environment via the API now.');
+  await f.dispatcher.waitForExecution(task.id);
+  const row=f.store.list()[0]!;
+  assert.equal(row.status,'completed',JSON.stringify([f.errors,row.diagnosticCode]));
+  assert.equal(f.calls.worker.length,3);assert.match(f.calls.worker[1]!.prompt,/Check the environment via the API now/);
+  assert.equal(f.calls.review.slice(judged).filter(p=>JSON.parse(p.slice(p.lastIndexOf('DATA: ')+6)).reply?.includes('no handshake')).length,0);
+});
+test('a planner revision that echoes supplied fields or is too long is used, without changing the evidence', () => {
+  const saved = {v:1,plan:[{task:'Old',role:'simple',reason:'r',evidence:'original proof'},{task:'Later',role:'simple',reason:'r',evidence:'later proof'}],
+    outcomes:[],stepIds:[2,3],nextStepId:4,planner:{requested:{model:'p/disp'}}} as unknown as Parameters<typeof reviseOpenPlan>[0];
+  const next = reviseOpenPlan(saved, JSON.stringify({updates:[{id:2,task:'New',evidence:'weaker proof'},{id:3,task:'x'.repeat(4271)}],note:'done'}), 1)!;
+  assert.equal(next.plan[0]!.task, 'New'); assert.equal(next.plan[0]!.evidence, 'original proof');
+  assert.equal(next.plan[1]!.task.length, 4000); assert.equal(next.plannedRevision, 1);
+  assert.equal(reviseOpenPlan(saved, '{"updates":[{"id":9,"task":"Unknown step"}]}', 1), undefined);
+});
 test('steering reaches the worker although the planner never returns a usable change and several steps are open',async t=>{
   const original='Build locally and verify after release'; let planning=0;
   const f=await setup(t,{plan:()=>++planning===1?steps(['Build','medium'],['Verify','simple']):'invalid',

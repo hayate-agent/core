@@ -199,6 +199,8 @@ function safeKey(key: string): string {
 interface TurnSlot {
   matrixPinned?: boolean;
   matrixAnalysis?: boolean;
+  matrixTask?: string;
+  matrixComplexity?: import("../model-roles.js").Complexity;
   matrixImage?: boolean;
   active?: boolean;
   operatorTurn?: PromptOptions["operatorTurn"];
@@ -635,6 +637,7 @@ export class PiSession implements RuntimeSession {
         await this.setThinking("off");
       }
       this.slot.matrixPinned = !!model || !!continuation;
+      this.slot.matrixTask = continuation ? undefined : options.matrixTask;
       this.slot.active = true;
       this.slot.recoveryContinuation = continuation;
       this.slot.operatorTurn = continuation ? undefined : options.operatorTurn;
@@ -681,6 +684,7 @@ export class PiSession implements RuntimeSession {
       this.slot.active = false;
       this.slot.recoveryContinuation = undefined;
       this.slot.operatorTurn = undefined;
+      this.slot.matrixTask = undefined;
       this.slot.beforeExecution = undefined;
       this.slot.beforeToolDispatch = undefined;
       this.slot.afterToolExecution = undefined;
@@ -1581,15 +1585,30 @@ export class PiRuntime implements AgentRuntime {
                 const usage=ctx.getContextUsage(),used=usage?.tokens;
                 const available=new Set(ctx.modelRegistry.getAvailable().filter(m=>used==null?m.contextWindow>=ctx.model!.contextWindow||!ctx.sessionManager.getBranch().some(e=>e.type==='message'&&e.message.role==='assistant'):used*1.25+32768<m.contextWindow).map(m=>m.provider+'/'+m.id));
                 const current=ctx.model.provider+'/'+ctx.model.id;
-                const next=matrix.choose(sessionKey,current,available,!!slot.matrixAnalysis,!!slot.matrixImage,retry);
+                if (!retry) {
+                  slot.matrixComplexity=undefined;
+                  const classifier=!slot.matrixAnalysis && !slot.matrixImage && matrix.mainClassifier(sessionKey,
+                    new Set(ctx.modelRegistry.getAvailable().map(m=>m.provider+'/'+m.id)));
+                  const task=slot.matrixTask;
+                  if (classifier && task && task.length<=12000) {
+                    const signal=AbortSignal.any([AbortSignal.timeout(6000),...(ctx.signal?[ctx.signal]:[]),...(slot.operatorTurn?[slot.operatorTurn.signal]:[])]);
+                    const requested={model:classifier,thinking:'low'};
+                    slot.matrixComplexity=await this.classifyComplexityHttp({task,requested,defaults:requested,signal,
+                      authorize:()=>{signal.throwIfAborted();matrix.check(sessionKey,classifier);},
+                      persist:async receipt=>{pi.appendEntry('matrix-classification',receipt);},
+                    }).catch(()=>undefined);
+                    if(ctx.signal?.aborted || slot.operatorTurn?.signal.aborted)return;
+                  }
+                }
+                const next=matrix.choose(sessionKey,current,available,!!slot.matrixAnalysis,!!slot.matrixImage,retry,slot.matrixComplexity);
                 if(!next||next===current)return;
                 const target=ctx.modelRegistry.getAvailable().find(m=>m.provider+'/'+m.id===next);
                 if(!target||ctx.signal?.aborted||!await pi.setModel(target))return;
-                pi.appendEntry('matrix-route',{from:current,to:next,retry});
+                pi.appendEntry('matrix-route',{from:current,to:next,retry,complexity:slot.matrixComplexity});
                 slot.onEvent?.({type:'execution',selection:executionMetadata({model:next,thinking:pi.getThinkingLevel()})});
               };
               routeMain=async(prompt,image,ctx)=>{
-                slot.matrixAnalysis=/\b(?:not working|broken|analysis|analyze|analyse|plan|diagnose|analysiere|funktioniert nicht|fehleranalyse|ursache|planung)\b/i.test(prompt);
+                slot.matrixAnalysis=/\b(?:not working|broken|analysis|analyze|analyse|plan|diagnose|analysiere|funktioniert nicht|fehleranalyse|ursache|planung)\b/i.test(slot.matrixTask ?? prompt);
                 slot.matrixImage=image;
                 await switchMain(ctx,false);
               };

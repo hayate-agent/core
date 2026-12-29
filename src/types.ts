@@ -217,6 +217,8 @@ export interface ActiveOperatorTurn {
 export interface PromptOptions extends TurnOptions {
   /** Host-only; available to in-process tools for this prompt, not to the model or transport. */
   operatorTurn?: ActiveOperatorTurn;
+  /** Original user text for model placement only; carries no action authority. */
+  matrixTask?: string;
   /** Text the skill matcher may use instead of the prompt. Host-generated continuation prompts
    * carry fixed authority boilerplate that falsely matches unrelated skills; only the task and
    * suggested step describe the work. Empty string disables matching for this turn. */

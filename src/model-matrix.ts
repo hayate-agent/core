@@ -14,7 +14,7 @@ const presets = new Map<string, ChatMode>([
   ["hayate-default", "auto"],
   ["hayate-frontier", "frontier"],
 ]);
-import type { ModelRoles, ModelPair } from "./model-roles.js";
+import type { Complexity, ModelRoles, ModelPair } from "./model-roles.js";
 interface Row {
   id: string;
   ref: string;
@@ -243,7 +243,15 @@ export class ModelMatrix {
     }
     return true;
   }
-  choose(key: string, current: string, available: Set<string>, analysis: boolean, image: boolean, alternative = false) {
+  mainClassifier(key: string, available: Set<string>) {
+    const profile = this.preset(key);
+    if (profile?.id !== 'hayate-default' || profile.main) return;
+    return this.rows(key).filter(m => m.location !== 'cloud' && m.trusted && !m.simpleOnly &&
+      m.modes.includes('text') && available.has(m.ref) && (this.failures.get(m.ref)?.until ?? 0) <= this.clock())
+      .sort((a,b) => (b.ratings.planning ?? 0) - (a.ratings.planning ?? 0) ||
+        (b.ratings.speed ?? 0) - (a.ratings.speed ?? 0))[0]?.ref;
+  }
+  choose(key: string, current: string, available: Set<string>, analysis: boolean, image: boolean, alternative = false, complexity?: Complexity) {
     const data = this.data();
     if (!data?.enabled) return;
     const selection = this.selection(key),
@@ -262,6 +270,15 @@ export class ModelMatrix {
         (analysis || selection.mode !== "auto" || profile.scope !== "prefer-local" || m.location !== "cloud") &&
         !(m.simpleOnly || (m.location === "cluster" && m.ref.endsWith("/muse-glimmer-1.5-30b"))),
     );
+    // Unknown difficulty uses the medium floor, never the simple tier.
+    if (!analysis && !profile.main && selection.mode === 'auto' && profile.id === 'hayate-default' && complexity !== 'high') {
+      const need = complexity === 'simple' ? 2 : 4;
+      const suitable = eligible.filter(m => (m.ratings.intelligence ?? 0) >= need && (m.ratings.reasoning ?? 0) >= need);
+      const lighter = suitable.sort((a,b) => Number(a.location === 'cloud') - Number(b.location === 'cloud') ||
+        Number(b.id === profile.roles?.speed) - Number(a.id === profile.roles?.speed) ||
+        (b.ratings.speed ?? 0) - (a.ratings.speed ?? 0) || a.ratings.intelligence! - b.ratings.intelligence!)[0];
+      if (lighter) return lighter.ref;
+    }
     const score = (m: Row) =>
       Object.entries(analysis ? { intelligence: 1, reasoning: 1, planning: 1 } : { ...profile.weights, intelligence: 5 }).reduce(
         (a, [k, n]) => a + n * (m.ratings[k] ?? 0),
