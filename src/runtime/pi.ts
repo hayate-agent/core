@@ -1,5 +1,5 @@
 import { notionAction, notionOutcome, type OutboundReceipts } from "../outbound-receipts.js";
-import { matrixOrigin } from '../model-matrix.js';
+import { matrixOrigin, withoutMatrixOrigin } from '../model-matrix.js';
 import { applyCentralCatalog } from '../central-catalog.js';
 import { workerRequest, payloadSize, type RequestMetric } from '../worker-request.js';
 import { workerCheckpoint } from '../worker-continuity.js';
@@ -1604,10 +1604,10 @@ export class PiRuntime implements AgentRuntime {
                   if (classifier && task && task.length<=12000) {
                     const signal=AbortSignal.any([AbortSignal.timeout(6000),...(ctx.signal?[ctx.signal]:[]),...(slot.operatorTurn?[slot.operatorTurn.signal]:[])]);
                     const requested={model:classifier,thinking:'low'};
-                    slot.matrixComplexity=await this.classifyComplexityHttp({task,requested,defaults:requested,signal,
-                      authorize:()=>{signal.throwIfAborted();matrix.check(sessionKey,classifier);},
+                    slot.matrixComplexity=await withoutMatrixOrigin(()=>this.classifyComplexityHttp({task,requested,defaults:requested,signal,
+                      authorize:()=>{signal.throwIfAborted();if(matrix.mainClassifier(sessionKey,new Set([classifier]))!==classifier)throw Error('Decision model changed');},
                       persist:async receipt=>{pi.appendEntry('matrix-classification',receipt);},
-                    }).catch(()=>undefined);
+                    })).catch(()=>undefined);
                     if(ctx.signal?.aborted || slot.operatorTurn?.signal.aborted)return;
                   }
                 }
