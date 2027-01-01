@@ -70,12 +70,7 @@ export class SkillUpdates {
       try {
         await activate();
         await writeFileDurable(path.join(this.base, "active.json"), JSON.stringify({ sha256: this.source!.sha256, bundle: bytes.toString("base64") }));
-      } catch (error) {
-        this.active = old;
-        try { await activate(); }
-        catch (rollbackError) { throw new AggregateError([error, rollbackError], "Skill activation and rollback failed"); }
-        throw error;
-      }
+      } catch (error) { this.active = old; await activate(); throw error; }
     } catch (error) { await rm(candidate, { recursive: true, force: true }); throw error; }
     // Keep prior paths: an active turn may still reference its SKILL.md.
   }
